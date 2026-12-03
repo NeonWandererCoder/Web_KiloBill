@@ -1,0 +1,976 @@
+/* ============================================================================
+   KiloBill — Screen 8: Receivables, Payments & EWT, Aging Report & SOA
+   File: public/js/screens/receivables.js
+   Registers: 'receivables'
+   RBAC: Accounting Staff (full Payments + Aging + SOA);
+         Admin / Management (read-only Receivables + Aging + SOA);
+         Billing Clerk (read-only Unpaid/Overdue + Aging — no Record Payment!)
+   ============================================================================ */
+(function () {
+  'use strict';
+
+  const KB = () => window.KiloBill;
+  const KC = () => window.KiloCharts;
+
+  const BUCKET_COLORS = {
+    'Current': '#0F766E',
+    '1-30 Days': '#1B365D',
+    '31-60 Days': '#D97706',
+    '61-90 Days': '#C86D1F',
+    '90+ Days': '#DC2626',
+    'Over 90 Days': '#DC2626'
+  };
+
+  function buildPrintableAgingHtml(customerRows, totals) {
+    const kb = KB();
+    const header = kb.buildCompanyHeaderHtml(
+      'RECEIVABLES AGING REPORT',
+      `As of ${kb.fmtDate(kb.todayISO())}`,
+      `<div class="print-company-meta">Generated: ${kb.fmtDateTime(new Date().toISOString())}</div>`
+    );
+
+    return `
+      <div class="print-doc" style="padding:18px;">
+        ${header}
+        <table class="print-table">
+          <thead>
+            <tr>
+              <th>Customer</th>
+              <th class="text-right">Current</th>
+              <th class="text-right">1–30 Days</th>
+              <th class="text-right">31–60 Days</th>
+              <th class="text-right">61–90 Days</th>
+              <th class="text-right">Over 90 Days</th>
+              <th class="text-right">Total Open</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${customerRows.map((c) => `
+              <tr>
+                <td><strong>${kb.esc(c.CustomerName)}</strong> <span class="text-muted">(${kb.esc(c.CustomerCode || '')})</span></td>
+                <td class="num text-right">${kb.fmtPeso(c.CurrentBucket)}</td>
+                <td class="num text-right">${kb.fmtPeso(c.Bucket1To30)}</td>
+                <td class="num text-right">${kb.fmtPeso(c.Bucket31To60)}</td>
+                <td class="num text-right">${kb.fmtPeso(c.Bucket61To90)}</td>
+                <td class="num text-right">${kb.fmtPeso(c.BucketOver90)}</td>
+                <td class="num text-right"><strong>${kb.fmtPeso(c.TotalOpen)}</strong></td>
+              </tr>
+            `).join('')}
+          </tbody>
+          <tfoot>
+            <tr style="background:#EEF3F9;font-weight:700;">
+              <td>GRAND TOTAL</td>
+              <td class="num text-right">${kb.fmtPeso(totals.CurrentBucket)}</td>
+              <td class="num text-right">${kb.fmtPeso(totals.Bucket1To30)}</td>
+              <td class="num text-right">${kb.fmtPeso(totals.Bucket31To60)}</td>
+              <td class="num text-right">${kb.fmtPeso(totals.Bucket61To90)}</td>
+              <td class="num text-right">${kb.fmtPeso(totals.BucketOver90)}</td>
+              <td class="num text-right">${kb.fmtPeso(totals.TotalOpen)}</td>
+            </tr>
+          </tfoot>
+        </table>
+        <div class="print-signatures">
+          <div><div class="print-sig-line">Prepared By (Accounting)</div></div>
+          <div><div class="print-sig-line">Reviewed By (Finance)</div></div>
+          <div><div class="print-sig-line">Approved By (Management)</div></div>
+        </div>
+      </div>
+    `;
+  }
+
+  function buildPrintableSoaHtml(soa) {
+    const kb = KB();
+    const cust = soa.customer || {};
+    const invoices = soa.invoices || [];
+    const payments = soa.payments || [];
+    const memos = soa.memos || [];
+    const aging = soa.aging || soa.agingSummary || {};
+    const totalDue = Number(
+      soa.summary?.totalOutstanding
+      ?? aging.totalOutstanding
+      ?? soa.totalOutstanding
+      ?? soa.totalBalance
+      ?? invoices.reduce((s, i) => s + Math.max(0, Number(i.RemainingBalance || 0)), 0)
+    );
+
+    const header = kb.buildCompanyHeaderHtml(
+      'STATEMENT OF ACCOUNT',
+      `SOA-${cust.CustomerCode || cust.CustomerID || ''}`,
+      `<div class="print-company-meta">Statement Date: <strong>${kb.fmtDate(kb.todayISO())}</strong></div>`
+    );
+
+    return `
+      <div class="print-doc" style="padding:20px;">
+        ${header}
+        <div class="print-meta-grid">
+          <div class="print-box">
+            <div class="text-xs text-muted font-bold" style="text-transform:uppercase;">Account Holder</div>
+            <div style="font-size:15px;font-weight:700;color:#1B365D;margin-top:3px;">${kb.esc(cust.CustomerName || '—')}</div>
+            <div class="text-sm">${kb.esc(cust.Address || 'Valenzuela / Metro Manila, Philippines')}</div>
+            <div class="text-xs text-muted mt-1">
+              Code: <strong>${kb.esc(cust.CustomerCode || '—')}</strong> &bull;
+              TIN: <strong>${kb.esc(cust.TIN || 'N/A')}</strong> &bull;
+              Contact: ${kb.esc(cust.ContactPerson || '—')} (${kb.esc(cust.ContactNumber || '—')})
+            </div>
+          </div>
+          <div class="print-box" style="display:flex;flex-direction:column;justify-content:space-between;">
+            <div>
+              <div class="text-xs text-muted font-bold" style="text-transform:uppercase;">Account Summary</div>
+              <div class="text-sm mt-1">Credit Terms: <strong>${Number(cust.CreditTermDays || 0) === 0 ? 'Cash (0d)' : `${cust.CreditTermDays} Days`}</strong></div>
+              <div class="text-sm">Credit Limit: <strong class="num">${kb.fmtPeso(cust.CreditLimit || 0)}</strong></div>
+            </div>
+            <div style="margin-top:8px;padding-top:8px;border-top:1px solid #CBD5E1;display:flex;justify-content:space-between;align-items:baseline;">
+              <span class="text-xs font-bold" style="text-transform:uppercase;color:#1B365D;">Total Outstanding</span>
+              <span class="num" style="font-size:19px;font-weight:800;color:${totalDue > 0 ? '#C86D1F' : '#0F766E'};">${kb.fmtPeso(totalDue)}</span>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:16px;">
+          ${[
+            ['Current', aging.current ?? aging.CurrentBucket ?? 0, '#0F766E'],
+            ['1–30 Days', aging.days1to30 ?? aging.days1To30 ?? aging.Bucket1To30 ?? 0, '#1B365D'],
+            ['31–60 Days', aging.days31to60 ?? aging.days31To60 ?? aging.Bucket31To60 ?? 0, '#D97706'],
+            ['61–90 Days', aging.days61to90 ?? aging.days61To90 ?? aging.Bucket61To90 ?? 0, '#C86D1F'],
+            ['Over 90 Days', aging.over90 ?? aging.BucketOver90 ?? 0, '#DC2626']
+          ].map(([lbl, val, col]) => `
+            <div style="border:1px solid #CBD5E1;border-top:3px solid ${col};border-radius:6px;padding:8px 10px;text-align:center;">
+              <div class="text-xs text-muted font-semibold">${lbl}</div>
+              <div class="num font-bold" style="font-size:13.5px;color:${col};margin-top:3px;">${kb.fmtPeso(val)}</div>
+            </div>
+          `).join('')}
+        </div>
+
+        <div class="font-bold text-navy mb-1" style="font-size:13px;">Invoices &amp; Open Balances (${invoices.length})</div>
+        <table class="print-table">
+          <thead>
+            <tr>
+              <th>Invoice No</th>
+              <th>Issued</th>
+              <th>Due Date</th>
+              <th class="text-right">Billed</th>
+              <th class="text-right">Paid</th>
+              <th class="text-right">EWT</th>
+              <th class="text-right">Memos (Net)</th>
+              <th class="text-right">Remaining</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${invoices.length ? invoices.map((inv) => {
+              const netMemo = Number(inv.DebitMemoTotal || 0) - Number(inv.CreditMemoTotal || 0);
+              return `
+                <tr>
+                  <td class="num font-semibold">${kb.esc(inv.InvoiceNo)}</td>
+                  <td class="num">${kb.fmtDate(inv.InvoiceDate)}</td>
+                  <td class="num">${kb.fmtDate(inv.DueDate)}</td>
+                  <td class="num text-right">${kb.fmtPeso(inv.TotalAmount)}</td>
+                  <td class="num text-right">${kb.fmtPeso(inv.PaidTotal || 0)}</td>
+                  <td class="num text-right">${kb.fmtPeso(inv.WithholdingTotal || 0)}</td>
+                  <td class="num text-right">${netMemo === 0 ? '₱0.00' : (netMemo > 0 ? '+' : '') + kb.fmtPeso(netMemo)}</td>
+                  <td class="num text-right font-bold">${kb.fmtPeso(Math.max(0, Number(inv.RemainingBalance || 0)))}</td>
+                  <td>${kb.esc(inv.PaymentStatus)}</td>
+                </tr>
+              `;
+            }).join('') : '<tr><td colspan="9" class="text-center text-muted">No invoices on record for this customer.</td></tr>'}
+          </tbody>
+        </table>
+
+        ${payments.length ? `
+          <div class="font-bold text-navy mb-1 mt-3" style="font-size:13px;">Recorded Payments &amp; Withholding Tax (${payments.length})</div>
+          <table class="print-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Invoice No</th>
+                <th>Method</th>
+                <th>Reference</th>
+                <th class="text-right">Amount Received</th>
+                <th class="text-right">EWT Withheld</th>
+                <th class="text-right">Total Applied</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${payments.map((p) => {
+                const applied = Number(p.AmountReceived || 0) + Number(p.WithholdingTax || 0);
+                return `
+                  <tr>
+                    <td class="num">${kb.fmtDate(p.PaymentDate)}</td>
+                    <td class="num">${kb.esc(p.InvoiceNo || ('#' + p.InvoiceID))}</td>
+                    <td>${kb.esc(p.PaymentMethod)}</td>
+                    <td class="num">${kb.esc(p.ReferenceNo || '—')}</td>
+                    <td class="num text-right">${kb.fmtPeso(p.AmountReceived)}</td>
+                    <td class="num text-right">${kb.fmtPeso(p.WithholdingTax)}</td>
+                    <td class="num text-right font-semibold">${kb.fmtPeso(applied)}</td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        ` : ''}
+
+        ${memos.length ? `
+          <div class="font-bold text-navy mb-1 mt-3" style="font-size:13px;">Credit &amp; Debit Adjustment Memos (${memos.length})</div>
+          <table class="print-table">
+            <thead>
+              <tr>
+                <th>Memo No</th>
+                <th>Date</th>
+                <th>Invoice No</th>
+                <th>Type</th>
+                <th>Reason</th>
+                <th class="text-right">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${memos.map((m) => `
+                <tr>
+                  <td class="num">${kb.esc(m.MemoNo)}</td>
+                  <td class="num">${kb.fmtDate(m.IssueDate)}</td>
+                  <td class="num">${kb.esc(m.InvoiceNo || '')}</td>
+                  <td>${kb.esc(m.MemoType)}</td>
+                  <td>${kb.esc(m.Reason)}</td>
+                  <td class="num text-right font-semibold">${m.MemoType === 'Credit' ? '-' : '+'}${kb.fmtPeso(m.Amount)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        ` : ''}
+
+        <div class="print-signatures">
+          <div><div class="print-sig-line">Prepared By (Accounting)</div></div>
+          <div><div class="print-sig-line">Verified By (Controller)</div></div>
+          <div><div class="print-sig-line">Acknowledged By (Customer)</div></div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderReceivablesScreen(container, params) {
+    const kb = KB();
+    const isAccounting = kb.hasRole('Accounting Staff');
+    const canSeeSoa = kb.hasRole('Accounting Staff', 'Admin / Management');
+
+    const state = {
+      tab: (params?.tab === 'soa' && canSeeSoa) ? 'soa' : (params?.tab === 'aging' ? 'aging' : 'invoices'),
+      statusFilter: 'Open',
+      q: '',
+      invoices: [],
+      agingData: null,
+      agingViewMode: 'customers',
+      customers: [],
+      selectedCustomerId: Number(params?.customerId || 0),
+      soaData: null
+    };
+
+    container.innerHTML = `
+      <div class="screen-section" id="receivables-screen">
+        <div class="kpi-grid" id="rec-kpis"></div>
+
+        <div class="tabs" id="rec-tabs">
+          <button class="tab-btn ${state.tab === 'invoices' ? 'active' : ''}" data-tab="invoices">Unpaid &amp; Overdue Receivables</button>
+          <button class="tab-btn ${state.tab === 'aging' ? 'active' : ''}" data-tab="aging">Receivables Aging Report</button>
+          ${canSeeSoa ? `<button class="tab-btn ${state.tab === 'soa' ? 'active' : ''}" data-tab="soa">Customer Statement of Account (SOA)</button>` : ''}
+        </div>
+
+        <div id="rec-tab-content">
+          <div class="loading-box"><div class="spinner"></div><span>Loading receivables...</span></div>
+        </div>
+      </div>
+    `;
+
+    const kpiEl = container.querySelector('#rec-kpis');
+    const tabsEl = container.querySelector('#rec-tabs');
+    const contentEl = container.querySelector('#rec-tab-content');
+
+    async function loadInvoicesData() {
+      const qs = new URLSearchParams();
+      if (state.statusFilter !== 'All') qs.set('status', state.statusFilter);
+      if (state.q.trim()) qs.set('q', state.q.trim());
+      const res = await kb.api('GET', `/invoices?${qs.toString()}`);
+      state.invoices = Array.isArray(res) ? res : (res.invoices || res.data || []);
+    }
+
+    async function loadKpisFromAllInvoices() {
+      try {
+        const allRes = await kb.api('GET', '/invoices');
+        const all = Array.isArray(allRes) ? allRes : (allRes.invoices || allRes.data || []);
+        const totalOpen = all.reduce((s, i) => s + Math.max(0, Number(i.RemainingBalance || 0)), 0);
+        const overdueList = all.filter((i) => i.PaymentStatus === 'Overdue');
+        const overdueTotal = overdueList.reduce((s, i) => s + Math.max(0, Number(i.RemainingBalance || 0)), 0);
+        const collected = all.reduce((s, i) => s + Number(i.PaidTotal || 0), 0);
+        const ewt = all.reduce((s, i) => s + Number(i.WithholdingTotal || 0), 0);
+
+        kpiEl.innerHTML = `
+          <div class="kpi-card">
+            <div class="kpi-label">Total Open Receivables</div>
+            <div class="kpi-value num">${kb.fmtPeso(totalOpen)}</div>
+            <div class="kpi-sub">${all.filter((i) => Number(i.RemainingBalance) > 0).length} open invoice(s)</div>
+          </div>
+          <div class="kpi-card accent-danger">
+            <div class="kpi-label">Overdue Receivables</div>
+            <div class="kpi-value num">${kb.fmtPeso(overdueTotal)}</div>
+            <div class="kpi-sub">${overdueList.length} past due date</div>
+          </div>
+          <div class="kpi-card accent-success">
+            <div class="kpi-label">Total Collected (Cash/Bank)</div>
+            <div class="kpi-value num">${kb.fmtPeso(collected)}</div>
+            <div class="kpi-sub">Recorded customer settlements</div>
+          </div>
+          <div class="kpi-card accent-copper">
+            <div class="kpi-label">Total EWT Withheld</div>
+            <div class="kpi-value num">${kb.fmtPeso(ewt)}</div>
+            <div class="kpi-sub">BIR Form 2307 credit total</div>
+          </div>
+        `;
+      } catch (err) {
+        kb.toast(err.message, 'error');
+      }
+    }
+
+    async function openRecordPaymentModal(inv) {
+      const rem = Math.max(0, Number(inv.RemainingBalance || 0));
+      const preVatBase = Number(inv.Subtotal || 0) + Number(inv.ChargesTotal || 0);
+      const ewt1 = Math.round(preVatBase * 0.01 * 100) / 100;
+      const ewt2 = Math.round(preVatBase * 0.02 * 100) / 100;
+
+      const bodyHtml = `
+        <div class="card" style="padding:14px;background:var(--surface-alt);margin-bottom:14px;">
+          <div class="flex justify-between items-center flex-wrap gap-2">
+            <div>
+              <div class="text-xs text-muted">Target Invoice</div>
+              <div class="font-bold text-navy num" style="font-size:15px;">${kb.esc(inv.InvoiceNo)} — ${kb.esc(inv.CustomerName)}</div>
+              <div class="text-xs text-muted">Due: <span class="num">${kb.fmtDate(inv.DueDate)}</span> &bull; ${kb.statusBadge(inv.PaymentStatus)}</div>
+            </div>
+            <div class="text-right">
+              <div class="text-xs text-muted">Live Remaining Balance</div>
+              <div class="num font-bold" style="font-size:20px;color:var(--copper);">${kb.fmtPeso(rem)}</div>
+              <div class="text-xs text-muted num">Billed: ${kb.fmtPeso(inv.TotalAmount)} &bull; Paid: ${kb.fmtPeso(inv.PaidTotal || 0)} &bull; EWT: ${kb.fmtPeso(inv.WithholdingTotal || 0)}</div>
+            </div>
+          </div>
+        </div>
+
+        <form id="pay-form" class="form-grid-2">
+          <div class="form-group">
+            <label>Payment Date <span class="req">*</span></label>
+            <input type="date" name="paymentDate" class="form-control num" value="${kb.todayISO()}" required />
+          </div>
+          <div class="form-group">
+            <label>Payment Method <span class="req">*</span></label>
+            <select name="paymentMethod" class="form-control" required>
+              <option value="Bank Transfer">Bank Transfer</option>
+              <option value="Check">Check</option>
+              <option value="Cash">Cash</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label>Amount Received (₱) <span class="req">*</span></label>
+            <input type="number" id="pay-amt" name="amountReceived" class="form-control num" step="0.01" min="0"
+              value="${rem.toFixed(2)}" required />
+            <div class="flex gap-1 mt-1 flex-wrap">
+              <button type="button" class="btn btn-xs btn-secondary" id="btn-pay-full">Full Balance</button>
+              <button type="button" class="btn btn-xs btn-secondary" id="btn-pay-half">50% Partial</button>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>Withholding Tax / EWT (₱)</label>
+            <input type="number" id="pay-ewt" name="withholdingTax" class="form-control num" step="0.01" min="0" value="0.00" />
+            <div class="flex gap-1 mt-1 flex-wrap">
+              <button type="button" class="btn btn-xs btn-outline" id="btn-ewt-1">1% Goods (${kb.fmtPeso(ewt1)})</button>
+              <button type="button" class="btn btn-xs btn-outline" id="btn-ewt-2">2% Services (${kb.fmtPeso(ewt2)})</button>
+            </div>
+          </div>
+
+          <div class="form-group" style="grid-column:span 2;">
+            <label>Reference No. (Check No / Bank Ref / BIR 2307 Ref)</label>
+            <input type="text" name="referenceNo" class="form-control" maxlength="50" placeholder="e.g. BDO-2026-08812 / CHK-004921" />
+          </div>
+        </form>
+
+        <div id="pay-live-preview" class="mt-3"></div>
+      `;
+
+      kb.openModal({
+        title: `Record Payment & EWT — ${inv.InvoiceNo}`,
+        size: 'md',
+        bodyHtml,
+        footerHtml: `
+          <button class="btn btn-secondary" onclick="window.KiloBill.closeModal()">Cancel</button>
+          <button class="btn btn-primary" id="btn-save-payment">Record Payment</button>
+        `,
+        onMount: (modalEl) => {
+          const form = modalEl.querySelector('#pay-form');
+          const amtInp = modalEl.querySelector('#pay-amt');
+          const ewtInp = modalEl.querySelector('#pay-ewt');
+          const previewEl = modalEl.querySelector('#pay-live-preview');
+          const saveBtn = modalEl.querySelector('#btn-save-payment');
+
+          function updatePreview() {
+            const amt = parseFloat(amtInp.value) || 0;
+            const ewt = parseFloat(ewtInp.value) || 0;
+            const applied = Math.round((amt + ewt) * 100) / 100;
+            const newBal = Math.round((rem - applied) * 100) / 100;
+            const over = applied > rem + 0.01;
+
+            previewEl.innerHTML = `
+              <div class="${over ? 'alert alert-danger' : 'pos-summary-box'}" style="${over ? 'display:block;' : ''}">
+                <div class="pos-total-row">
+                  <span>Cash / Check / Bank Received</span>
+                  <strong class="num">${kb.fmtPeso(amt)}</strong>
+                </div>
+                <div class="pos-total-row">
+                  <span>Withholding Tax (EWT)</span>
+                  <strong class="num">${kb.fmtPeso(ewt)}</strong>
+                </div>
+                <div class="pos-total-row">
+                  <span>Total Applied to Invoice</span>
+                  <strong class="num">${kb.fmtPeso(applied)}</strong>
+                </div>
+                <div class="pos-total-row grand" style="font-size:15px;">
+                  <span>Projected New Remaining Balance</span>
+                  <span class="num" style="color:${over ? '#DC2626' : (newBal <= 0.01 ? '#0F766E' : '#1B365D')};">
+                    ${kb.fmtPeso(Math.max(0, newBal))}${newBal <= 0.01 && !over ? ' (PAID IN FULL)' : ''}
+                  </span>
+                </div>
+                ${over ? `<div class="text-xs font-bold mt-1">Error: Total Applied exceeds Remaining Balance by ${kb.fmtPeso(applied - rem)}.</div>` : ''}
+              </div>
+            `;
+            saveBtn.disabled = over || applied <= 0;
+          }
+
+          modalEl.querySelector('#btn-pay-full').addEventListener('click', () => {
+            const ewt = parseFloat(ewtInp.value) || 0;
+            amtInp.value = Math.max(0, rem - ewt).toFixed(2);
+            updatePreview();
+          });
+          modalEl.querySelector('#btn-pay-half').addEventListener('click', () => {
+            amtInp.value = (rem / 2).toFixed(2);
+            ewtInp.value = '0.00';
+            updatePreview();
+          });
+          modalEl.querySelector('#btn-ewt-1').addEventListener('click', () => {
+            const useEwt = Math.min(ewt1, rem);
+            ewtInp.value = useEwt.toFixed(2);
+            amtInp.value = Math.max(0, rem - useEwt).toFixed(2);
+            updatePreview();
+          });
+          modalEl.querySelector('#btn-ewt-2').addEventListener('click', () => {
+            const useEwt = Math.min(ewt2, rem);
+            ewtInp.value = useEwt.toFixed(2);
+            amtInp.value = Math.max(0, rem - useEwt).toFixed(2);
+            updatePreview();
+          });
+
+          amtInp.addEventListener('input', updatePreview);
+          ewtInp.addEventListener('input', updatePreview);
+          updatePreview();
+
+          saveBtn.addEventListener('click', async () => {
+            if (!form.reportValidity()) return;
+            const fd = new FormData(form);
+            const amountReceived = Number(fd.get('amountReceived')) || 0;
+            const withholdingTax = Number(fd.get('withholdingTax')) || 0;
+            if (amountReceived + withholdingTax <= 0) {
+              kb.toast('Amount Received + EWT must be greater than 0.', 'warning');
+              return;
+            }
+            saveBtn.disabled = true;
+            try {
+              await kb.api('POST', '/payments', {
+                invoiceId: inv.InvoiceID,
+                paymentDate: fd.get('paymentDate') || kb.todayISO(),
+                amountReceived,
+                withholdingTax,
+                paymentMethod: fd.get('paymentMethod'),
+                referenceNo: (fd.get('referenceNo') || '').trim() || null
+              });
+              kb.toast(`Payment of ${kb.fmtPeso(amountReceived + withholdingTax)} recorded for ${inv.InvoiceNo}.`, 'success');
+              kb.closeModal();
+              if (typeof kb.refreshNotifications === 'function') kb.refreshNotifications();
+              await Promise.all([loadKpisFromAllInvoices(), renderActiveTab()]);
+            } catch (err) {
+              kb.toast(err.message, 'error');
+              saveBtn.disabled = false;
+            }
+          });
+        }
+      });
+    }
+
+    async function renderInvoicesTab() {
+      contentEl.innerHTML = `<div class="loading-box"><div class="spinner"></div><span>Loading receivables ledger...</span></div>`;
+      try {
+        await loadInvoicesData();
+      } catch (err) {
+        contentEl.innerHTML = `<div class="alert alert-danger">${kb.esc(err.message)}</div>`;
+        return;
+      }
+
+      const statuses = ['Open', 'Overdue', 'Partially Paid', 'Unpaid', 'Paid', 'All'];
+      contentEl.innerHTML = `
+        <div class="card">
+          <div class="card-header">
+            <div class="toolbar-group">
+              <input type="text" id="rec-search" class="search-input" value="${kb.esc(state.q)}" placeholder="Search invoice no, customer..." />
+              <div class="filter-pills" id="rec-status-pills">
+                ${statuses.map((st) => `
+                  <button class="pill-btn ${state.statusFilter === st ? 'active' : ''}" data-status="${st}">${st}</button>
+                `).join('')}
+              </div>
+            </div>
+            <div>
+              ${isAccounting
+                ? `<span class="badge badge-success">Accounting Settlement Enabled</span>`
+                : `<span class="badge badge-info">View-Only Receivables (REQ092)</span>`}
+            </div>
+          </div>
+          <div class="card-body no-pad">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Invoice &amp; Customer</th>
+                    <th>Due Date</th>
+                    <th class="text-right">Total Billed</th>
+                    <th class="text-right">Paid</th>
+                    <th class="text-right">EWT</th>
+                    <th class="text-right">Memos</th>
+                    <th class="text-right">Remaining</th>
+                    <th>Status</th>
+                    <th class="text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="rec-inv-tbody">
+                  ${state.invoices.length ? state.invoices.map((inv) => {
+                    const rem = Math.max(0, Number(inv.RemainingBalance || 0));
+                    const credit = Number(inv.CreditMemoTotal || 0);
+                    const debit = Number(inv.DebitMemoTotal || 0);
+                    const netMemo = debit - credit;
+                    return `
+                      <tr class="${inv.PaymentStatus === 'Overdue' ? 'row-flagged' : ''}">
+                        <td>
+                          <div class="font-bold text-navy num">${kb.esc(inv.InvoiceNo)}</div>
+                          <div class="text-xs text-muted">${kb.esc(inv.CustomerName)}</div>
+                        </td>
+                        <td class="num">
+                          <div>${kb.fmtDate(inv.DueDate)}</div>
+                          ${Number(inv.DaysOverdue) > 0
+                            ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 6px;">${inv.DaysOverdue}d overdue</span>`
+                            : `<span class="text-xs text-muted">Issued ${kb.fmtDate(inv.InvoiceDate)}</span>`}
+                        </td>
+                        <td class="num text-right">${kb.fmtPeso(inv.TotalAmount)}</td>
+                        <td class="num text-right text-success">${kb.fmtPeso(inv.PaidTotal || 0)}</td>
+                        <td class="num text-right">${kb.fmtPeso(inv.WithholdingTotal || 0)}</td>
+                        <td class="num text-right">
+                          ${netMemo === 0 ? '<span class="text-muted">₱0.00</span>'
+                            : `<span style="color:${netMemo < 0 ? '#059669' : '#B45309'};">${netMemo > 0 ? '+' : ''}${kb.fmtPeso(netMemo)}</span>`}
+                        </td>
+                        <td class="num text-right font-bold" style="color:${rem > 0 ? '#1B365D' : '#0F766E'};">${kb.fmtPeso(rem)}</td>
+                        <td>${kb.statusBadge(inv.PaymentStatus)}</td>
+                        <td class="text-right" style="white-space:nowrap;">
+                          ${isAccounting && rem > 0 ? `
+                            <button class="btn btn-sm btn-primary btn-record-pay" data-id="${inv.InvoiceID}">Record Payment</button>
+                          ` : ''}
+                          ${canSeeSoa ? `
+                            <button class="btn btn-sm btn-secondary btn-jump-soa" data-cust="${inv.CustomerID}">SOA</button>
+                          ` : ''}
+                        </td>
+                      </tr>
+                    `;
+                  }).join('') : `<tr><td colspan="9"><div class="empty-state"><div class="empty-state-title">No invoices found</div><div class="empty-state-desc">Try switching the status filter above.</div></div></td></tr>`}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const searchInp = contentEl.querySelector('#rec-search');
+      let tmr = null;
+      searchInp.addEventListener('input', () => {
+        clearTimeout(tmr);
+        tmr = setTimeout(() => {
+          state.q = searchInp.value;
+          renderInvoicesTab();
+        }, 240);
+      });
+
+      contentEl.querySelector('#rec-status-pills').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-status]');
+        if (!btn) return;
+        state.statusFilter = btn.dataset.status;
+        renderInvoicesTab();
+      });
+
+      contentEl.querySelector('#rec-inv-tbody').addEventListener('click', (e) => {
+        const payBtn = e.target.closest('.btn-record-pay');
+        if (payBtn) {
+          const inv = state.invoices.find((i) => Number(i.InvoiceID) === Number(payBtn.dataset.id));
+          if (inv) openRecordPaymentModal(inv);
+          return;
+        }
+        const soaBtn = e.target.closest('.btn-jump-soa');
+        if (soaBtn) {
+          state.selectedCustomerId = Number(soaBtn.dataset.cust);
+          state.tab = 'soa';
+          updateTabButtons();
+          renderActiveTab();
+        }
+      });
+    }
+
+    async function renderAgingTab() {
+      contentEl.innerHTML = `<div class="loading-box"><div class="spinner"></div><span>Building Receivables Aging Report &amp; graphs...</span></div>`;
+      try {
+        const res = await kb.api('GET', '/receivables/aging');
+        state.agingData = res;
+      } catch (err) {
+        contentEl.innerHTML = `<div class="alert alert-danger">${kb.esc(err.message)}</div>`;
+        return;
+      }
+
+      const rawRows = state.agingData.invoices || state.agingData.rows || (Array.isArray(state.agingData) ? state.agingData : []);
+
+      // Build clean per-customer aggregation (works whether backend already grouped it or returns invoice rows)
+      const custMap = new Map();
+      rawRows.forEach((r) => {
+        const cid = r.CustomerID;
+        if (!custMap.has(cid)) {
+          custMap.set(cid, {
+            CustomerID: cid,
+            CustomerCode: r.CustomerCode || '',
+            CustomerName: r.CustomerName || 'Unknown',
+            CreditTermDays: Number(r.CreditTermDays || 0),
+            CreditLimit: Number(r.CreditLimit || 0),
+            CurrentBucket: 0,
+            Bucket1To30: 0,
+            Bucket31To60: 0,
+            Bucket61To90: 0,
+            BucketOver90: 0,
+            TotalOpen: 0,
+            InvoiceCount: 0
+          });
+        }
+        const c = custMap.get(cid);
+        c.CurrentBucket += Number(r.CurrentBucket || 0);
+        c.Bucket1To30 += Number(r.Bucket1To30 || 0);
+        c.Bucket31To60 += Number(r.Bucket31To60 || 0);
+        c.Bucket61To90 += Number(r.Bucket61To90 || 0);
+        c.BucketOver90 += Number(r.BucketOver90 || 0);
+        c.TotalOpen += Number(r.RemainingBalance || 0);
+        c.InvoiceCount += 1;
+      });
+
+      const customerRows = Array.from(custMap.values()).sort((a, b) => b.TotalOpen - a.TotalOpen);
+      const totals = customerRows.reduce((acc, c) => {
+        acc.CurrentBucket += c.CurrentBucket;
+        acc.Bucket1To30 += c.Bucket1To30;
+        acc.Bucket31To60 += c.Bucket31To60;
+        acc.Bucket61To90 += c.Bucket61To90;
+        acc.BucketOver90 += c.BucketOver90;
+        acc.TotalOpen += c.TotalOpen;
+        return acc;
+      }, { CurrentBucket: 0, Bucket1To30: 0, Bucket31To60: 0, Bucket61To90: 0, BucketOver90: 0, TotalOpen: 0 });
+
+      contentEl.innerHTML = `
+        <div class="charts-grid">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Receivables Aging Buckets</div>
+                <div class="card-subtitle">Open balances distributed by days past due</div>
+              </div>
+            </div>
+            <div class="card-body">
+              <div id="aging-donut-chart"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Top Customer Receivables vs. Credit Limit</div>
+                <div class="card-subtitle">Dashed copper marker indicates customer credit limit</div>
+              </div>
+            </div>
+            <div class="card-body">
+              <div id="aging-customers-bar"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="toolbar-group">
+              <div class="card-title">5-Bucket Aging Schedule</div>
+              <div class="filter-pills" id="aging-mode-pills">
+                <button class="pill-btn ${state.agingViewMode === 'customers' ? 'active' : ''}" data-mode="customers">By Customer (${customerRows.length})</button>
+                <button class="pill-btn ${state.agingViewMode === 'invoices' ? 'active' : ''}" data-mode="invoices">By Invoice (${rawRows.length})</button>
+              </div>
+            </div>
+            <div class="toolbar-group">
+              <button class="btn btn-sm btn-secondary" id="btn-export-aging-csv">Export CSV</button>
+              <button class="btn btn-sm btn-primary" id="btn-print-aging">Print Aging Report</button>
+            </div>
+          </div>
+          <div class="card-body no-pad" id="aging-table-wrap"></div>
+        </div>
+      `;
+
+      // Render both graphs via window.KiloCharts
+      const kc = KC();
+      if (kc) {
+        kc.renderDonutChart(contentEl.querySelector('#aging-donut-chart'), {
+          items: [
+            { label: 'Current', value: totals.CurrentBucket, color: BUCKET_COLORS['Current'] },
+            { label: '1–30 Days', value: totals.Bucket1To30, color: BUCKET_COLORS['1-30 Days'] },
+            { label: '31–60 Days', value: totals.Bucket31To60, color: BUCKET_COLORS['31-60 Days'] },
+            { label: '61–90 Days', value: totals.Bucket61To90, color: BUCKET_COLORS['61-90 Days'] },
+            { label: 'Over 90 Days', value: totals.BucketOver90, color: BUCKET_COLORS['Over 90 Days'] }
+          ],
+          centerLabel: 'Open A/R',
+          valuePrefix: '₱',
+          size: 186
+        });
+
+        kc.renderBarChart(contentEl.querySelector('#aging-customers-bar'), {
+          items: customerRows.slice(0, 8).map((c) => ({
+            label: c.CustomerName,
+            sublabel: c.CustomerCode,
+            value: c.TotalOpen,
+            threshold: c.CreditLimit > 0 ? c.CreditLimit : null,
+            color: (c.CreditLimit > 0 && c.TotalOpen > c.CreditLimit) ? '#DC2626' : '#1B365D'
+          })),
+          valuePrefix: '₱',
+          horizontal: true,
+          height: 220
+        });
+      }
+
+      const tableWrap = contentEl.querySelector('#aging-table-wrap');
+      function renderAgingTable() {
+        if (state.agingViewMode === 'customers') {
+          tableWrap.innerHTML = `
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Customer</th>
+                    <th>Terms</th>
+                    <th class="text-right">Current</th>
+                    <th class="text-right">1–30 Days</th>
+                    <th class="text-right">31–60 Days</th>
+                    <th class="text-right">61–90 Days</th>
+                    <th class="text-right">Over 90 Days</th>
+                    <th class="text-right">Total Open</th>
+                    ${canSeeSoa ? '<th class="text-right">SOA</th>' : ''}
+                  </tr>
+                </thead>
+                <tbody>
+                  ${customerRows.length ? customerRows.map((c) => `
+                    <tr>
+                      <td>
+                        <div class="font-semibold text-navy">${kb.esc(c.CustomerName)}</div>
+                        <div class="text-xs text-muted num">${kb.esc(c.CustomerCode)} &bull; ${c.InvoiceCount} open invoice(s)</div>
+                      </td>
+                      <td><span class="badge badge-neutral">${c.CreditTermDays === 0 ? 'Cash' : `${c.CreditTermDays}d`}</span></td>
+                      <td class="num text-right">${kb.fmtPeso(c.CurrentBucket)}</td>
+                      <td class="num text-right">${kb.fmtPeso(c.Bucket1To30)}</td>
+                      <td class="num text-right" style="color:${c.Bucket31To60 > 0 ? '#B45309' : ''};">${kb.fmtPeso(c.Bucket31To60)}</td>
+                      <td class="num text-right" style="color:${c.Bucket61To90 > 0 ? '#C86D1F' : ''};">${kb.fmtPeso(c.Bucket61To90)}</td>
+                      <td class="num text-right font-semibold" style="color:${c.BucketOver90 > 0 ? '#DC2626' : ''};">${kb.fmtPeso(c.BucketOver90)}</td>
+                      <td class="num text-right font-bold text-navy">${kb.fmtPeso(c.TotalOpen)}</td>
+                      ${canSeeSoa ? `<td class="text-right"><button class="btn btn-xs btn-secondary btn-aging-soa" data-cust="${c.CustomerID}">View SOA</button></td>` : ''}
+                    </tr>
+                  `).join('') : '<tr><td colspan="9"><div class="empty-state">No open receivables.</div></td></tr>'}
+                </tbody>
+                ${customerRows.length ? `
+                  <tfoot>
+                    <tr>
+                      <td colspan="2">GRAND TOTAL</td>
+                      <td class="num text-right">${kb.fmtPeso(totals.CurrentBucket)}</td>
+                      <td class="num text-right">${kb.fmtPeso(totals.Bucket1To30)}</td>
+                      <td class="num text-right">${kb.fmtPeso(totals.Bucket31To60)}</td>
+                      <td class="num text-right">${kb.fmtPeso(totals.Bucket61To90)}</td>
+                      <td class="num text-right">${kb.fmtPeso(totals.BucketOver90)}</td>
+                      <td class="num text-right">${kb.fmtPeso(totals.TotalOpen)}</td>
+                      ${canSeeSoa ? '<td></td>' : ''}
+                    </tr>
+                  </tfoot>
+                ` : ''}
+              </table>
+            </div>
+          `;
+        } else {
+          tableWrap.innerHTML = `
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Invoice No</th>
+                    <th>Customer</th>
+                    <th>Invoice Date</th>
+                    <th>Due Date</th>
+                    <th class="text-right">Days Overdue</th>
+                    <th>Aging Bucket</th>
+                    <th class="text-right">Open Balance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${rawRows.length ? rawRows.map((r) => `
+                    <tr class="${Number(r.DaysOverdue) > 60 ? 'row-flagged' : ''}">
+                      <td class="num font-bold text-navy">${kb.esc(r.InvoiceNo)}</td>
+                      <td>${kb.esc(r.CustomerName)}</td>
+                      <td class="num">${kb.fmtDate(r.InvoiceDate)}</td>
+                      <td class="num">${kb.fmtDate(r.DueDate)}</td>
+                      <td class="num text-right font-semibold" style="color:${Number(r.DaysOverdue) > 0 ? '#DC2626' : '#0F766E'};">${Number(r.DaysOverdue || 0)}</td>
+                      <td><span class="badge ${Number(r.DaysOverdue) > 60 ? 'badge-danger' : Number(r.DaysOverdue) > 0 ? 'badge-warning' : 'badge-success'}">${kb.esc(r.AgingBucket)}</span></td>
+                      <td class="num text-right font-bold">${kb.fmtPeso(r.RemainingBalance)}</td>
+                    </tr>
+                  `).join('') : '<tr><td colspan="7"><div class="empty-state">No open receivables.</div></td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          `;
+        }
+      }
+
+      renderAgingTable();
+
+      contentEl.querySelector('#aging-mode-pills').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-mode]');
+        if (!btn) return;
+        state.agingViewMode = btn.dataset.mode;
+        contentEl.querySelectorAll('#aging-mode-pills .pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        renderAgingTable();
+      });
+
+      tableWrap.addEventListener('click', (e) => {
+        const btn = e.target.closest('.btn-aging-soa');
+        if (btn) {
+          state.selectedCustomerId = Number(btn.dataset.cust);
+          state.tab = 'soa';
+          updateTabButtons();
+          renderActiveTab();
+        }
+      });
+
+      contentEl.querySelector('#btn-print-aging').addEventListener('click', () => {
+        kb.printHtml('KiloBill Receivables Aging Report', buildPrintableAgingHtml(customerRows, totals), 'a4');
+      });
+
+      contentEl.querySelector('#btn-export-aging-csv').addEventListener('click', () => {
+        kb.downloadCsv(
+          `KiloBill_Receivables_Aging_${kb.todayISO()}.csv`,
+          ['CustomerCode', 'CustomerName', 'CreditTermDays', 'Current', '1-30 Days', '31-60 Days', '61-90 Days', 'Over 90 Days', 'Total Open'],
+          customerRows.map((c) => [
+            c.CustomerCode, c.CustomerName, c.CreditTermDays,
+            c.CurrentBucket.toFixed(2), c.Bucket1To30.toFixed(2), c.Bucket31To60.toFixed(2),
+            c.Bucket61To90.toFixed(2), c.BucketOver90.toFixed(2), c.TotalOpen.toFixed(2)
+          ])
+        );
+      });
+    }
+
+    async function renderSoaTab() {
+      contentEl.innerHTML = `<div class="loading-box"><div class="spinner"></div><span>Loading customer list for Statement of Account...</span></div>`;
+      try {
+        if (!state.customers.length) {
+          const cRes = await kb.api('GET', '/customers?active=all');
+          state.customers = Array.isArray(cRes) ? cRes : (cRes.customers || cRes.data || []);
+        }
+        if (!state.selectedCustomerId && state.customers.length) {
+          const withBal = state.customers.find((c) => Number(c.CurrentUnpaidBalance || 0) > 0);
+          state.selectedCustomerId = (withBal || state.customers[0]).CustomerID;
+        }
+      } catch (err) {
+        contentEl.innerHTML = `<div class="alert alert-danger">${kb.esc(err.message)}</div>`;
+        return;
+      }
+
+      contentEl.innerHTML = `
+        <div class="card">
+          <div class="card-header">
+            <div class="toolbar-group">
+              <label for="soa-cust-select" class="font-semibold text-navy">Select Customer:</label>
+              <select id="soa-cust-select" class="form-control" style="min-width:300px;width:auto;">
+                ${state.customers.map((c) => `
+                  <option value="${c.CustomerID}" ${Number(c.CustomerID) === Number(state.selectedCustomerId) ? 'selected' : ''}>
+                    ${kb.esc(c.CustomerCode)} — ${kb.esc(c.CustomerName)} (${kb.fmtPeso(c.CurrentUnpaidBalance || 0)} open)
+                  </option>
+                `).join('')}
+              </select>
+            </div>
+            <div class="toolbar-group">
+              <button class="btn btn-primary" id="btn-print-soa" disabled>Print / Export PDF</button>
+            </div>
+          </div>
+          <div class="card-body" id="soa-preview-wrap">
+            <div class="loading-box"><div class="spinner"></div><span>Generating Statement of Account...</span></div>
+          </div>
+        </div>
+      `;
+
+      const sel = contentEl.querySelector('#soa-cust-select');
+      const previewWrap = contentEl.querySelector('#soa-preview-wrap');
+      const printBtn = contentEl.querySelector('#btn-print-soa');
+
+      async function loadSoa(custId) {
+        if (!custId) {
+          previewWrap.innerHTML = `<div class="empty-state">Select a customer to generate a Statement of Account.</div>`;
+          printBtn.disabled = true;
+          return;
+        }
+        previewWrap.innerHTML = `<div class="loading-box"><div class="spinner"></div><span>Loading Statement of Account...</span></div>`;
+        printBtn.disabled = true;
+        try {
+          const soa = await kb.api('GET', `/receivables/soa/${custId}`);
+          state.soaData = soa;
+          const html = buildPrintableSoaHtml(soa);
+          previewWrap.innerHTML = `<div style="border:1px solid var(--border-strong);border-radius:8px;overflow:hidden;">${html}</div>`;
+          printBtn.disabled = false;
+          printBtn.onclick = () => {
+            const name = soa.customer?.CustomerCode || custId;
+            kb.printHtml(`Statement of Account - ${name}`, html, 'a4');
+          };
+        } catch (err) {
+          previewWrap.innerHTML = `<div class="alert alert-danger">${kb.esc(err.message)}</div>`;
+        }
+      }
+
+      sel.addEventListener('change', () => {
+        state.selectedCustomerId = Number(sel.value);
+        loadSoa(state.selectedCustomerId);
+      });
+
+      await loadSoa(state.selectedCustomerId);
+    }
+
+    function updateTabButtons() {
+      tabsEl.querySelectorAll('.tab-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.tab === state.tab);
+      });
+    }
+
+    async function renderActiveTab() {
+      if (state.tab === 'invoices') await renderInvoicesTab();
+      else if (state.tab === 'aging') await renderAgingTab();
+      else if (state.tab === 'soa' && canSeeSoa) await renderSoaTab();
+    }
+
+    tabsEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('.tab-btn');
+      if (!btn) return;
+      state.tab = btn.dataset.tab;
+      updateTabButtons();
+      renderActiveTab();
+    });
+
+    loadKpisFromAllInvoices();
+    renderActiveTab();
+  }
+
+  window.KiloBill.registerScreen('receivables', renderReceivablesScreen);
+})();

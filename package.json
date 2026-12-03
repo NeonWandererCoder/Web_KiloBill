@@ -1,0 +1,16 @@
+{
+  "name": "kilobill",
+  "version": "1.0.0",
+  "description": "KiloBill — Weight-Based Steel Billing, POS, FIFO Inventory & Bilingual AI Assistant (Mayer Steel Pipe Corporation)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "msnodesqlv8": "^6.3.0",
+    "mssql": "^11.0.1"
+  }
+}

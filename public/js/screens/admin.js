@@ -1,0 +1,1786 @@
+/* ==========================================================================
+   KILOBILL ADMIN, DYNAMIC PRICE LIST, EXECUTIVE REPORTS & AI ASSISTANT
+   Registers: 'price-list', 'reports', 'users', 'audit-log', 'ai-assistant'
+   ========================================================================== */
+(function (global) {
+  'use strict';
+
+  const KB = () => global.KiloBill;
+  const KC = () => global.KiloCharts;
+
+  function isoDaysAgo(days) {
+    const d = new Date(Date.now() - days * 86400000);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function safePrettyJson(val) {
+    if (val === null || val === undefined || val === '') return '— (none)';
+    if (typeof val === 'object') return JSON.stringify(val, null, 2);
+    try {
+      return JSON.stringify(JSON.parse(String(val)), null, 2);
+    } catch (_) {
+      return String(val);
+    }
+  }
+
+  /* ==========================================================================
+     SCREEN 6: DYNAMIC PRICE LIST ('price-list')
+     Admin / Management: Full Approve & Override | Billing Clerk: View Only
+     ========================================================================== */
+  async function renderPriceListScreen(container, params) {
+    const kb = KB();
+    const kc = KC();
+    const isAdmin = kb.hasRole('Admin / Management');
+
+    const state = {
+      tab: (params && params.tab === 'overrides' && isAdmin) ? 'overrides' : 'current',
+      prices: [],
+      history: [],
+      selectedItemId: null,
+      search: '',
+      uninvoicedOrders: []
+    };
+
+    container.innerHTML = `
+      <div id="price-list-screen">
+        <div class="kpi-grid" id="pl-kpis"></div>
+
+        <div class="tabs" id="pl-tabs">
+          <button type="button" class="tab-btn ${state.tab === 'current' ? 'active' : ''}" data-tab="current">
+            Active Price List &amp; Trend
+          </button>
+          ${isAdmin ? `
+            <button type="button" class="tab-btn ${state.tab === 'overrides' ? 'active' : ''}" data-tab="overrides">
+              Override Price on Uninvoiced Orders
+            </button>
+          ` : ''}
+        </div>
+
+        <div id="pl-tab-body"></div>
+      </div>
+    `;
+
+    const kpisEl = container.querySelector('#pl-kpis');
+    const bodyEl = container.querySelector('#pl-tab-body');
+
+    container.querySelectorAll('#pl-tabs .tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.tab = btn.getAttribute('data-tab');
+        container.querySelectorAll('#pl-tabs .tab-btn').forEach((b) =>
+          b.classList.toggle('active', b === btn)
+        );
+        renderActiveTab();
+      });
+    });
+
+    async function loadPrices() {
+      const res = await kb.api('GET', '/prices/current');
+      state.prices = Array.isArray(res) ? res : (res.prices || []);
+      if (!state.selectedItemId && state.prices.length) {
+        state.selectedItemId = state.prices[0].ItemID;
+      }
+      renderKpis();
+    }
+
+    function renderKpis() {
+      const list = state.prices;
+      const count = list.length;
+      const avg = count
+        ? list.reduce((s, p) => s + Number(p.PricePerKg || 0), 0) / count
+        : 0;
+      const maxPrice = count
+        ? Math.max(...list.map((p) => Number(p.PricePerKg || 0)))
+        : 0;
+      const scheduled = list.filter((p) => p.NextPricePerKg).length;
+
+      kpisEl.innerHTML = `
+        <div class="kpi-card accent-navy">
+          <div class="kpi-label">Active Priced SKUs</div>
+          <div class="kpi-value num">${count}</div>
+          <div class="kpi-sub">Approved steel pipe rates</div>
+        </div>
+        <div class="kpi-card accent-copper">
+          <div class="kpi-label">Average Rate / kg</div>
+          <div class="kpi-value num">${kb.fmtPeso(avg)}</div>
+          <div class="kpi-sub">Peak active rate: ${kb.fmtPeso(maxPrice)}/kg</div>
+        </div>
+        <div class="kpi-card accent-info">
+          <div class="kpi-label">Scheduled Price Changes</div>
+          <div class="kpi-value num">${scheduled}</div>
+          <div class="kpi-sub">Future effective dates queued</div>
+        </div>
+        <div class="kpi-card accent-${isAdmin ? 'success' : 'warning'}">
+          <div class="kpi-label">Your Access Mode</div>
+          <div class="kpi-value" style="font-size:17px;margin-top:7px;">${isAdmin ? 'Approve & Override' : 'View-Only (REQ089)'}</div>
+          <div class="kpi-sub">${isAdmin ? 'Admin / Management authority' : 'Billing Clerk read-only pricing'}</div>
+        </div>
+      `;
+    }
+
+    function openApprovePriceModal(preselectedItemId) {
+      if (!isAdmin) return;
+      const optionsHtml = state.prices.map((p) => `
+        <option value="${p.ItemID}" ${Number(preselectedItemId) === Number(p.ItemID) ? 'selected' : ''}>
+          ${kb.esc(p.ItemCode)} — ${kb.esc(p.ItemName)} (Current: ${kb.fmtPeso(p.PricePerKg)}/kg)
+        </option>
+      `).join('');
+
+      kb.openModal({
+        title: 'Approve New Per-Kilo Steel Price',
+        size: 'md',
+        bodyHtml: `
+          <form id="approve-price-form" class="form-grid" novalidate>
+            <div class="alert alert-info">
+              Approving a new price creates a versioned <strong>PriceList</strong> record (old prices remain archived for audit &amp; historical invoices).
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="ap-item">Steel Item <span class="req">*</span></label>
+              <select id="ap-item" class="form-control" required>${optionsHtml}</select>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-group">
+                <label class="form-label" for="ap-price">Approved Price per kg (₱ PHP) <span class="req">*</span></label>
+                <input id="ap-price" type="number" step="0.01" min="0.01" class="form-control num" placeholder="e.g. 68.50" required />
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="ap-date">Effective Date <span class="req">*</span></label>
+                <input id="ap-date" type="date" class="form-control" value="${kb.todayISO()}" required />
+              </div>
+            </div>
+            <div id="ap-error" class="alert alert-danger hidden"></div>
+          </form>
+        `,
+        footerHtml: `
+          <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
+          <button type="button" class="btn btn-primary" id="ap-save-btn">Approve &amp; Publish Price</button>
+        `,
+        onMount: (modalEl) => {
+          const itemSel = modalEl.querySelector('#ap-item');
+          const priceInp = modalEl.querySelector('#ap-price');
+          const syncPlaceholder = () => {
+            const found = state.prices.find((p) => Number(p.ItemID) === Number(itemSel.value));
+            if (found && !priceInp.value) {
+              priceInp.placeholder = `Current: ${Number(found.PricePerKg).toFixed(2)}`;
+            }
+          };
+          syncPlaceholder();
+          itemSel.addEventListener('change', syncPlaceholder);
+
+          const saveBtn = modalEl.querySelector('#ap-save-btn');
+          const errEl = modalEl.querySelector('#ap-error');
+          saveBtn.addEventListener('click', async () => {
+            errEl.classList.add('hidden');
+            const itemId = Number(itemSel.value);
+            const pricePerKg = Number(priceInp.value);
+            const effectiveDate = modalEl.querySelector('#ap-date').value;
+
+            if (!itemId || !Number.isFinite(pricePerKg) || pricePerKg <= 0 || !effectiveDate) {
+              errEl.textContent = 'Please select an item, enter a valid price > 0, and choose an effective date.';
+              errEl.classList.remove('hidden');
+              return;
+            }
+
+            saveBtn.disabled = true;
+            try {
+              await kb.api('POST', '/prices', {
+                ItemID: itemId,
+                PricePerKg: pricePerKg,
+                EffectiveDate: effectiveDate
+              });
+              kb.closeModal();
+              kb.toast('New per-kilo price approved and logged.', 'success');
+              state.selectedItemId = itemId;
+              await loadPrices();
+              await renderActiveTab();
+            } catch (err) {
+              errEl.textContent = err.message;
+              errEl.classList.remove('hidden');
+              saveBtn.disabled = false;
+            }
+          });
+        }
+      });
+    }
+
+    async function loadAndRenderPriceHistory(itemId) {
+      const chartBox = bodyEl.querySelector('#pl-history-chart');
+      const histTbody = bodyEl.querySelector('#pl-history-tbody');
+      if (!chartBox || !histTbody) return;
+
+      chartBox.innerHTML = `<div class="loading-box"><div class="spinner"></div><span>Loading price history...</span></div>`;
+      try {
+        const res = await kb.api('GET', `/prices/history?itemId=${encodeURIComponent(itemId)}`);
+        const history = Array.isArray(res.history) ? res.history : [];
+        const trend = Array.isArray(res.trend) ? res.trend : [];
+        const item = state.prices.find((p) => Number(p.ItemID) === Number(itemId));
+
+        kc.renderLineAreaChart(chartBox, {
+          labels: trend.map((t) => kb.fmtDate(t.effectiveDate || t.EffectiveDate)),
+          series: [
+            {
+              name: item ? `${item.ItemCode} Rate (₱/kg)` : 'Price per kg',
+              values: trend.map((t) => Number(t.pricePerKg ?? t.PricePerKg ?? 0)),
+              color: '#C86D1F'
+            }
+          ],
+          valuePrefix: '₱',
+          valueSuffix: '/kg',
+          height: 220
+        });
+
+        if (!history.length) {
+          histTbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted" style="padding:20px;">No price history entries for this item.</td></tr>`;
+        } else {
+          histTbody.innerHTML = history.map((h) => `
+            <tr>
+              <td class="num font-bold text-navy">${kb.fmtPeso(h.PricePerKg)} / kg</td>
+              <td>${kb.fmtDate(h.EffectiveDate)}</td>
+              <td>${kb.esc(h.ApprovedByName || '—')}</td>
+              <td>${kb.fmtDateTime(h.CreatedAt)}</td>
+              <td>
+                ${h.IsCurrent ? kb.statusBadge('Active') : h.IsScheduled ? '<span class="badge badge-info">Scheduled</span>' : '<span class="badge badge-neutral">Historical</span>'}
+              </td>
+            </tr>
+          `).join('');
+        }
+      } catch (err) {
+        chartBox.innerHTML = `<div class="alert alert-danger">${kb.esc(err.message)}</div>`;
+      }
+    }
+
+    async function renderCurrentTab() {
+      bodyEl.innerHTML = `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Active Approved Price List (₱ / kg)</div>
+              <div class="card-subtitle">Automatically applied to new Customer Orders &amp; POS Counter Sales</div>
+            </div>
+            <div class="toolbar-group">
+              <input type="text" id="pl-search" class="search-input" placeholder="Search steel code, name, category..." value="${kb.esc(state.search)}" />
+              ${isAdmin ? `<button type="button" class="btn btn-primary" id="pl-approve-btn">+ Approve New Price</button>` : ''}
+            </div>
+          </div>
+          <div class="card-body no-pad">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Steel Item</th>
+                    <th>Category &amp; Specs</th>
+                    <th class="text-right">Stock (kg)</th>
+                    <th class="text-right">Active Rate / kg</th>
+                    <th>Effective Date</th>
+                    <th>Approved By</th>
+                    <th class="text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="pl-current-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Historical Price Trend (₱ / kg)</div>
+              <div class="card-subtitle">Track steel price movements over time for any SKU</div>
+            </div>
+            <div class="toolbar-group">
+              <label for="pl-trend-item" class="form-label" style="margin:0;">Steel Item:</label>
+              <select id="pl-trend-item" class="form-control" style="min-width:260px;width:auto;">
+                ${state.prices.map((p) => `
+                  <option value="${p.ItemID}" ${Number(state.selectedItemId) === Number(p.ItemID) ? 'selected' : ''}>
+                    ${kb.esc(p.ItemCode)} — ${kb.esc(p.ItemName)}
+                  </option>
+                `).join('')}
+              </select>
+            </div>
+          </div>
+          <div class="card-body">
+            <div id="pl-history-chart" class="mb-3"></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Rate (₱/kg)</th>
+                    <th>Effective Date</th>
+                    <th>Approved By</th>
+                    <th>Recorded At</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="pl-history-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const renderCurrentRows = () => {
+        const q = state.search.trim().toLowerCase();
+        const filtered = state.prices.filter((p) =>
+          !q ||
+          String(p.ItemCode || '').toLowerCase().includes(q) ||
+          String(p.ItemName || '').toLowerCase().includes(q) ||
+          String(p.CategoryName || '').toLowerCase().includes(q)
+        );
+        const tbody = bodyEl.querySelector('#pl-current-tbody');
+        if (!filtered.length) {
+          tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted" style="padding:26px;">No matching priced steel items found.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = filtered.map((p) => {
+          const isSel = Number(state.selectedItemId) === Number(p.ItemID);
+          return `
+            <tr class="${isSel ? 'row-highlight' : ''}">
+              <td>
+                <div class="font-semibold text-navy">${kb.esc(p.ItemCode)}</div>
+                <div class="text-xs text-muted">${kb.esc(p.ItemName)}</div>
+              </td>
+              <td>
+                <div>${kb.esc(p.CategoryName || '—')}</div>
+                <div class="text-xs text-muted num">OD ${kb.fmtNum(p.OuterDiameterMm, 1)}mm × ${kb.fmtNum(p.WallThicknessMm, 2)}mm × ${kb.fmtNum(p.LengthM, 1)}m</div>
+              </td>
+              <td class="text-right num">
+                <div>${kb.fmtKg(p.StockKg)}</div>
+                ${p.IsLowStock ? '<span class="badge badge-warning" style="font-size:10px;padding:1px 6px;">Low Stock</span>' : ''}
+              </td>
+              <td class="text-right num">
+                <div class="font-bold text-navy" style="font-size:15px;">${kb.fmtPeso(p.PricePerKg)}</div>
+                ${p.NextPricePerKg ? `<div class="text-xs text-copper">Next: ${kb.fmtPeso(p.NextPricePerKg)} (${kb.fmtDate(p.NextEffectiveDate)})</div>` : ''}
+              </td>
+              <td>${kb.fmtDate(p.EffectiveDate)}</td>
+              <td>${kb.esc(p.ApprovedByName || '—')}</td>
+              <td class="text-right">
+                <div class="flex gap-1" style="justify-content:flex-end;">
+                  <button type="button" class="btn btn-outline btn-xs" data-view-trend="${p.ItemID}">Trend</button>
+                  ${isAdmin ? `<button type="button" class="btn btn-primary btn-xs" data-update-price="${p.ItemID}">New Price</button>` : ''}
+                </div>
+              </td>
+            </tr>
+          `;
+        }).join('');
+
+        tbody.querySelectorAll('[data-view-trend]').forEach((b) => {
+          b.addEventListener('click', () => {
+            state.selectedItemId = Number(b.getAttribute('data-view-trend'));
+            const sel = bodyEl.querySelector('#pl-trend-item');
+            if (sel) sel.value = String(state.selectedItemId);
+            renderCurrentRows();
+            loadAndRenderPriceHistory(state.selectedItemId);
+          });
+        });
+        tbody.querySelectorAll('[data-update-price]').forEach((b) => {
+          b.addEventListener('click', () => {
+            openApprovePriceModal(Number(b.getAttribute('data-update-price')));
+          });
+        });
+      };
+
+      renderCurrentRows();
+
+      const searchInp = bodyEl.querySelector('#pl-search');
+      if (searchInp) {
+        searchInp.addEventListener('input', () => {
+          state.search = searchInp.value;
+          renderCurrentRows();
+        });
+      }
+
+      const approveBtn = bodyEl.querySelector('#pl-approve-btn');
+      if (approveBtn) approveBtn.addEventListener('click', () => openApprovePriceModal(state.selectedItemId));
+
+      const trendSel = bodyEl.querySelector('#pl-trend-item');
+      if (trendSel) {
+        trendSel.addEventListener('change', () => {
+          state.selectedItemId = Number(trendSel.value);
+          renderCurrentRows();
+          loadAndRenderPriceHistory(state.selectedItemId);
+        });
+      }
+
+      if (state.selectedItemId) {
+        await loadAndRenderPriceHistory(state.selectedItemId);
+      }
+    }
+
+    async function renderOverridesTab() {
+      bodyEl.innerHTML = `<div class="loading-box"><div class="spinner"></div><span>Loading uninvoiced customer orders...</span></div>`;
+      const res = await kb.api('GET', '/prices/uninvoiced-orders');
+      const orders = Array.isArray(res.orders) ? res.orders : [];
+
+      if (!orders.length) {
+        bodyEl.innerHTML = `
+          <div class="card">
+            <div class="card-body empty-state">
+              <div class="empty-state-title">No Uninvoiced Orders Available for Override</div>
+              <div class="empty-state-desc">All non-cancelled customer orders have already been invoiced.</div>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      bodyEl.innerHTML = `
+        <div class="alert alert-info">
+          <strong>Price Transition Override (REQ023):</strong> Admin / Management may assign any approved historical or newly effective <strong>PriceList</strong> rate to an uninvoiced order item. Every override records <code>PriceSelectedBy</code> and logs an immutable AuditLog entry.
+        </div>
+        ${orders.map((o) => `
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">
+                  <span class="mono">${kb.esc(o.OrderNo)}</span>
+                  <span>— ${kb.esc(o.CustomerName)}</span>
+                  ${kb.statusBadge(o.Status)}
+                </div>
+                <div class="card-subtitle">Order Date: ${kb.fmtDate(o.OrderDate)} · ${kb.esc(o.FulfillmentType)} · Customer Code: ${kb.esc(o.CustomerCode)}</div>
+              </div>
+            </div>
+            <div class="card-body no-pad">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Steel Item</th>
+                      <th class="text-right">Ordered kg</th>
+                      <th>Current Applied Rate</th>
+                      <th>Select Approved Price Override</th>
+                      <th class="text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${(o.items || []).map((it) => `
+                      <tr>
+                        <td>
+                          <div class="font-semibold">${kb.esc(it.ItemCode)}</div>
+                          <div class="text-xs text-muted">${kb.esc(it.ItemName)}</div>
+                        </td>
+                        <td class="text-right num">${kb.fmtKg(it.OrderedKg)}</td>
+                        <td>
+                          <div class="font-bold num text-navy">${kb.fmtPeso(it.PricePerKg)} / kg</div>
+                          <div class="text-xs text-muted">
+                            Eff. ${kb.fmtDate(it.PriceEffectiveDate)}
+                            ${it.PriceSelectedByName ? ` · <span class="text-copper">Overridden by ${kb.esc(it.PriceSelectedByName)}</span>` : ' · Auto-applied'}
+                          </div>
+                        </td>
+                        <td>
+                          <select class="form-control override-price-select" data-order="${o.OrderID}" data-item="${it.OrderItemID}">
+                            ${(it.availablePrices || []).map((opt) => `
+                              <option value="${opt.PriceID}" ${Number(opt.PriceID) === Number(it.PriceID) ? 'selected' : ''}>
+                                ${kb.fmtPeso(opt.PricePerKg)}/kg — Eff. ${kb.fmtDate(opt.EffectiveDate)} (${kb.esc(opt.ApprovedByName)})
+                              </option>
+                            `).join('')}
+                          </select>
+                        </td>
+                        <td class="text-right">
+                          <button type="button" class="btn btn-primary btn-sm btn-apply-override"
+                                  data-order="${o.OrderID}" data-item="${it.OrderItemID}" data-current="${it.PriceID}">
+                            Apply Override
+                          </button>
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        `).join('')}
+      `;
+
+      bodyEl.querySelectorAll('.btn-apply-override').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const orderId = btn.getAttribute('data-order');
+          const orderItemId = btn.getAttribute('data-item');
+          const sel = bodyEl.querySelector(`.override-price-select[data-order="${orderId}"][data-item="${orderItemId}"]`);
+          const newPriceId = Number(sel && sel.value);
+          if (!newPriceId) return;
+
+          btn.disabled = true;
+          try {
+            await kb.api('PATCH', `/orders/${orderId}/items/${orderItemId}/override-price`, {
+              priceId: newPriceId
+            });
+            kb.toast('Order item price overridden and logged to AuditLog.', 'success');
+            await renderOverridesTab();
+          } catch (err) {
+            kb.toast(err.message, 'error');
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+
+    async function renderActiveTab() {
+      if (state.tab === 'overrides' && isAdmin) {
+        await renderOverridesTab();
+      } else {
+        await renderCurrentTab();
+      }
+    }
+
+    await loadPrices();
+    await renderActiveTab();
+  }
+
+  /* ==========================================================================
+     EXECUTIVE REPORTS ('reports') — Admin / Management
+     Tab 1: Daily Sales Report (REQ051) | Tab 2: Inventory Summary (REQ061)
+     ========================================================================== */
+  async function renderReportsScreen(container, params) {
+    const kb = KB();
+    const kc = KC();
+
+    const state = {
+      tab: (params && params.tab === 'inventory') ? 'inventory' : 'daily-sales',
+      from: isoDaysAgo(180),
+      to: kb.todayISO(),
+      salesData: null,
+      invData: null
+    };
+
+    container.innerHTML = `
+      <div id="reports-screen">
+        <div class="tabs" id="rep-tabs">
+          <button type="button" class="tab-btn ${state.tab === 'daily-sales' ? 'active' : ''}" data-tab="daily-sales">
+            Daily Sales Report (Invoiced + POS)
+          </button>
+          <button type="button" class="tab-btn ${state.tab === 'inventory' ? 'active' : ''}" data-tab="inventory">
+            Inventory Summary &amp; Reorder Report
+          </button>
+        </div>
+        <div id="rep-tab-body"></div>
+      </div>
+    `;
+
+    const bodyEl = container.querySelector('#rep-tab-body');
+    container.querySelectorAll('#rep-tabs .tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.tab = btn.getAttribute('data-tab');
+        container.querySelectorAll('#rep-tabs .tab-btn').forEach((b) =>
+          b.classList.toggle('active', b === btn)
+        );
+        renderTab();
+      });
+    });
+
+    async function renderDailySalesTab() {
+      bodyEl.innerHTML = `
+        <div class="card">
+          <div class="card-body">
+            <div class="toolbar" style="margin-bottom:0;">
+              <div class="toolbar-group">
+                <label class="form-label" style="margin:0;">From:</label>
+                <input type="date" id="rep-from" class="form-control" style="width:auto;" value="${kb.esc(state.from)}" />
+                <label class="form-label" style="margin:0;">To:</label>
+                <input type="date" id="rep-to" class="form-control" style="width:auto;" value="${kb.esc(state.to)}" />
+                <button type="button" class="btn btn-navy btn-sm" id="rep-apply-btn">Generate Report</button>
+                <div class="filter-pills">
+                  <button type="button" class="pill-btn" data-preset="30">30d</button>
+                  <button type="button" class="pill-btn" data-preset="90">90d</button>
+                  <button type="button" class="pill-btn" data-preset="180">180d</button>
+                </div>
+              </div>
+              <div class="toolbar-group">
+                <button type="button" class="btn btn-outline btn-sm" id="rep-sales-csv">Export CSV</button>
+                <button type="button" class="btn btn-primary btn-sm" id="rep-sales-print">Print Report</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="rep-sales-content"><div class="loading-box"><div class="spinner"></div><span>Computing daily sales report...</span></div></div>
+      `;
+
+      const contentEl = bodyEl.querySelector('#rep-sales-content');
+
+      async function loadSales() {
+        contentEl.innerHTML = `<div class="loading-box"><div class="spinner"></div><span>Loading daily sales...</span></div>`;
+        const data = await kb.api(
+          'GET',
+          `/reports/daily-sales?from=${encodeURIComponent(state.from)}&to=${encodeURIComponent(state.to)}`
+        );
+        state.salesData = data;
+        const s = data.summary || {};
+        const dailySeries = Array.isArray(data.dailySeries) ? data.dailySeries : [];
+        const paymentMethods = Array.isArray(data.paymentMethods) ? data.paymentMethods : [];
+        const rows = Array.isArray(data.rows) ? data.rows : [];
+
+        contentEl.innerHTML = `
+          <div class="kpi-grid">
+            <div class="kpi-card accent-copper">
+              <div class="kpi-label">Combined Gross Sales</div>
+              <div class="kpi-value num">${kb.fmtPeso(s.combinedGrossSales)}</div>
+              <div class="kpi-sub">${s.transactionCount || 0} total transactions</div>
+            </div>
+            <div class="kpi-card accent-navy">
+              <div class="kpi-label">Order Invoices</div>
+              <div class="kpi-value num">${kb.fmtPeso(s.invoicedSalesTotal)}</div>
+              <div class="kpi-sub">${s.invoiceCount || 0} BIR order invoice(s)</div>
+            </div>
+            <div class="kpi-card accent-success">
+              <div class="kpi-label">POS Counter Sales</div>
+              <div class="kpi-value num">${kb.fmtPeso(s.posSalesTotal)}</div>
+              <div class="kpi-sub">${s.posSaleCount || 0} walk-in POS receipt(s)</div>
+            </div>
+            <div class="kpi-card accent-info">
+              <div class="kpi-label">Total BIR VAT (12%)</div>
+              <div class="kpi-value num">${kb.fmtPeso(s.totalVAT)}</div>
+              <div class="kpi-sub">Range: ${kb.fmtDate(state.from)} – ${kb.fmtDate(state.to)}</div>
+            </div>
+          </div>
+
+          <div class="charts-grid">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Daily Revenue Trend</div>
+                  <div class="card-subtitle">Order Invoices vs. POS Counter Sales (₱ PHP)</div>
+                </div>
+              </div>
+              <div class="card-body"><div id="rep-chart-sales-trend"></div></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="card-title">Sales Mix by Payment Method</div>
+                  <div class="card-subtitle">Distribution across billing and POS channels</div>
+                </div>
+              </div>
+              <div class="card-body"><div id="rep-chart-sales-methods"></div></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Itemized Sales Ledger (${rows.length})</div>
+                <div class="card-subtitle">Combined order invoices and walk-in POS receipts</div>
+              </div>
+            </div>
+            <div class="card-body no-pad">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Channel</th>
+                      <th>Reference No.</th>
+                      <th>Customer</th>
+                      <th>Payment Method</th>
+                      <th class="text-right">Subtotal</th>
+                      <th class="text-right">Charges</th>
+                      <th class="text-right">VAT</th>
+                      <th class="text-right">Grand Total</th>
+                      <th>Staff</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${rows.length ? rows.map((r) => `
+                      <tr>
+                        <td>${kb.fmtDate(r.SaleDate)}</td>
+                        <td>${kb.statusBadge(r.Channel === 'POS Sale' ? 'Sale' : 'Invoiced')}</td>
+                        <td class="mono font-semibold text-navy">${kb.esc(r.ReferenceNo)}</td>
+                        <td>${kb.esc(r.CustomerName)}</td>
+                        <td>${kb.esc(r.PaymentMethod)}</td>
+                        <td class="text-right num">${kb.fmtPeso(r.Subtotal)}</td>
+                        <td class="text-right num">${kb.fmtPeso(r.ChargesTotal)}</td>
+                        <td class="text-right num">${kb.fmtPeso(r.VATAmount)}</td>
+                        <td class="text-right num font-bold text-navy">${kb.fmtPeso(r.TotalAmount)}</td>
+                        <td>${kb.esc(r.HandledBy)}</td>
+                      </tr>
+                    `).join('') : `<tr><td colspan="10" class="text-center text-muted" style="padding:28px;">No sales records in this date range.</td></tr>`}
+                  </tbody>
+                  ${rows.length ? `
+                    <tfoot>
+                      <tr>
+                        <td colspan="7" class="text-right">GRAND TOTAL (${rows.length} transactions)</td>
+                        <td class="text-right num">${kb.fmtPeso(s.totalVAT)}</td>
+                        <td class="text-right num">${kb.fmtPeso(s.combinedGrossSales)}</td>
+                        <td></td>
+                      </tr>
+                    </tfoot>
+                  ` : ''}
+                </table>
+              </div>
+            </div>
+          </div>
+        `;
+
+        kc.renderLineAreaChart(contentEl.querySelector('#rep-chart-sales-trend'), {
+          labels: dailySeries.map((d) => d.label || d.date),
+          series: [
+            { name: 'Order Invoices', values: dailySeries.map((d) => d.invoiced), color: '#1B365D' },
+            { name: 'POS Sales', values: dailySeries.map((d) => d.pos), color: '#C86D1F' }
+          ],
+          valuePrefix: '₱',
+          height: 235
+        });
+
+        kc.renderDonutChart(contentEl.querySelector('#rep-chart-sales-methods'), {
+          items: paymentMethods.map((m, i) => ({
+            label: m.label,
+            value: m.amount,
+            color: ['#1B365D', '#C86D1F', '#0F766E', '#2563EB', '#D97706'][i % 5]
+          })),
+          centerLabel: 'Gross Sales',
+          valuePrefix: '₱',
+          size: 184
+        });
+      }
+
+      bodyEl.querySelector('#rep-apply-btn').addEventListener('click', () => {
+        state.from = bodyEl.querySelector('#rep-from').value || state.from;
+        state.to = bodyEl.querySelector('#rep-to').value || state.to;
+        loadSales();
+      });
+
+      bodyEl.querySelectorAll('[data-preset]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const days = Number(b.getAttribute('data-preset'));
+          state.from = isoDaysAgo(days);
+          state.to = kb.todayISO();
+          bodyEl.querySelector('#rep-from').value = state.from;
+          bodyEl.querySelector('#rep-to').value = state.to;
+          loadSales();
+        });
+      });
+
+      bodyEl.querySelector('#rep-sales-csv').addEventListener('click', () => {
+        const rows = (state.salesData && state.salesData.rows) || [];
+        kb.downloadCsv(
+          `KiloBill_DailySales_${state.from}_to_${state.to}.csv`,
+          ['Date', 'Channel', 'ReferenceNo', 'Customer', 'PaymentMethod', 'Subtotal', 'ChargesTotal', 'VATRate', 'VATAmount', 'TotalAmount', 'HandledBy'],
+          rows.map((r) => [
+            String(r.SaleDate || '').slice(0, 10),
+            r.Channel,
+            r.ReferenceNo,
+            r.CustomerName,
+            r.PaymentMethod,
+            Number(r.Subtotal || 0).toFixed(2),
+            Number(r.ChargesTotal || 0).toFixed(2),
+            Number(r.VATRate || 0).toFixed(2),
+            Number(r.VATAmount || 0).toFixed(2),
+            Number(r.TotalAmount || 0).toFixed(2),
+            r.HandledBy
+          ])
+        );
+        kb.toast('Daily Sales Report CSV downloaded.', 'success');
+      });
+
+      bodyEl.querySelector('#rep-sales-print').addEventListener('click', () => {
+        const data = state.salesData;
+        if (!data) return;
+        const s = data.summary || {};
+        const rows = data.rows || [];
+        const html = `
+          <div class="print-doc">
+            ${kb.buildCompanyHeaderHtml('Daily Sales Summary Report', `${kb.fmtDate(state.from)} — ${kb.fmtDate(state.to)}`, `<div class="text-xs text-muted">Generated: ${kb.fmtDateTime(new Date().toISOString())}</div>`)}
+            <div class="print-meta-grid">
+              <div class="print-box">
+                <div><strong>Combined Gross Sales:</strong> <span class="num">${kb.fmtPeso(s.combinedGrossSales)}</span></div>
+                <div><strong>Order Invoices:</strong> <span class="num">${kb.fmtPeso(s.invoicedSalesTotal)}</span> (${s.invoiceCount || 0})</div>
+              </div>
+              <div class="print-box">
+                <div><strong>POS Counter Sales:</strong> <span class="num">${kb.fmtPeso(s.posSalesTotal)}</span> (${s.posSaleCount || 0})</div>
+                <div><strong>Total VAT Collected:</strong> <span class="num">${kb.fmtPeso(s.totalVAT)}</span></div>
+              </div>
+            </div>
+            <table class="print-table">
+              <thead>
+                <tr><th>Date</th><th>Channel</th><th>Ref No.</th><th>Customer</th><th>Method</th><th class="text-right">VAT</th><th class="text-right">Total</th></tr>
+              </thead>
+              <tbody>
+                ${rows.map((r) => `
+                  <tr>
+                    <td>${kb.fmtDate(r.SaleDate)}</td>
+                    <td>${kb.esc(r.Channel)}</td>
+                    <td class="mono">${kb.esc(r.ReferenceNo)}</td>
+                    <td>${kb.esc(r.CustomerName)}</td>
+                    <td>${kb.esc(r.PaymentMethod)}</td>
+                    <td class="text-right num">${kb.fmtPeso(r.VATAmount)}</td>
+                    <td class="text-right num">${kb.fmtPeso(r.TotalAmount)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+        kb.printHtml(`KiloBill Daily Sales Report (${state.from} to ${state.to})`, html, 'a4');
+      });
+
+      await loadSales();
+    }
+
+    async function renderInventorySummaryTab() {
+      bodyEl.innerHTML = `<div class="loading-box"><div class="spinner"></div><span>Generating inventory summary report...</span></div>`;
+      const data = await kb.api('GET', '/reports/inventory-summary');
+      state.invData = data;
+      const s = data.summary || {};
+      const items = Array.isArray(data.items) ? data.items : [];
+      const lowAlerts = Array.isArray(data.lowStockAlerts) ? data.lowStockAlerts : [];
+      const stockChart = Array.isArray(data.stockChart) ? data.stockChart : [];
+      const movSummary = Array.isArray(data.movementSummary) ? data.movementSummary : [];
+      const recentMov = Array.isArray(data.recentMovements) ? data.recentMovements : [];
+
+      bodyEl.innerHTML = `
+        <div class="toolbar">
+          <div class="text-muted small">Live FIFO inventory valuation &amp; reorder threshold monitoring</div>
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-outline btn-sm" id="rep-inv-csv">Export CSV</button>
+            <button type="button" class="btn btn-primary btn-sm" id="rep-inv-print">Print Summary</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card accent-navy">
+            <div class="kpi-label">Active Steel Items</div>
+            <div class="kpi-value num">${s.totalActiveItems || 0}</div>
+            <div class="kpi-sub">${s.activeBatchCount || 0} active FIFO batches</div>
+          </div>
+          <div class="kpi-card accent-copper">
+            <div class="kpi-label">Total Stock Weight</div>
+            <div class="kpi-value num">${kb.fmtKg(s.totalStockKg)}</div>
+            <div class="kpi-sub">Trigger-synchronized live kg</div>
+          </div>
+          <div class="kpi-card accent-${s.lowStockCount > 0 ? 'danger' : 'success'}">
+            <div class="kpi-label">Low-Stock Reorder Alerts</div>
+            <div class="kpi-value num">${s.lowStockCount || 0}</div>
+            <div class="kpi-sub">At or below ReorderLevelKg</div>
+          </div>
+          <div class="kpi-card accent-success">
+            <div class="kpi-label">Estimated Stock Value</div>
+            <div class="kpi-value num">${kb.fmtPeso(s.estimatedInventoryValue)}</div>
+            <div class="kpi-sub">StockKg × active approved rate</div>
+          </div>
+        </div>
+
+        <div class="grid-asymmetric">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Stock Level vs. Reorder Threshold (kg)</div>
+                <div class="card-subtitle">Items at or below reorder threshold shown in crimson</div>
+              </div>
+            </div>
+            <div class="card-body"><div id="rep-chart-inv-stock"></div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Movement Activity Summary</div>
+                <div class="card-subtitle">Cumulative stock movement volume by type</div>
+              </div>
+            </div>
+            <div class="card-body no-pad">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Type</th><th class="text-right">Count</th><th class="text-right">Net kg</th></tr></thead>
+                  <tbody>
+                    ${movSummary.length ? movSummary.map((m) => `
+                      <tr>
+                        <td>${kb.statusBadge(m.MovementType)}</td>
+                        <td class="text-right num">${m.MovementCount}</td>
+                        <td class="text-right num font-semibold ${Number(m.NetQuantityKg) < 0 ? 'text-danger' : 'text-success'}">
+                          ${Number(m.NetQuantityKg) > 0 ? '+' : ''}${kb.fmtKg(m.NetQuantityKg)}
+                        </td>
+                      </tr>
+                    `).join('') : `<tr><td colspan="3" class="text-center text-muted" style="padding:20px;">No movements recorded.</td></tr>`}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Active Steel Stock &amp; Reorder Watchlist (${items.length})</div>
+              <div class="card-subtitle">${lowAlerts.length} item(s) currently flagged Low Stock</div>
+            </div>
+          </div>
+          <div class="card-body no-pad">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Steel Item</th>
+                    <th>Category</th>
+                    <th class="text-right">Stock kg</th>
+                    <th class="text-right">Reorder kg</th>
+                    <th class="text-center">Active Batches</th>
+                    <th class="text-right">Rate / kg</th>
+                    <th class="text-right">Est. Value</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${items.map((it) => `
+                    <tr class="${it.StockStatus === 'Low Stock' ? 'row-low-stock' : ''}">
+                      <td>
+                        <div class="font-semibold text-navy">${kb.esc(it.ItemCode)}</div>
+                        <div class="text-xs text-muted">${kb.esc(it.ItemName)}</div>
+                      </td>
+                      <td>${kb.esc(it.CategoryName)}</td>
+                      <td class="text-right num font-bold ${it.StockStatus === 'Low Stock' ? 'text-danger' : ''}">${kb.fmtKg(it.StockKg)}</td>
+                      <td class="text-right num">${kb.fmtKg(it.ReorderLevelKg)}</td>
+                      <td class="text-center num">${it.ActiveBatchCount || 0}</td>
+                      <td class="text-right num">${kb.fmtPeso(it.CurrentPricePerKg)}</td>
+                      <td class="text-right num font-semibold">${kb.fmtPeso(it.EstimatedStockValue)}</td>
+                      <td>${kb.statusBadge(it.StockStatus)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Recent Inventory Movements</div>
+              <div class="card-subtitle">Latest 50 Receive, Produce, Release, Sale &amp; Adjust ledger entries</div>
+            </div>
+          </div>
+          <div class="card-body no-pad">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Type</th>
+                    <th>Steel Item</th>
+                    <th>FIFO Batch</th>
+                    <th class="text-right">Qty (kg)</th>
+                    <th>Ref / Reason</th>
+                    <th>Staff</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${recentMov.slice(0, 25).map((m) => `
+                    <tr>
+                      <td class="text-xs">${kb.fmtDateTime(m.MovedAt)}</td>
+                      <td>${kb.statusBadge(m.MovementType)}</td>
+                      <td><span class="font-semibold">${kb.esc(m.ItemCode)}</span> <span class="text-xs text-muted">${kb.esc(m.ItemName)}</span></td>
+                      <td class="mono text-xs">${kb.esc(m.BatchNo || '—')}</td>
+                      <td class="text-right num font-semibold ${Number(m.QuantityKg) < 0 ? 'text-danger' : 'text-success'}">
+                        ${Number(m.QuantityKg) > 0 ? '+' : ''}${kb.fmtKg(m.QuantityKg)}
+                      </td>
+                      <td class="text-xs">${kb.esc(m.ReferenceNo || '')}${m.Reason ? ` — ${kb.esc(m.Reason)}` : ''}</td>
+                      <td>${kb.esc(m.MovedByName)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+
+      kc.renderBarChart(bodyEl.querySelector('#rep-chart-inv-stock'), {
+        items: stockChart.map((x) => ({
+          label: x.code,
+          sublabel: x.name,
+          value: x.stockKg,
+          threshold: x.reorderLevelKg
+        })),
+        valueSuffix: ' kg',
+        horizontal: true,
+        height: Math.max(250, stockChart.length * 38)
+      });
+
+      bodyEl.querySelector('#rep-inv-csv').addEventListener('click', () => {
+        kb.downloadCsv(
+          `KiloBill_InventorySummary_${kb.todayISO()}.csv`,
+          ['ItemCode', 'ItemName', 'Category', 'StockKg', 'ReorderLevelKg', 'Status', 'ActiveBatches', 'PricePerKg', 'EstimatedStockValue'],
+          items.map((it) => [
+            it.ItemCode,
+            it.ItemName,
+            it.CategoryName,
+            Number(it.StockKg || 0).toFixed(3),
+            Number(it.ReorderLevelKg || 0).toFixed(3),
+            it.StockStatus,
+            it.ActiveBatchCount || 0,
+            Number(it.CurrentPricePerKg || 0).toFixed(2),
+            Number(it.EstimatedStockValue || 0).toFixed(2)
+          ])
+        );
+        kb.toast('Inventory Summary CSV downloaded.', 'success');
+      });
+
+      bodyEl.querySelector('#rep-inv-print').addEventListener('click', () => {
+        const html = `
+          <div class="print-doc">
+            ${kb.buildCompanyHeaderHtml('Inventory Summary Report', kb.fmtDate(kb.todayISO()), `<div class="text-xs text-muted">Active SKUs: ${s.totalActiveItems || 0} · Low Stock: ${s.lowStockCount || 0}</div>`)}
+            <div class="print-meta-grid">
+              <div class="print-box">
+                <div><strong>Total Stock Weight:</strong> <span class="num">${kb.fmtKg(s.totalStockKg)}</span></div>
+                <div><strong>Active FIFO Batches:</strong> ${s.activeBatchCount || 0}</div>
+              </div>
+              <div class="print-box">
+                <div><strong>Estimated Inventory Value:</strong> <span class="num">${kb.fmtPeso(s.estimatedInventoryValue)}</span></div>
+                <div><strong>Low-Stock Alerts:</strong> ${s.lowStockCount || 0} item(s)</div>
+              </div>
+            </div>
+            <table class="print-table">
+              <thead>
+                <tr><th>Code</th><th>Steel Item</th><th>Category</th><th class="text-right">Stock kg</th><th class="text-right">Reorder kg</th><th class="text-right">Est. Value</th><th>Status</th></tr>
+              </thead>
+              <tbody>
+                ${items.map((it) => `
+                  <tr>
+                    <td class="mono">${kb.esc(it.ItemCode)}</td>
+                    <td>${kb.esc(it.ItemName)}</td>
+                    <td>${kb.esc(it.CategoryName)}</td>
+                    <td class="text-right num">${kb.fmtKg(it.StockKg)}</td>
+                    <td class="text-right num">${kb.fmtKg(it.ReorderLevelKg)}</td>
+                    <td class="text-right num">${kb.fmtPeso(it.EstimatedStockValue)}</td>
+                    <td>${kb.esc(it.StockStatus)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+        kb.printHtml(`KiloBill Inventory Summary (${kb.todayISO()})`, html, 'a4');
+      });
+    }
+
+    async function renderTab() {
+      if (state.tab === 'inventory') {
+        await renderInventorySummaryTab();
+      } else {
+        await renderDailySalesTab();
+      }
+    }
+
+    await renderTab();
+  }
+
+  /* ==========================================================================
+     SCREEN 12A: USER ACCOUNTS ('users') — Admin / Management
+     ========================================================================== */
+  async function renderUsersScreen(container) {
+    const kb = KB();
+    const me = kb.getUser() || {};
+    let users = [];
+    let roles = [];
+
+    container.innerHTML = `
+      <div id="users-screen">
+        <div class="kpi-grid" id="usr-kpis"></div>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">Staff User Accounts &amp; 4-Role RBAC</div>
+              <div class="card-subtitle">PBKDF2-SHA512 salted password hashing · Mandatory first-login password change</div>
+            </div>
+            <button type="button" class="btn btn-primary" id="usr-create-btn">+ Create User Account</button>
+          </div>
+          <div class="card-body no-pad">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Staff Name</th>
+                    <th>Username</th>
+                    <th>Assigned Role</th>
+                    <th>Account Status</th>
+                    <th>Password Policy</th>
+                    <th>Last Login</th>
+                    <th class="text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="usr-tbody">
+                  <tr><td colspan="7" class="text-center text-muted" style="padding:26px;">Loading staff accounts...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const kpisEl = container.querySelector('#usr-kpis');
+    const tbody = container.querySelector('#usr-tbody');
+
+    async function loadUsers() {
+      const [uRes, rRes] = await Promise.all([
+        kb.api('GET', '/users'),
+        roles.length ? Promise.resolve(roles) : kb.api('GET', '/roles')
+      ]);
+      users = Array.isArray(uRes) ? uRes : (uRes.users || []);
+      roles = Array.isArray(rRes) ? rRes : (rRes.roles || []);
+      renderAll();
+    }
+
+    function renderAll() {
+      const activeCount = users.filter((u) => u.IsActive).length;
+      const mustChangeCount = users.filter((u) => u.MustChangePassword).length;
+
+      kpisEl.innerHTML = `
+        <div class="kpi-card accent-navy">
+          <div class="kpi-label">Total Staff Accounts</div>
+          <div class="kpi-value num">${users.length}</div>
+          <div class="kpi-sub">Across ${roles.length || 4} system roles</div>
+        </div>
+        <div class="kpi-card accent-success">
+          <div class="kpi-label">Active Accounts</div>
+          <div class="kpi-value num">${activeCount}</div>
+          <div class="kpi-sub">${users.length - activeCount} deactivated</div>
+        </div>
+        <div class="kpi-card accent-copper">
+          <div class="kpi-label">Pending Password Change</div>
+          <div class="kpi-value num">${mustChangeCount}</div>
+          <div class="kpi-sub">Temporary credentials active</div>
+        </div>
+      `;
+
+      tbody.innerHTML = users.map((u) => {
+        const isSelf = Number(u.UserID) === Number(me.userId);
+        return `
+          <tr>
+            <td>
+              <div class="font-semibold text-navy">${kb.esc(u.FullName)} ${isSelf ? '<span class="badge badge-info" style="font-size:10px;padding:1px 6px;">You</span>' : ''}</div>
+              <div class="text-xs text-muted">Created ${kb.fmtDate(u.CreatedAt)}</div>
+            </td>
+            <td class="mono">${kb.esc(u.Username)}</td>
+            <td>${kb.roleBadge(u.RoleName)}</td>
+            <td>${kb.statusBadge(u.IsActive ? 'Active' : 'Inactive')}</td>
+            <td>
+              ${u.MustChangePassword
+                ? '<span class="badge badge-warning">Must Change on Login</span>'
+                : '<span class="badge badge-success">Personal Password Set</span>'}
+            </td>
+            <td class="text-xs text-muted">${u.LastLoginAt ? kb.fmtDateTime(u.LastLoginAt) : 'Never signed in'}</td>
+            <td class="text-right">
+              <div class="flex gap-1" style="justify-content:flex-end;">
+                <button type="button" class="btn btn-outline btn-xs" data-reset-user="${u.UserID}">Reset Password</button>
+                <button type="button" class="btn ${u.IsActive ? 'btn-danger-outline' : 'btn-success'} btn-xs"
+                        data-toggle-user="${u.UserID}" ${isSelf ? 'disabled title="Cannot deactivate your own account"' : ''}>
+                  ${u.IsActive ? 'Deactivate' : 'Activate'}
+                </button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      tbody.querySelectorAll('[data-reset-user]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = users.find((x) => Number(x.UserID) === Number(btn.getAttribute('data-reset-user')));
+          if (target) openResetPasswordModal(target);
+        });
+      });
+
+      tbody.querySelectorAll('[data-toggle-user]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const target = users.find((x) => Number(x.UserID) === Number(btn.getAttribute('data-toggle-user')));
+          if (!target) return;
+          btn.disabled = true;
+          try {
+            await kb.api('PATCH', `/users/${target.UserID}/status`, { isActive: !target.IsActive });
+            kb.toast(`${target.Username} is now ${!target.IsActive ? 'Active' : 'Inactive'}.`, 'success');
+            await loadUsers();
+          } catch (err) {
+            kb.toast(err.message, 'error');
+            btn.disabled = false;
+          }
+        });
+      });
+    }
+
+    function openCreateUserModal() {
+      kb.openModal({
+        title: 'Create New Staff Account',
+        size: 'md',
+        bodyHtml: `
+          <form id="create-user-form" class="form-grid" novalidate>
+            <div class="alert alert-info">
+              New accounts are created with <strong>MustChangePassword = true</strong> so the staff member sets a private password on first login.
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="cu-fullname">Full Name <span class="req">*</span></label>
+              <input id="cu-fullname" type="text" class="form-control" placeholder="e.g. Marco A. Dela Cruz" required />
+            </div>
+            <div class="form-grid-2">
+              <div class="form-group">
+                <label class="form-label" for="cu-username">Username <span class="req">*</span></label>
+                <input id="cu-username" type="text" class="form-control" placeholder="e.g. mdelacruz" required />
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="cu-role">Role <span class="req">*</span></label>
+                <select id="cu-role" class="form-control" required>
+                  ${roles.map((r) => `<option value="${r.RoleID}">${kb.esc(r.RoleName)}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="cu-pwd">Temporary Password (min 8 characters) <span class="req">*</span></label>
+              <input id="cu-pwd" type="text" class="form-control mono" placeholder="e.g. TempPass@2026" minlength="8" required />
+            </div>
+            <div id="cu-err" class="alert alert-danger hidden"></div>
+          </form>
+        `,
+        footerHtml: `
+          <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
+          <button type="button" class="btn btn-primary" id="cu-save-btn">Create Account</button>
+        `,
+        onMount: (modalEl) => {
+          const saveBtn = modalEl.querySelector('#cu-save-btn');
+          const errEl = modalEl.querySelector('#cu-err');
+          saveBtn.addEventListener('click', async () => {
+            errEl.classList.add('hidden');
+            const fullName = modalEl.querySelector('#cu-fullname').value.trim();
+            const username = modalEl.querySelector('#cu-username').value.trim();
+            const roleId = Number(modalEl.querySelector('#cu-role').value);
+            const tempPassword = modalEl.querySelector('#cu-pwd').value;
+
+            if (!fullName || !username || !roleId || tempPassword.length < 8) {
+              errEl.textContent = 'Complete all fields and provide a temporary password of at least 8 characters.';
+              errEl.classList.remove('hidden');
+              return;
+            }
+
+            saveBtn.disabled = true;
+            try {
+              await kb.api('POST', '/users', { fullName, username, roleId, tempPassword });
+              kb.closeModal();
+              kb.toast(`Created user "${username}" (must change password on first login).`, 'success');
+              await loadUsers();
+            } catch (err) {
+              errEl.textContent = err.message;
+              errEl.classList.remove('hidden');
+              saveBtn.disabled = false;
+            }
+          });
+        }
+      });
+    }
+
+    function openResetPasswordModal(targetUser) {
+      kb.openModal({
+        title: `Reset Password — ${targetUser.FullName}`,
+        size: 'sm',
+        bodyHtml: `
+          <div class="form-grid">
+            <div class="alert alert-warning">
+              Resetting password for <strong>${kb.esc(targetUser.Username)}</strong> immediately signs out any active sessions and requires a password change on next login.
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="rp-temp">New Temporary Password (min 8 chars) <span class="req">*</span></label>
+              <input id="rp-temp" type="text" class="form-control mono" placeholder="e.g. Reset@2026" minlength="8" required />
+            </div>
+            <div id="rp-err" class="alert alert-danger hidden"></div>
+          </div>
+        `,
+        footerHtml: `
+          <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
+          <button type="button" class="btn btn-primary" id="rp-save-btn">Reset Password</button>
+        `,
+        onMount: (modalEl) => {
+          const btn = modalEl.querySelector('#rp-save-btn');
+          const errEl = modalEl.querySelector('#rp-err');
+          btn.addEventListener('click', async () => {
+            errEl.classList.add('hidden');
+            const tempPassword = modalEl.querySelector('#rp-temp').value;
+            if (tempPassword.length < 8) {
+              errEl.textContent = 'Temporary password must be at least 8 characters long.';
+              errEl.classList.remove('hidden');
+              return;
+            }
+            btn.disabled = true;
+            try {
+              await kb.api('POST', `/users/${targetUser.UserID}/reset-password`, { tempPassword });
+              kb.closeModal();
+              kb.toast(`Password reset for ${targetUser.Username}.`, 'success');
+              await loadUsers();
+            } catch (err) {
+              errEl.textContent = err.message;
+              errEl.classList.remove('hidden');
+              btn.disabled = false;
+            }
+          });
+        }
+      });
+    }
+
+    container.querySelector('#usr-create-btn').addEventListener('click', openCreateUserModal);
+    await loadUsers();
+  }
+
+  /* ==========================================================================
+     SCREEN 12B: IMMUTABLE AUDIT LOG ('audit-log') — Admin / Management
+     ========================================================================== */
+  async function renderAuditLogScreen(container) {
+    const kb = KB();
+    const state = {
+      tableName: '',
+      actionType: '',
+      from: '',
+      to: '',
+      q: '',
+      logs: []
+    };
+
+    const tables = [
+      'UserAccount', 'Customer', 'SteelItem', 'ItemCategory', 'PriceList',
+      'CustomerOrder', 'OrderItem', 'WarehouseRelease', 'ReleaseItem',
+      'Invoice', 'Payment', 'BillingDispute', 'AdjustmentMemo', 'Sale',
+      'StockBatch', 'InventoryMovement'
+    ];
+
+    container.innerHTML = `
+      <div id="audit-log-screen">
+        <div class="alert alert-info">
+          <strong>Immutable Audit Trail:</strong> Every create, update, price override, payment, memo, and adjustment is recorded in <code>dbo.AuditLog</code> and protected against modification or deletion by database trigger <code>trg_AuditLog_PreventModify</code>.
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="toolbar-group">
+              <select id="aud-table" class="form-control" style="width:auto;min-width:170px;">
+                <option value="">All Tables</option>
+                ${tables.map((t) => `<option value="${t}">${t}</option>`).join('')}
+              </select>
+              <select id="aud-action" class="form-control" style="width:auto;">
+                <option value="">All Actions</option>
+                <option value="Insert">Insert</option>
+                <option value="Update">Update</option>
+                <option value="Delete">Delete</option>
+              </select>
+              <input type="date" id="aud-from" class="form-control" style="width:auto;" title="From date" />
+              <input type="date" id="aud-to" class="form-control" style="width:auto;" title="To date" />
+              <input type="text" id="aud-q" class="search-input" placeholder="Search staff or payload..." />
+              <button type="button" class="btn btn-navy btn-sm" id="aud-filter-btn">Filter</button>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" id="aud-csv-btn">Export CSV</button>
+          </div>
+          <div class="card-body no-pad">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Timestamp</th>
+                    <th>User &amp; Role</th>
+                    <th>Table</th>
+                    <th>Record ID</th>
+                    <th>Action</th>
+                    <th class="text-right">Before / After Diff</th>
+                  </tr>
+                </thead>
+                <tbody id="aud-tbody">
+                  <tr><td colspan="7" class="text-center text-muted" style="padding:28px;">Loading audit ledger...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const tbody = container.querySelector('#aud-tbody');
+
+    async function loadLogs() {
+      tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted" style="padding:24px;">Loading...</td></tr>`;
+      const qs = new URLSearchParams();
+      if (state.tableName) qs.set('tableName', state.tableName);
+      if (state.actionType) qs.set('actionType', state.actionType);
+      if (state.from) qs.set('from', state.from);
+      if (state.to) qs.set('to', state.to);
+      if (state.q.trim()) qs.set('q', state.q.trim());
+
+      const res = await kb.api('GET', `/audit-logs?${qs.toString()}`);
+      state.logs = Array.isArray(res) ? res : (res.logs || []);
+
+      if (!state.logs.length) {
+        tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted" style="padding:28px;">No audit records match your filters.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = state.logs.map((row) => `
+        <tr>
+          <td class="mono text-muted">#${row.AuditID}</td>
+          <td class="text-xs num">${kb.fmtDateTime(row.ChangedAt)}</td>
+          <td>
+            <div class="font-semibold">${kb.esc(row.FullName)}</div>
+            <div class="text-xs text-muted">${kb.esc(row.Username)} · ${kb.esc(row.RoleName)}</div>
+          </td>
+          <td class="mono font-semibold text-navy">${kb.esc(row.TableName)}</td>
+          <td class="mono num">#${row.RecordID}</td>
+          <td>${kb.statusBadge(row.ActionType)}</td>
+          <td class="text-right">
+            <button type="button" class="btn btn-outline btn-xs" data-toggle-diff="${row.AuditID}">Inspect JSON</button>
+          </td>
+        </tr>
+        <tr id="aud-diff-${row.AuditID}" class="hidden">
+          <td colspan="7" style="background:#F8FAFC;padding:14px 18px;">
+            <div class="diff-grid">
+              <div>
+                <div class="diff-panel-label">Old Value (Before)</div>
+                <div class="diff-panel">${kb.esc(safePrettyJson(row.OldValue))}</div>
+              </div>
+              <div>
+                <div class="diff-panel-label">New Value (After)</div>
+                <div class="diff-panel">${kb.esc(safePrettyJson(row.NewValue))}</div>
+              </div>
+            </div>
+          </td>
+        </tr>
+      `).join('');
+
+      tbody.querySelectorAll('[data-toggle-diff]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.getAttribute('data-toggle-diff');
+          const diffRow = tbody.querySelector(`#aud-diff-${id}`);
+          if (!diffRow) return;
+          const hidden = diffRow.classList.toggle('hidden');
+          btn.textContent = hidden ? 'Inspect JSON' : 'Hide JSON';
+        });
+      });
+    }
+
+    container.querySelector('#aud-filter-btn').addEventListener('click', () => {
+      state.tableName = container.querySelector('#aud-table').value;
+      state.actionType = container.querySelector('#aud-action').value;
+      state.from = container.querySelector('#aud-from').value;
+      state.to = container.querySelector('#aud-to').value;
+      state.q = container.querySelector('#aud-q').value;
+      loadLogs();
+    });
+
+    container.querySelector('#aud-q').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        container.querySelector('#aud-filter-btn').click();
+      }
+    });
+
+    container.querySelector('#aud-csv-btn').addEventListener('click', () => {
+      kb.downloadCsv(
+        `KiloBill_AuditLog_${kb.todayISO()}.csv`,
+        ['AuditID', 'ChangedAt', 'Username', 'FullName', 'RoleName', 'TableName', 'RecordID', 'ActionType', 'OldValue', 'NewValue'],
+        state.logs.map((r) => [
+          r.AuditID, r.ChangedAt, r.Username, r.FullName, r.RoleName,
+          r.TableName, r.RecordID, r.ActionType, r.OldValue || '', r.NewValue || ''
+        ])
+      );
+      kb.toast('Audit Log CSV exported.', 'success');
+    });
+
+    await loadLogs();
+  }
+
+  /* ==========================================================================
+     SCREEN 12C: BILINGUAL AI BILLING ASSISTANT ('ai-assistant') — All 4 Roles
+     ========================================================================== */
+  async function renderAIAssistantScreen(container) {
+    const kb = KB();
+    const user = kb.getUser() || {};
+    const roleName = user.roleName || user.RoleName || 'Staff';
+
+    const state = {
+      starters: [],
+      allowedViews: [],
+      mode: 'offline-bilingual',
+      history: [],
+      exchanges: []
+    };
+
+    function resolveRowNavigation(linkTarget, row) {
+      if (!linkTarget || !linkTarget.type || !linkTarget.idField) return null;
+      const recId = row[linkTarget.idField];
+      if (recId === undefined || recId === null) return null;
+
+      const t = linkTarget.type;
+      if (t === 'invoice') {
+        if (kb.hasRole('Billing Clerk')) return { screen: 'invoices', params: { openId: recId, highlightId: recId } };
+        if (kb.hasRole('Accounting Staff')) return { screen: 'receivables', params: { openId: recId, highlightId: recId } };
+        return { screen: 'reports', params: {} };
+      }
+      if (t === 'order') {
+        if (kb.hasRole('Billing Clerk')) return { screen: 'orders', params: { openId: recId, highlightId: recId } };
+        return null;
+      }
+      if (t === 'customer') {
+        if (kb.hasRole('Billing Clerk', 'Accounting Staff')) return { screen: 'customers', params: { openId: recId, highlightId: recId } };
+        return null;
+      }
+      if (t === 'item') {
+        if (kb.hasRole('Warehouse Staff', 'Admin / Management')) return { screen: 'inventory', params: { openId: recId, highlightId: recId } };
+        if (kb.hasRole('Billing Clerk')) return { screen: 'price-list', params: { openId: recId } };
+        return null;
+      }
+      if (t === 'dispute') {
+        if (kb.hasRole('Billing Clerk', 'Accounting Staff')) return { screen: 'disputes', params: { openId: recId, highlightId: recId } };
+        return null;
+      }
+      if (t === 'sale') {
+        if (kb.hasRole('Billing Clerk')) return { screen: 'pos', params: { openId: recId, highlightId: recId } };
+        if (kb.hasRole('Admin / Management')) return { screen: 'reports', params: {} };
+        return null;
+      }
+      return null;
+    }
+
+    function formatAiCell(col, val) {
+      if (val === null || val === undefined || val === '') return '<span class="text-muted">—</span>';
+      const c = String(col).toLowerCase();
+      if (typeof val === 'number') {
+        if (/(amount|total|balance|price|subtotal|vat|ewt|withholding|credit|debit|value|limit|bucket|received|tendered|change)/i.test(c) && !/(count|days|id|kg|rate)/i.test(c)) {
+          return `<span class="num font-semibold">${kb.fmtPeso(val)}</span>`;
+        }
+        if (/kg$/i.test(c) || c.includes('weight')) {
+          return `<span class="num">${kb.fmtKg(val)}</span>`;
+        }
+        if (/rate$/i.test(c)) {
+          return `<span class="num">${kb.fmtNum(val, 2)}%</span>`;
+        }
+        return `<span class="num">${kb.fmtNum(val, Number.isInteger(val) ? 0 : 2)}</span>`;
+      }
+      if (/(status|bucket|type)$/i.test(c) && String(val).length <= 24) {
+        return kb.statusBadge(val);
+      }
+      if (/date|at$/i.test(c) && /^\d{4}-\d{2}-\d{2}/.test(String(val))) {
+        return String(val).includes('T') && String(val).length > 10 && !String(val).endsWith('00:00:00.000Z')
+          ? kb.fmtDateTime(val)
+          : kb.fmtDate(String(val).slice(0, 10));
+      }
+      return kb.esc(val);
+    }
+
+    container.innerHTML = `
+      <div id="ai-assistant-screen">
+        <div class="ai-banner">
+          <div>
+            <div style="font-size:17px;font-weight:800;margin-bottom:4px;">Bilingual AI Billing &amp; Operations Assistant</div>
+            <div style="font-size:12.5px;color:#CBD5E1;">Ask natural questions in <strong>English</strong>, <strong>Filipino</strong>, or <strong>Taglish</strong> — e.g. <em>"Sino pa ang may utang na lampas 30 days?"</em></div>
+          </div>
+          <div class="flex flex-wrap gap-1 items-center">
+            <span class="ai-readonly-badge">
+              <span class="status-dot-live"></span>
+              Connected as <code>kilobill_ai_readonly</code> · Role: ${kb.esc(roleName)}
+            </span>
+            <span id="ai-views-count" class="badge badge-navy" style="background:rgba(255,255,255,0.14);color:#FFF;border-color:rgba(255,255,255,0.2);">Loading scope...</span>
+          </div>
+        </div>
+
+        <div class="ai-layout">
+          <div>
+            <div class="ai-starters" id="ai-starters-wrap"></div>
+
+            <form id="ai-query-form" class="ai-input-bar">
+              <input id="ai-question-input" type="text" placeholder="Ask a question in English, Filipino, or Taglish..." autocomplete="off" />
+              <button type="submit" id="ai-submit-btn" class="btn btn-primary">Ask KiloBill AI</button>
+            </form>
+
+            <div id="ai-feed" class="ai-feed">
+              <div class="card">
+                <div class="card-body empty-state">
+                  <div class="empty-state-title">Ready for your question</div>
+                  <div class="empty-state-desc">Click any suggested question above or type your own query. Every SELECT query is validated against your role's authorized views before running under <code>kilobill_ai_readonly</code>.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-title">Query History</div>
+                <div class="card-subtitle">Logged in <code>dbo.AIQueryLog</code></div>
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs" id="ai-hist-refresh">Refresh</button>
+            </div>
+            <div class="card-body no-pad" id="ai-history-list">
+              <div class="notif-empty">Loading history...</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const startersEl = container.querySelector('#ai-starters-wrap');
+    const viewsBadge = container.querySelector('#ai-views-count');
+    const inputEl = container.querySelector('#ai-question-input');
+    const submitBtn = container.querySelector('#ai-submit-btn');
+    const feedEl = container.querySelector('#ai-feed');
+    const histEl = container.querySelector('#ai-history-list');
+
+    async function loadStartersAndHistory() {
+      const [sRes, hRes] = await Promise.all([
+        kb.api('GET', '/ai/starters'),
+        kb.api('GET', '/ai/history')
+      ]);
+      state.starters = (sRes && sRes.starters) || [];
+      state.allowedViews = (sRes && sRes.allowedViews) || [];
+      state.mode = (sRes && sRes.mode) || 'offline-bilingual';
+      state.history = Array.isArray(hRes) ? hRes : (hRes.history || []);
+
+      viewsBadge.textContent = `${state.allowedViews.length} Authorized Read-Only Views`;
+      viewsBadge.title = state.allowedViews.join(', ');
+
+      startersEl.innerHTML = state.starters.map((q) => `
+        <button type="button" class="ai-starter-chip" data-starter="${kb.esc(q)}">${kb.esc(q)}</button>
+      `).join('');
+
+      startersEl.querySelectorAll('.ai-starter-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const q = chip.getAttribute('data-starter');
+          inputEl.value = q;
+          runQuery(q);
+        });
+      });
+
+      renderHistory();
+    }
+
+    function renderHistory() {
+      if (!state.history.length) {
+        histEl.innerHTML = `<div class="notif-empty">No past queries recorded yet.</div>`;
+        return;
+      }
+      histEl.innerHTML = state.history.slice(0, 20).map((h) => `
+        <div class="ai-history-item" data-rerun="${kb.esc(h.QuestionText)}">
+          <div class="ai-history-q">${kb.esc(h.QuestionText)}</div>
+          <div class="ai-history-meta">
+            <span>${h.WasExecuted ? `<span class="text-success font-semibold">${h.ResultRowCount ?? 0} rows</span>` : '<span class="text-danger font-semibold">Blocked / Refused</span>'}</span>
+            <span>${kb.fmtDateTime(h.AskedAt)}</span>
+          </div>
+        </div>
+      `).join('');
+
+      histEl.querySelectorAll('.ai-history-item').forEach((item) => {
+        item.addEventListener('click', () => {
+          const q = item.getAttribute('data-rerun');
+          inputEl.value = q;
+          runQuery(q);
+        });
+      });
+    }
+
+    function renderExchanges() {
+      if (!state.exchanges.length) return;
+      feedEl.innerHTML = state.exchanges.map((ex, exIdx) => {
+        const res = ex.result;
+        const rows = Array.isArray(res.rows) ? res.rows : [];
+        const cols = Array.isArray(res.columns) ? res.columns : (rows.length ? Object.keys(rows[0]) : []);
+        const canLink = Boolean(
+          rows.length && res.linkTarget && res.linkTarget.type && resolveRowNavigation(res.linkTarget, rows[0])
+        );
+
+        return `
+          <div class="ai-exchange">
+            <div class="ai-q-header">
+              <div class="ai-q-text">"${kb.esc(ex.question)}"</div>
+              <div>
+                ${res.blocked
+                  ? kb.statusBadge('Blocked')
+                  : res.wasExecuted
+                    ? `<span class="badge badge-success">${rows.length} row${rows.length === 1 ? '' : 's'} · kilobill_ai_readonly</span>`
+                    : `<span class="badge badge-warning">Not Executed</span>`}
+              </div>
+            </div>
+            <div class="ai-a-body">
+              <div class="ai-summary ${res.blocked ? 'blocked' : ''}">
+                ${kb.esc(res.summary || '')}
+              </div>
+
+              ${res.sql ? `
+                <details class="ai-sql-details">
+                  <summary>View Validated SELECT SQL</summary>
+                  <pre class="ai-sql-code">${kb.esc(res.sql)}</pre>
+                </details>
+              ` : ''}
+
+              ${rows.length ? `
+                ${canLink ? `<div class="text-xs text-copper mb-1 font-semibold">Tip: Click any row below to jump directly to that ${kb.esc(res.linkTarget.type)} record (REQ070).</div>` : ''}
+                <div class="table-wrap" style="max-height:360px;overflow:auto;border:1px solid var(--border);border-radius:8px;">
+                  <table class="data-table">
+                    <thead>
+                      <tr>${cols.map((c) => `<th>${kb.esc(c)}</th>`).join('')}</tr>
+                    </thead>
+                    <tbody>
+                      ${rows.map((r, rIdx) => `
+                        <tr class="${canLink ? 'row-clickable' : ''}" data-ex="${exIdx}" data-row="${rIdx}">
+                          ${cols.map((c) => `<td>${formatAiCell(c, r[c])}</td>`).join('')}
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      // Wire row click-through navigation (REQ070)
+      feedEl.querySelectorAll('tr.row-clickable').forEach((tr) => {
+        tr.addEventListener('click', () => {
+          const ex = state.exchanges[Number(tr.getAttribute('data-ex'))];
+          const row = ex && ex.result && ex.result.rows[Number(tr.getAttribute('data-row'))];
+          if (!ex || !row) return;
+          const nav = resolveRowNavigation(ex.result.linkTarget, row);
+          if (nav) {
+            kb.navigateTo(nav.screen, nav.params);
+          }
+        });
+      });
+    }
+
+    async function runQuery(question) {
+      const q = String(question || '').trim();
+      if (!q) return;
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Running...';
+      try {
+        const res = await kb.api('POST', '/ai/query', { question: q });
+        state.exchanges.unshift({ question: q, result: res, at: new Date().toISOString() });
+        renderExchanges();
+        // Refresh history sidebar in background
+        kb.api('GET', '/ai/history').then((h) => {
+          state.history = Array.isArray(h) ? h : (h.history || []);
+          renderHistory();
+        }).catch(() => {});
+      } catch (err) {
+        kb.toast(err.message, 'error');
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Ask KiloBill AI';
+      }
+    }
+
+    container.querySelector('#ai-query-form').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      runQuery(inputEl.value);
+    });
+
+    container.querySelector('#ai-hist-refresh').addEventListener('click', () => {
+      kb.api('GET', '/ai/history').then((h) => {
+        state.history = Array.isArray(h) ? h : (h.history || []);
+        renderHistory();
+      }).catch(() => {});
+    });
+
+    await loadStartersAndHistory();
+  }
+
+  /* ---------- Register All 5 Admin & AI Screens ---------- */
+  KB().registerScreen('price-list', renderPriceListScreen);
+  KB().registerScreen('reports', renderReportsScreen);
+  KB().registerScreen('users', renderUsersScreen);
+  KB().registerScreen('audit-log', renderAuditLogScreen);
+  KB().registerScreen('ai-assistant', renderAIAssistantScreen);
+})(window);

@@ -1,0 +1,1083 @@
+'use strict';
+
+const express = require('express');
+const router = express.Router();
+const db = require('../db');
+const { requireAuth, requireRole } = require('../middleware/auth');
+
+const ALLOWED_SOURCE_TYPES = new Set(['Received', 'Produced']);
+
+function pick(obj, ...keys) {
+  for (const k of keys) {
+    if (obj && obj[k] !== undefined) return obj[k];
+  }
+  return undefined;
+}
+
+function cleanStr(val, maxLen) {
+  if (val === undefined || val === null) return null;
+  const s = String(val).trim();
+  if (!s) return null;
+  return maxLen ? s.slice(0, maxLen) : s;
+}
+
+function parseOptionalPositiveNum(val, fieldName, decimals = 2) {
+  if (val === undefined || val === null || String(val).trim() === '') return null;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) {
+    const err = new Error(`${fieldName} must be greater than 0.`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const factor = Math.pow(10, decimals);
+  return Math.round((n + Number.EPSILON) * factor) / factor;
+}
+
+function round3(n) {
+  return Math.round((Number(n) + Number.EPSILON) * 1000) / 1000;
+}
+
+function parseBool(val, defaultVal = true) {
+  if (val === undefined || val === null || val === '') return defaultVal;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  const s = String(val).trim().toLowerCase();
+  if (['1', 'true', 'yes'].includes(s)) return true;
+  if (['0', 'false', 'no'].includes(s)) return false;
+  return defaultVal;
+}
+
+function todayIsoDate() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getSqlErrorNumber(err) {
+  return (
+    err?.number ??
+    err?.originalError?.info?.number ??
+    err?.precedingErrors?.[0]?.number ??
+    null
+  );
+}
+
+function handleError(res, err, fallbackMsg) {
+  const num = getSqlErrorNumber(err);
+  if (num === 2627 || num === 2601) {
+    return res.status(409).json({ error: 'Duplicate code or name already exists.' });
+  }
+  if (num === 50020 || num === 547) {
+    return res.status(400).json({ error: err.message || 'Constraint validation failed.' });
+  }
+  if (err.statusCode) {
+    return res.status(err.statusCode).json({ error: err.message });
+  }
+  console.error('[routes/inventory]', err);
+  return res.status(500).json({ error: fallbackMsg || 'Internal server error.' });
+}
+
+async function generateBatchNo(tx) {
+  const year = todayIsoDate().slice(0, 4);
+  const prefix = `B-${year}-`;
+  const res = await tx.query(
+    `
+    SELECT ISNULL(MAX(
+      CASE
+        WHEN BatchNo LIKE @Prefix + N'%' THEN TRY_CAST(SUBSTRING(BatchNo, LEN(@Prefix) + 1, 10) AS INT)
+        ELSE NULL
+      END
+    ), 0) AS MaxSeq
+    FROM dbo.StockBatch WITH (UPDLOCK, HOLDLOCK)
+    `,
+    { Prefix: prefix }
+  );
+  let seq = Number(res.recordset[0]?.MaxSeq || 0) + 1;
+  while (true) {
+    const candidate = `${prefix}${String(seq).padStart(4, '0')}`;
+    const exists = await tx.query(
+      `SELECT 1 AS ExistsFlag FROM dbo.StockBatch WHERE BatchNo = @BatchNo`,
+      { BatchNo: candidate }
+    );
+    if (!exists.recordset.length) return candidate;
+    seq += 1;
+  }
+}
+
+// ============================================================================
+// CATEGORIES
+// ============================================================================
+
+// GET /api/inventory/categories (All authenticated roles)
+router.get('/categories', requireAuth, async (req, res) => {
+  try {
+    const result = await db.query(`
+      SELECT
+        c.CategoryID,
+        c.CategoryName,
+        COUNT(s.ItemID) AS ItemCount,
+        CAST(ISNULL(SUM(s.StockKg), 0) AS DECIMAL(12,3)) AS TotalStockKg
+      FROM dbo.ItemCategory AS c
+      LEFT JOIN dbo.SteelItem AS s ON s.CategoryID = c.CategoryID
+      GROUP BY c.CategoryID, c.CategoryName
+      ORDER BY c.CategoryName ASC
+    `);
+    return res.json({ categories: result.recordset });
+  } catch (err) {
+    return handleError(res, err, 'Failed to load item categories.');
+  }
+});
+
+// POST /api/inventory/categories (Warehouse Staff ONLY)
+router.post(
+  '/categories',
+  requireAuth,
+  requireRole('Warehouse Staff'),
+  async (req, res) => {
+    try {
+      const categoryName = cleanStr(pick(req.body, 'categoryName', 'CategoryName'), 50);
+      if (!categoryName) {
+        return res.status(400).json({ error: 'CategoryName is required.' });
+      }
+
+      const created = await db.withTransaction(async (tx) => {
+        const insRes = await tx.query(
+          `
+          INSERT INTO dbo.ItemCategory (CategoryName)
+          OUTPUT INSERTED.*
+          VALUES (@CategoryName)
+          `,
+          { CategoryName: categoryName }
+        );
+        const row = insRes.recordset[0];
+
+        await db.logAudit(
+          {
+            userId: req.user.userId,
+            tableName: 'ItemCategory',
+            recordId: row.CategoryID,
+            actionType: 'Insert',
+            oldValue: null,
+            newValue: row,
+          },
+          tx
+        );
+
+        return row;
+      });
+
+      return res.status(201).json({ category: created });
+    } catch (err) {
+      return handleError(res, err, 'Failed to create item category.');
+    }
+  }
+);
+
+// PUT /api/inventory/categories/:id (Warehouse Staff ONLY)
+router.put(
+  '/categories/:id',
+  requireAuth,
+  requireRole('Warehouse Staff'),
+  async (req, res) => {
+    try {
+      const categoryId = Number(req.params.id);
+      const categoryName = cleanStr(pick(req.body, 'categoryName', 'CategoryName'), 50);
+      if (!Number.isInteger(categoryId) || categoryId <= 0) {
+        return res.status(400).json({ error: 'Invalid category ID.' });
+      }
+      if (!categoryName) {
+        return res.status(400).json({ error: 'CategoryName is required.' });
+      }
+
+      const updated = await db.withTransaction(async (tx) => {
+        const oldRes = await tx.query(
+          `SELECT * FROM dbo.ItemCategory WHERE CategoryID = @CategoryID`,
+          { CategoryID: categoryId }
+        );
+        if (!oldRes.recordset.length) {
+          const err = new Error('Item category not found.');
+          err.statusCode = 404;
+          throw err;
+        }
+        const oldRow = oldRes.recordset[0];
+
+        const updRes = await tx.query(
+          `
+          UPDATE dbo.ItemCategory
+          SET CategoryName = @CategoryName
+          OUTPUT INSERTED.*
+          WHERE CategoryID = @CategoryID
+          `,
+          { CategoryID: categoryId, CategoryName: categoryName }
+        );
+        const newRow = updRes.recordset[0];
+
+        await db.logAudit(
+          {
+            userId: req.user.userId,
+            tableName: 'ItemCategory',
+            recordId: categoryId,
+            actionType: 'Update',
+            oldValue: oldRow,
+            newValue: newRow,
+          },
+          tx
+        );
+
+        return newRow;
+      });
+
+      return res.json({ category: updated });
+    } catch (err) {
+      return handleError(res, err, 'Failed to update item category.');
+    }
+  }
+);
+
+// ============================================================================
+// STEEL ITEMS
+// ============================================================================
+
+// GET /api/inventory/items (All authenticated roles)
+router.get('/items', requireAuth, async (req, res) => {
+  try {
+    const q = cleanStr(req.query.q, 100);
+    const categoryId = req.query.categoryId ? Number(req.query.categoryId) : null;
+    const activeParam = String(req.query.active ?? 'all').trim().toLowerCase();
+    const lowStockOnly = req.query.lowStock === '1' || req.query.lowStock === 'true';
+
+    let activeFilter = null;
+    if (activeParam === '1' || activeParam === 'true') activeFilter = 1;
+    else if (activeParam === '0' || activeParam === 'false') activeFilter = 0;
+
+    const result = await db.query(
+      `
+      WITH BatchStats AS (
+        SELECT
+          ItemID,
+          COUNT(CASE WHEN RemainingKg > 0 THEN 1 END) AS ActiveBatchCount,
+          MIN(CASE WHEN RemainingKg > 0 THEN DateRecorded END) AS OldestBatchDate
+        FROM dbo.StockBatch
+        GROUP BY ItemID
+      )
+      SELECT
+        s.ItemID,
+        s.CategoryID,
+        c.CategoryName,
+        s.ItemCode,
+        s.ItemName,
+        s.OuterDiameterMm,
+        s.WallThicknessMm,
+        s.LengthM,
+        s.StockKg,
+        s.ReorderLevelKg,
+        s.IsActive,
+        CASE WHEN s.IsActive = 1 AND s.StockKg <= s.ReorderLevelKg THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsLowStock,
+        cp.PriceID,
+        cp.PricePerKg,
+        cp.EffectiveDate AS PriceEffectiveDate,
+        ISNULL(bs.ActiveBatchCount, 0) AS ActiveBatchCount,
+        bs.OldestBatchDate
+      FROM dbo.SteelItem AS s
+      INNER JOIN dbo.ItemCategory AS c ON c.CategoryID = s.CategoryID
+      LEFT JOIN dbo.vw_CurrentPriceList AS cp ON cp.ItemID = s.ItemID
+      LEFT JOIN BatchStats AS bs ON bs.ItemID = s.ItemID
+      WHERE (@CategoryID IS NULL OR s.CategoryID = @CategoryID)
+        AND (@ActiveFilter IS NULL OR s.IsActive = @ActiveFilter)
+        AND (@LowStockOnly = 0 OR (s.IsActive = 1 AND s.StockKg <= s.ReorderLevelKg))
+        AND (
+          @Query IS NULL
+          OR s.ItemCode LIKE N'%' + @Query + N'%'
+          OR s.ItemName LIKE N'%' + @Query + N'%'
+          OR c.CategoryName LIKE N'%' + @Query + N'%'
+        )
+      ORDER BY s.IsActive DESC, c.CategoryName ASC, s.ItemCode ASC
+      `,
+      {
+        CategoryID: Number.isInteger(categoryId) && categoryId > 0 ? categoryId : null,
+        ActiveFilter: activeFilter,
+        LowStockOnly: lowStockOnly ? 1 : 0,
+        Query: q,
+      }
+    );
+
+    const items = result.recordset;
+    const summary = {
+      totalItems: items.length,
+      activeItems: items.filter((i) => i.IsActive).length,
+      lowStockCount: items.filter((i) => i.IsLowStock).length,
+      totalStockKg: round3(items.reduce((s, i) => s + Number(i.StockKg || 0), 0)),
+      totalActiveBatches: items.reduce((s, i) => s + Number(i.ActiveBatchCount || 0), 0),
+    };
+
+    return res.json({ items, summary });
+  } catch (err) {
+    return handleError(res, err, 'Failed to load steel items.');
+  }
+});
+
+// POST /api/inventory/items (Warehouse Staff ONLY — REQ052)
+router.post(
+  '/items',
+  requireAuth,
+  requireRole('Warehouse Staff'),
+  async (req, res) => {
+    try {
+      const categoryId = Number(pick(req.body, 'categoryId', 'CategoryID'));
+      const itemCode = cleanStr(pick(req.body, 'itemCode', 'ItemCode'), 30);
+      const itemName = cleanStr(pick(req.body, 'itemName', 'ItemName'), 100);
+      const outerDiameterMm = parseOptionalPositiveNum(
+        pick(req.body, 'outerDiameterMm', 'OuterDiameterMm'),
+        'OuterDiameterMm',
+        2
+      );
+      const wallThicknessMm = parseOptionalPositiveNum(
+        pick(req.body, 'wallThicknessMm', 'WallThicknessMm'),
+        'WallThicknessMm',
+        2
+      );
+      const lengthM = parseOptionalPositiveNum(pick(req.body, 'lengthM', 'LengthM'), 'LengthM', 2);
+      const rawReorder = pick(req.body, 'reorderLevelKg', 'ReorderLevelKg');
+      const reorderLevelKg =
+        rawReorder === undefined || rawReorder === null || String(rawReorder).trim() === ''
+          ? 0
+          : round3(Number(rawReorder));
+
+      if (!Number.isInteger(categoryId) || categoryId <= 0) {
+        return res.status(400).json({ error: 'Valid categoryId is required.' });
+      }
+      if (!itemCode) {
+        return res.status(400).json({ error: 'ItemCode is required.' });
+      }
+      if (!itemName) {
+        return res.status(400).json({ error: 'ItemName is required.' });
+      }
+      if (!Number.isFinite(reorderLevelKg) || reorderLevelKg < 0) {
+        return res.status(400).json({ error: 'ReorderLevelKg must be >= 0.' });
+      }
+
+      const created = await db.withTransaction(async (tx) => {
+        const catRes = await tx.query(
+          `SELECT CategoryID, CategoryName FROM dbo.ItemCategory WHERE CategoryID = @CategoryID`,
+          { CategoryID: categoryId }
+        );
+        if (!catRes.recordset.length) {
+          const err = new Error('Selected category not found.');
+          err.statusCode = 404;
+          throw err;
+        }
+
+        const insRes = await tx.query(
+          `
+          INSERT INTO dbo.SteelItem (
+            CategoryID, ItemCode, ItemName,
+            OuterDiameterMm, WallThicknessMm, LengthM,
+            StockKg, ReorderLevelKg, IsActive
+          )
+          OUTPUT INSERTED.*
+          VALUES (
+            @CategoryID, @ItemCode, @ItemName,
+            CAST(@OuterDiameterMm AS DECIMAL(8,2)),
+            CAST(@WallThicknessMm AS DECIMAL(6,2)),
+            CAST(@LengthM AS DECIMAL(6,2)),
+            CAST(0.000 AS DECIMAL(12,3)),
+            CAST(@ReorderLevelKg AS DECIMAL(12,3)),
+            1
+          )
+          `,
+          {
+            CategoryID: categoryId,
+            ItemCode: itemCode,
+            ItemName: itemName,
+            OuterDiameterMm: outerDiameterMm,
+            WallThicknessMm: wallThicknessMm,
+            LengthM: lengthM,
+            ReorderLevelKg: reorderLevelKg,
+          }
+        );
+        const item = insRes.recordset[0];
+
+        await db.logAudit(
+          {
+            userId: req.user.userId,
+            tableName: 'SteelItem',
+            recordId: item.ItemID,
+            actionType: 'Insert',
+            oldValue: null,
+            newValue: item,
+          },
+          tx
+        );
+
+        return { ...item, CategoryName: catRes.recordset[0].CategoryName };
+      });
+
+      return res.status(201).json({ item: created });
+    } catch (err) {
+      return handleError(res, err, 'Failed to create steel item.');
+    }
+  }
+);
+
+// PUT /api/inventory/items/:id (Warehouse Staff ONLY — REQ052; StockKg is NEVER direct-edited!)
+router.put(
+  '/items/:id',
+  requireAuth,
+  requireRole('Warehouse Staff'),
+  async (req, res) => {
+    try {
+      const itemId = Number(req.params.id);
+      if (!Number.isInteger(itemId) || itemId <= 0) {
+        return res.status(400).json({ error: 'Invalid item ID.' });
+      }
+
+      const categoryId = Number(pick(req.body, 'categoryId', 'CategoryID'));
+      const itemCode = cleanStr(pick(req.body, 'itemCode', 'ItemCode'), 30);
+      const itemName = cleanStr(pick(req.body, 'itemName', 'ItemName'), 100);
+      const outerDiameterMm = parseOptionalPositiveNum(
+        pick(req.body, 'outerDiameterMm', 'OuterDiameterMm'),
+        'OuterDiameterMm',
+        2
+      );
+      const wallThicknessMm = parseOptionalPositiveNum(
+        pick(req.body, 'wallThicknessMm', 'WallThicknessMm'),
+        'WallThicknessMm',
+        2
+      );
+      const lengthM = parseOptionalPositiveNum(pick(req.body, 'lengthM', 'LengthM'), 'LengthM', 2);
+      const rawReorder = pick(req.body, 'reorderLevelKg', 'ReorderLevelKg');
+      const reorderLevelKg =
+        rawReorder === undefined || rawReorder === null || String(rawReorder).trim() === ''
+          ? 0
+          : round3(Number(rawReorder));
+      const rawActive = pick(req.body, 'isActive', 'IsActive');
+
+      if (!Number.isInteger(categoryId) || categoryId <= 0) {
+        return res.status(400).json({ error: 'Valid categoryId is required.' });
+      }
+      if (!itemCode) {
+        return res.status(400).json({ error: 'ItemCode is required.' });
+      }
+      if (!itemName) {
+        return res.status(400).json({ error: 'ItemName is required.' });
+      }
+      if (!Number.isFinite(reorderLevelKg) || reorderLevelKg < 0) {
+        return res.status(400).json({ error: 'ReorderLevelKg must be >= 0.' });
+      }
+
+      const updated = await db.withTransaction(async (tx) => {
+        const oldRes = await tx.query(
+          `SELECT * FROM dbo.SteelItem WHERE ItemID = @ItemID`,
+          { ItemID: itemId }
+        );
+        if (!oldRes.recordset.length) {
+          const err = new Error('Steel item not found.');
+          err.statusCode = 404;
+          throw err;
+        }
+        const oldRow = oldRes.recordset[0];
+
+        const catRes = await tx.query(
+          `SELECT CategoryID, CategoryName FROM dbo.ItemCategory WHERE CategoryID = @CategoryID`,
+          { CategoryID: categoryId }
+        );
+        if (!catRes.recordset.length) {
+          const err = new Error('Selected category not found.');
+          err.statusCode = 404;
+          throw err;
+        }
+
+        const nextActive =
+          rawActive === undefined ? (oldRow.IsActive ? 1 : 0) : (parseBool(rawActive, true) ? 1 : 0);
+
+        const updRes = await tx.query(
+          `
+          UPDATE dbo.SteelItem
+          SET
+            CategoryID = @CategoryID,
+            ItemCode = @ItemCode,
+            ItemName = @ItemName,
+            OuterDiameterMm = CAST(@OuterDiameterMm AS DECIMAL(8,2)),
+            WallThicknessMm = CAST(@WallThicknessMm AS DECIMAL(6,2)),
+            LengthM = CAST(@LengthM AS DECIMAL(6,2)),
+            ReorderLevelKg = CAST(@ReorderLevelKg AS DECIMAL(12,3)),
+            IsActive = @IsActive
+          OUTPUT INSERTED.*
+          WHERE ItemID = @ItemID
+          `,
+          {
+            ItemID: itemId,
+            CategoryID: categoryId,
+            ItemCode: itemCode,
+            ItemName: itemName,
+            OuterDiameterMm: outerDiameterMm,
+            WallThicknessMm: wallThicknessMm,
+            LengthM: lengthM,
+            ReorderLevelKg: reorderLevelKg,
+            IsActive: nextActive,
+          }
+        );
+        const newRow = updRes.recordset[0];
+
+        await db.logAudit(
+          {
+            userId: req.user.userId,
+            tableName: 'SteelItem',
+            recordId: itemId,
+            actionType: 'Update',
+            oldValue: oldRow,
+            newValue: newRow,
+          },
+          tx
+        );
+
+        return { ...newRow, CategoryName: catRes.recordset[0].CategoryName };
+      });
+
+      return res.json({ item: updated });
+    } catch (err) {
+      return handleError(res, err, 'Failed to update steel item.');
+    }
+  }
+);
+
+// ============================================================================
+// FIFO STOCK BATCHES, STOCK-IN, ADJUSTMENTS & LEDGER
+// ============================================================================
+
+// GET /api/inventory/batches (All authenticated roles — FIFO DateRecorded ASC)
+router.get('/batches', requireAuth, async (req, res) => {
+  try {
+    const itemId = req.query.itemId ? Number(req.query.itemId) : null;
+    const activeOnly = req.query.activeOnly === '1' || req.query.activeOnly === 'true';
+
+    const result = await db.query(
+      `
+      SELECT
+        b.BatchID,
+        b.ItemID,
+        s.ItemCode,
+        s.ItemName,
+        c.CategoryName,
+        b.BatchNo,
+        b.SourceType,
+        b.QuantityKg,
+        b.RemainingKg,
+        CAST(b.QuantityKg - b.RemainingKg AS DECIMAL(12,3)) AS ConsumedKg,
+        CASE WHEN b.RemainingKg > 0 THEN N'Active' ELSE N'Depleted' END AS BatchStatus,
+        b.DateRecorded
+      FROM dbo.StockBatch AS b
+      INNER JOIN dbo.SteelItem AS s ON s.ItemID = b.ItemID
+      INNER JOIN dbo.ItemCategory AS c ON c.CategoryID = s.CategoryID
+      WHERE (@ItemID IS NULL OR b.ItemID = @ItemID)
+        AND (@ActiveOnly = 0 OR b.RemainingKg > 0)
+      ORDER BY b.DateRecorded ASC, b.BatchID ASC
+      `,
+      {
+        ItemID: Number.isInteger(itemId) && itemId > 0 ? itemId : null,
+        ActiveOnly: activeOnly ? 1 : 0,
+      }
+    );
+
+    return res.json({ batches: result.recordset });
+  } catch (err) {
+    return handleError(res, err, 'Failed to load FIFO stock batches.');
+  }
+});
+
+// POST /api/inventory/stock-in (Warehouse Staff ONLY — REQ053–REQ055)
+router.post(
+  '/stock-in',
+  requireAuth,
+  requireRole('Warehouse Staff'),
+  async (req, res) => {
+    try {
+      const itemId = Number(pick(req.body, 'itemId', 'ItemID'));
+      const sourceType = cleanStr(pick(req.body, 'sourceType', 'SourceType'), 10);
+      const quantityKg = round3(Number(pick(req.body, 'quantityKg', 'QuantityKg')));
+      const referenceNo = cleanStr(pick(req.body, 'referenceNo', 'ReferenceNo'), 30);
+      const reason = cleanStr(pick(req.body, 'reason', 'Reason'), 255);
+
+      if (!Number.isInteger(itemId) || itemId <= 0) {
+        return res.status(400).json({ error: 'Valid itemId is required.' });
+      }
+      if (!ALLOWED_SOURCE_TYPES.has(sourceType)) {
+        return res.status(400).json({ error: 'SourceType must be Received or Produced.' });
+      }
+      if (!Number.isFinite(quantityKg) || quantityKg <= 0) {
+        return res.status(400).json({ error: 'QuantityKg must be greater than 0.' });
+      }
+
+      const movementType = sourceType === 'Received' ? 'Receive' : 'Produce';
+
+      const result = await db.withTransaction(async (tx) => {
+        const itemRes = await tx.query(
+          `SELECT ItemID, ItemCode, ItemName, StockKg, ReorderLevelKg, IsActive FROM dbo.SteelItem WITH (UPDLOCK, ROWLOCK) WHERE ItemID = @ItemID`,
+          { ItemID: itemId }
+        );
+        if (!itemRes.recordset.length) {
+          const err = new Error('Steel item not found.');
+          err.statusCode = 404;
+          throw err;
+        }
+        const item = itemRes.recordset[0];
+        if (!item.IsActive) {
+          const err = new Error(`Steel item ${item.ItemCode} is inactive.`);
+          err.statusCode = 400;
+          throw err;
+        }
+
+        const batchNo = await generateBatchNo(tx);
+
+        const batchInsert = await tx.query(
+          `
+          INSERT INTO dbo.StockBatch (ItemID, BatchNo, SourceType, QuantityKg, RemainingKg)
+          OUTPUT INSERTED.*
+          VALUES (
+            @ItemID, @BatchNo, @SourceType,
+            CAST(@QuantityKg AS DECIMAL(12,3)),
+            CAST(@QuantityKg AS DECIMAL(12,3))
+          )
+          `,
+          {
+            ItemID: itemId,
+            BatchNo: batchNo,
+            SourceType: sourceType,
+            QuantityKg: quantityKg,
+          }
+        );
+        const batch = batchInsert.recordset[0];
+
+        // Trigger trg_InventoryMovement_UpdateStock updates SteelItem.StockKg atomically!
+        const movInsert = await tx.query(
+          `
+          INSERT INTO dbo.InventoryMovement (
+            ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy
+          )
+          OUTPUT INSERTED.*
+          VALUES (
+            @ItemID, @BatchID, @MovementType,
+            CAST(@QuantityKg AS DECIMAL(12,3)),
+            @Reason,
+            @ReferenceNo,
+            @MovedBy
+          )
+          `,
+          {
+            ItemID: itemId,
+            BatchID: batch.BatchID,
+            MovementType: movementType,
+            QuantityKg: quantityKg,
+            Reason: reason,
+            ReferenceNo: referenceNo || batchNo,
+            MovedBy: req.user.userId,
+          }
+        );
+        const movement = movInsert.recordset[0];
+
+        const updatedItemRes = await tx.query(
+          `SELECT StockKg, ReorderLevelKg FROM dbo.SteelItem WHERE ItemID = @ItemID`,
+          { ItemID: itemId }
+        );
+        const updatedStockKg = Number(updatedItemRes.recordset[0]?.StockKg || 0);
+
+        // If stock is now safely above reorder level, clear unread LowStock alerts for this item
+        if (updatedStockKg > Number(item.ReorderLevelKg)) {
+          await tx.query(
+            `
+            UPDATE dbo.[Notification]
+            SET IsRead = 1
+            WHERE NotificationType = N'LowStock'
+              AND ItemID = @ItemID
+              AND IsRead = 0
+            `,
+            { ItemID: itemId }
+          );
+        }
+
+        await db.logAudit(
+          {
+            userId: req.user.userId,
+            tableName: 'StockBatch',
+            recordId: batch.BatchID,
+            actionType: 'Insert',
+            oldValue: { ItemCode: item.ItemCode, StockKg: Number(item.StockKg) },
+            newValue: {
+              BatchID: batch.BatchID,
+              BatchNo: batch.BatchNo,
+              ItemCode: item.ItemCode,
+              SourceType: sourceType,
+              MovementType: movementType,
+              QuantityKg: quantityKg,
+              ReferenceNo: referenceNo || batchNo,
+              NewStockKg: updatedStockKg,
+            },
+          },
+          tx
+        );
+
+        return {
+          batch: { ...batch, ItemCode: item.ItemCode, ItemName: item.ItemName },
+          movement,
+          updatedStockKg,
+        };
+      });
+
+      return res.status(201).json(result);
+    } catch (err) {
+      return handleError(res, err, 'Failed to record stock-in batch.');
+    }
+  }
+);
+
+// POST /api/inventory/adjust (Warehouse Staff ONLY — REQ060, REQ091)
+router.post(
+  '/adjust',
+  requireAuth,
+  requireRole('Warehouse Staff'),
+  async (req, res) => {
+    try {
+      const itemId = Number(pick(req.body, 'itemId', 'ItemID'));
+      const rawBatchId = pick(req.body, 'batchId', 'BatchID');
+      const batchId =
+        rawBatchId === undefined || rawBatchId === null || String(rawBatchId).trim() === ''
+          ? null
+          : Number(rawBatchId);
+      const quantityKg = round3(Number(pick(req.body, 'quantityKg', 'QuantityKg')));
+      const reason = cleanStr(pick(req.body, 'reason', 'Reason'), 255);
+      const referenceNo = cleanStr(pick(req.body, 'referenceNo', 'ReferenceNo'), 30);
+
+      if (!Number.isInteger(itemId) || itemId <= 0) {
+        return res.status(400).json({ error: 'Valid itemId is required.' });
+      }
+      if (batchId !== null && (!Number.isInteger(batchId) || batchId <= 0)) {
+        return res.status(400).json({ error: 'Invalid batchId.' });
+      }
+      if (!Number.isFinite(quantityKg) || quantityKg === 0) {
+        return res.status(400).json({ error: 'QuantityKg must be a non-zero number.' });
+      }
+      if (!reason) {
+        return res.status(400).json({ error: 'A mandatory Reason is required for stock adjustments (REQ060).' });
+      }
+
+      const result = await db.withTransaction(async (tx) => {
+        const itemRes = await tx.query(
+          `SELECT ItemID, ItemCode, ItemName, StockKg, ReorderLevelKg FROM dbo.SteelItem WITH (UPDLOCK, ROWLOCK) WHERE ItemID = @ItemID`,
+          { ItemID: itemId }
+        );
+        if (!itemRes.recordset.length) {
+          const err = new Error('Steel item not found.');
+          err.statusCode = 404;
+          throw err;
+        }
+        const item = itemRes.recordset[0];
+        const movements = [];
+
+        if (quantityKg < 0) {
+          const absQty = round3(-quantityKg);
+
+          if (batchId !== null) {
+            const bRes = await tx.query(
+              `SELECT * FROM dbo.StockBatch WITH (UPDLOCK, ROWLOCK) WHERE BatchID = @BatchID`,
+              { BatchID: batchId }
+            );
+            if (!bRes.recordset.length) {
+              const err = new Error('Selected stock batch not found.');
+              err.statusCode = 404;
+              throw err;
+            }
+            const b = bRes.recordset[0];
+            if (Number(b.ItemID) !== itemId) {
+              const err = new Error('Selected stock batch does not belong to this steel item.');
+              err.statusCode = 400;
+              throw err;
+            }
+            if (Number(b.RemainingKg) + 0.0001 < absQty) {
+              const err = new Error(
+                `Insufficient remaining weight in batch ${b.BatchNo} (Available: ${Number(b.RemainingKg).toFixed(3)} kg).`
+              );
+              err.statusCode = 400;
+              throw err;
+            }
+
+            await tx.query(
+              `UPDATE dbo.StockBatch SET RemainingKg = RemainingKg - CAST(@AbsQty AS DECIMAL(12,3)) WHERE BatchID = @BatchID`,
+              { AbsQty: absQty, BatchID: batchId }
+            );
+
+            const mRes = await tx.query(
+              `
+              INSERT INTO dbo.InventoryMovement (
+                ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy
+              )
+              OUTPUT INSERTED.*
+              VALUES (
+                @ItemID, @BatchID, N'Adjust', CAST(@Qty AS DECIMAL(12,3)), @Reason, @ReferenceNo, @MovedBy
+              )
+              `,
+              {
+                ItemID: itemId,
+                BatchID: batchId,
+                Qty: -absQty,
+                Reason: reason,
+                ReferenceNo: referenceNo || b.BatchNo,
+                MovedBy: req.user.userId,
+              }
+            );
+            movements.push(mRes.recordset[0]);
+          } else {
+            // Deduct across oldest active FIFO batches to keep StockKg == SUM(RemainingKg)
+            const activeRes = await tx.query(
+              `
+              SELECT BatchID, BatchNo, RemainingKg
+              FROM dbo.StockBatch WITH (UPDLOCK, ROWLOCK)
+              WHERE ItemID = @ItemID AND RemainingKg > 0
+              ORDER BY DateRecorded ASC, BatchID ASC
+              `,
+              { ItemID: itemId }
+            );
+            const activeBatches = activeRes.recordset;
+            const totalAvail = round3(
+              activeBatches.reduce((s, b) => s + Number(b.RemainingKg || 0), 0)
+            );
+            if (totalAvail + 0.0001 < absQty) {
+              const err = new Error(
+                `Adjustment rejected: only ${totalAvail.toFixed(3)} kg available across active batches for ${item.ItemCode}.`
+              );
+              err.statusCode = 400;
+              throw err;
+            }
+
+            let left = absQty;
+            for (const b of activeBatches) {
+              if (left <= 0) break;
+              const avail = Number(b.RemainingKg);
+              const deduct = round3(Math.min(avail, left));
+              await tx.query(
+                `UPDATE dbo.StockBatch SET RemainingKg = RemainingKg - CAST(@Deduct AS DECIMAL(12,3)) WHERE BatchID = @BatchID`,
+                { Deduct: deduct, BatchID: b.BatchID }
+              );
+              const mRes = await tx.query(
+                `
+                INSERT INTO dbo.InventoryMovement (
+                  ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy
+                )
+                OUTPUT INSERTED.*
+                VALUES (
+                  @ItemID, @BatchID, N'Adjust', CAST(@Qty AS DECIMAL(12,3)), @Reason, @ReferenceNo, @MovedBy
+                )
+                `,
+                {
+                  ItemID: itemId,
+                  BatchID: b.BatchID,
+                  Qty: -deduct,
+                  Reason: reason,
+                  ReferenceNo: referenceNo || b.BatchNo,
+                  MovedBy: req.user.userId,
+                }
+              );
+              movements.push(mRes.recordset[0]);
+              left = round3(left - deduct);
+            }
+          }
+        } else {
+          // Positive adjustment (+quantityKg): keep RemainingKg <= QuantityKg and StockKg == SUM(RemainingKg)
+          let targetBatchId = batchId;
+          let targetBatchNo = null;
+
+          if (targetBatchId !== null) {
+            const bRes = await tx.query(
+              `SELECT * FROM dbo.StockBatch WITH (UPDLOCK, ROWLOCK) WHERE BatchID = @BatchID`,
+              { BatchID: targetBatchId }
+            );
+            if (!bRes.recordset.length) {
+              const err = new Error('Selected stock batch not found.');
+              err.statusCode = 404;
+              throw err;
+            }
+            const b = bRes.recordset[0];
+            if (Number(b.ItemID) !== itemId) {
+              const err = new Error('Selected stock batch does not belong to this steel item.');
+              err.statusCode = 400;
+              throw err;
+            }
+            targetBatchNo = b.BatchNo;
+
+            const newRemaining = round3(Number(b.RemainingKg) + quantityKg);
+            const newQuantity = Math.max(Number(b.QuantityKg), newRemaining);
+
+            await tx.query(
+              `
+              UPDATE dbo.StockBatch
+              SET
+                QuantityKg = CAST(@NewQty AS DECIMAL(12,3)),
+                RemainingKg = CAST(@NewRem AS DECIMAL(12,3))
+              WHERE BatchID = @BatchID
+              `,
+              {
+                BatchID: targetBatchId,
+                NewQty: newQuantity,
+                NewRem: newRemaining,
+              }
+            );
+          } else {
+            // Create a new adjustment batch so FIFO chronology & RemainingKg <= QuantityKg remain pristine
+            targetBatchNo = await generateBatchNo(tx);
+            const bIns = await tx.query(
+              `
+              INSERT INTO dbo.StockBatch (ItemID, BatchNo, SourceType, QuantityKg, RemainingKg)
+              OUTPUT INSERTED.*
+              VALUES (
+                @ItemID, @BatchNo, N'Received',
+                CAST(@Qty AS DECIMAL(12,3)),
+                CAST(@Qty AS DECIMAL(12,3))
+              )
+              `,
+              {
+                ItemID: itemId,
+                BatchNo: targetBatchNo,
+                Qty: quantityKg,
+              }
+            );
+            targetBatchId = bIns.recordset[0].BatchID;
+          }
+
+          const mRes = await tx.query(
+            `
+            INSERT INTO dbo.InventoryMovement (
+              ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy
+            )
+            OUTPUT INSERTED.*
+            VALUES (
+              @ItemID, @BatchID, N'Adjust', CAST(@Qty AS DECIMAL(12,3)), @Reason, @ReferenceNo, @MovedBy
+            )
+            `,
+            {
+              ItemID: itemId,
+              BatchID: targetBatchId,
+              Qty: quantityKg,
+              Reason: reason,
+              ReferenceNo: referenceNo || targetBatchNo,
+              MovedBy: req.user.userId,
+            }
+          );
+          movements.push(mRes.recordset[0]);
+        }
+
+        const updatedItemRes = await tx.query(
+          `SELECT StockKg, ReorderLevelKg FROM dbo.SteelItem WHERE ItemID = @ItemID`,
+          { ItemID: itemId }
+        );
+        const updatedStockKg = Number(updatedItemRes.recordset[0]?.StockKg || 0);
+
+        if (updatedStockKg > Number(item.ReorderLevelKg)) {
+          await tx.query(
+            `
+            UPDATE dbo.[Notification]
+            SET IsRead = 1
+            WHERE NotificationType = N'LowStock'
+              AND ItemID = @ItemID
+              AND IsRead = 0
+            `,
+            { ItemID: itemId }
+          );
+        }
+
+        await db.logAudit(
+          {
+            userId: req.user.userId,
+            tableName: 'InventoryMovement',
+            recordId: movements[0].MovementID,
+            actionType: 'Insert',
+            oldValue: { ItemCode: item.ItemCode, StockKg: Number(item.StockKg) },
+            newValue: {
+              MovementType: 'Adjust',
+              ItemCode: item.ItemCode,
+              QuantityKg: quantityKg,
+              Reason: reason,
+              NewStockKg: updatedStockKg,
+              MovementIDs: movements.map((m) => m.MovementID),
+            },
+          },
+          tx
+        );
+
+        return {
+          movements,
+          updatedStockKg,
+          itemCode: item.ItemCode,
+        };
+      });
+
+      return res.status(201).json(result);
+    } catch (err) {
+      return handleError(res, err, 'Failed to record stock adjustment.');
+    }
+  }
+);
+
+// GET /api/inventory/movements (Warehouse Staff, Admin / Management)
+router.get(
+  '/movements',
+  requireAuth,
+  requireRole('Warehouse Staff', 'Admin / Management'),
+  async (req, res) => {
+    try {
+      const itemId = req.query.itemId ? Number(req.query.itemId) : null;
+      const typeRaw = cleanStr(req.query.movementType, 15);
+      const movementType = typeRaw && typeRaw.toLowerCase() !== 'all' ? typeRaw : null;
+      const q = cleanStr(req.query.q, 100);
+      const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 1000);
+
+      const result = await db.query(
+        `
+        SELECT TOP (@Limit)
+          m.MovementID,
+          m.ItemID,
+          s.ItemCode,
+          s.ItemName,
+          c.CategoryName,
+          m.BatchID,
+          b.BatchNo,
+          m.MovementType,
+          m.QuantityKg,
+          m.Reason,
+          m.ReferenceNo,
+          m.MovedBy,
+          u.FullName AS MovedByName,
+          m.MovedAt
+        FROM dbo.InventoryMovement AS m
+        INNER JOIN dbo.SteelItem AS s ON s.ItemID = m.ItemID
+        INNER JOIN dbo.ItemCategory AS c ON c.CategoryID = s.CategoryID
+        LEFT JOIN dbo.StockBatch AS b ON b.BatchID = m.BatchID
+        INNER JOIN dbo.UserAccount AS u ON u.UserID = m.MovedBy
+        WHERE (@ItemID IS NULL OR m.ItemID = @ItemID)
+          AND (@MovementType IS NULL OR m.MovementType = @MovementType)
+          AND (
+            @Query IS NULL
+            OR s.ItemCode LIKE N'%' + @Query + N'%'
+            OR s.ItemName LIKE N'%' + @Query + N'%'
+            OR b.BatchNo LIKE N'%' + @Query + N'%'
+            OR m.ReferenceNo LIKE N'%' + @Query + N'%'
+            OR m.Reason LIKE N'%' + @Query + N'%'
+          )
+        ORDER BY m.MovedAt DESC, m.MovementID DESC
+        `,
+        {
+          Limit: limit,
+          ItemID: Number.isInteger(itemId) && itemId > 0 ? itemId : null,
+          MovementType: movementType,
+          Query: q,
+        }
+      );
+
+      return res.json({ movements: result.recordset });
+    } catch (err) {
+      return handleError(res, err, 'Failed to load inventory movement ledger.');
+    }
+  }
+);
+
+module.exports = router;
