@@ -1,0 +1,11 @@
+# Dependencies
+node_modules/
+
+# Local environment secrets & machine-specific DB config
+.env
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
