@@ -17,7 +17,6 @@
   let notifPollInterval = null;
   let warningShown = false;
   let cachedNotifications = [];
-  let lastMouseTrack = 0;
 
   /* ---------- Crisp Inline SVG Icons ---------- */
   const ICONS = {
@@ -49,7 +48,7 @@
 
   const NAV_SECTIONS = [
     {
-      label: 'Overview',
+      label: 'OVERVIEW',
       items: [
         {
           id: 'dashboard',
@@ -61,7 +60,7 @@
       ]
     },
     {
-      label: 'Sales & Billing',
+      label: 'SALES & BILLING',
       items: [
         {
           id: 'customers',
@@ -97,19 +96,19 @@
           subtitle: 'Walk-in counter sales, digital scale & official receipts',
           icon: ICONS.pos,
           roles: [ROLES.BILLING]
+        },
+        {
+          id: 'price-list',
+          label: 'Dynamic Price List',
+          subtitle: 'Approved per-kilo steel rates, history trend & order overrides',
+          icon: ICONS.prices,
+          roles: [ROLES.ADMIN, ROLES.BILLING]
         }
       ]
     },
     {
-      label: 'Receivables & Pricing',
+      label: 'RECEIVABLES',
       items: [
-        {
-          id: 'price-list',
-          label: 'Dynamic Price List',
-          subtitle: 'Approved per-kilo steel rates, history chart & order overrides',
-          icon: ICONS.prices,
-          roles: [ROLES.ADMIN, ROLES.BILLING]
-        },
         {
           id: 'receivables',
           label: 'Receivables & Aging',
@@ -127,7 +126,7 @@
       ]
     },
     {
-      label: 'Warehouse & Reports',
+      label: 'INVENTORY & WAREHOUSE',
       items: [
         {
           id: 'inventory',
@@ -146,7 +145,7 @@
       ]
     },
     {
-      label: 'Administration & AI',
+      label: 'ADMINISTRATION',
       items: [
         {
           id: 'users',
@@ -161,7 +160,12 @@
           subtitle: 'Immutable ledger of inserts, updates & sensitive overrides',
           icon: ICONS.audit,
           roles: [ROLES.ADMIN]
-        },
+        }
+      ]
+    },
+    {
+      label: 'AI ASSISTANT',
+      items: [
         {
           id: 'ai-assistant',
           label: 'AI Billing Assistant',
@@ -198,6 +202,21 @@
     stopTimers();
     KB().closeModal();
     showOnlyView('login-view');
+    const pwdInput = document.getElementById('login-password');
+    if (pwdInput) {
+      pwdInput.value = '';
+      pwdInput.type = 'password';
+    }
+    const toggleBtn = document.getElementById('toggle-login-pwd');
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-label', 'Show password');
+      toggleBtn.setAttribute('title', 'Show password');
+      toggleBtn.setAttribute('aria-pressed', 'false');
+      const eyeOpen = toggleBtn.querySelector('.icon-eye-open');
+      const eyeClosed = toggleBtn.querySelector('.icon-eye-closed');
+      if (eyeOpen) eyeOpen.classList.remove('hidden');
+      if (eyeClosed) eyeClosed.classList.add('hidden');
+    }
     const alertEl = document.getElementById('login-alert');
     if (alertEl) {
       if (bannerMessage) {
@@ -226,12 +245,14 @@
     if (form) form.reset();
   }
 
-  /* ---------- 15-Minute Inactivity Timer ---------- */
+  /* ---------- 15-Minute Inactivity Timer (REQ094) ---------- */
   function resetActivity() {
     lastActivityAt = Date.now();
     warningShown = false;
     const pill = document.getElementById('inactivity-pill');
     if (pill) pill.classList.remove('warning');
+    const timerEl = document.getElementById('inactivity-timer');
+    if (timerEl) timerEl.textContent = formatCountdown(INACTIVITY_TIMEOUT_MS);
   }
 
   function formatCountdown(ms) {
@@ -266,7 +287,7 @@
 
     notifPollInterval = setInterval(() => {
       if (KB().getToken()) {
-        refreshNotifications();
+        refreshNotifications({ background: true });
       }
     }, 60000);
   }
@@ -283,10 +304,11 @@
   }
 
   /* ---------- Notifications Bell & Click-Through ---------- */
-  async function refreshNotifications() {
+  async function refreshNotifications(opts) {
     if (!KB().getToken()) return [];
+    const isBackground = Boolean(opts && opts.background);
     try {
-      const res = await KB().api('GET', '/notifications');
+      const res = await KB().api('GET', '/notifications', null, { background: isBackground });
       const list = Array.isArray(res) ? res : (res.notifications || res.data || []);
       cachedNotifications = list;
       renderNotificationDropdown();
@@ -301,12 +323,15 @@
     if (type === 'LowStock') {
       if (userCanAccess('inventory')) return { screen: 'inventory', params: { openId: n.ItemID || n.itemId } };
       if (userCanAccess('reports')) return { screen: 'reports', params: { tab: 'inventory' } };
+      if (userCanAccess('price-list')) return { screen: 'price-list', params: { openId: n.ItemID || n.itemId } };
     }
     if (type === 'WeightMismatch') {
       if (userCanAccess('verify-quantity')) return { screen: 'verify-quantity', params: { openId: n.ReleaseID || n.releaseId } };
+      if (userCanAccess('ai-assistant')) return { screen: 'ai-assistant', params: { prompt: 'Show flagged weight mismatches' } };
     }
     if (type === 'OverdueInvoice') {
       if (userCanAccess('receivables')) return { screen: 'receivables', params: {} };
+      if (userCanAccess('ai-assistant')) return { screen: 'ai-assistant', params: { prompt: 'Sino pa ang may utang na lampas 30 days?' } };
     }
     return { screen: 'dashboard', params: {} };
   }
@@ -431,6 +456,9 @@
       return;
     }
 
+    const tip = document.getElementById('chart-tooltip');
+    if (tip) tip.classList.add('hidden');
+
     currentScreenId = targetId;
     const meta = SCREEN_META[targetId] || { label: targetId, subtitle: '' };
 
@@ -445,6 +473,12 @@
 
     const container = document.getElementById('screen-container');
     if (!container) return;
+
+    try {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } catch (_) {
+      window.scrollTo(0, 0);
+    }
 
     const renderFn = KB().getScreen(targetId);
     if (!renderFn) {
@@ -509,9 +543,10 @@
         <button type="button" class="btn btn-primary" id="self-pwd-save-btn">Update Password</button>
       `,
       onMount: (modalEl) => {
+        const formEl = modalEl.querySelector('#self-pwd-form');
         const saveBtn = modalEl.querySelector('#self-pwd-save-btn');
         const errEl = modalEl.querySelector('#self-pwd-err');
-        saveBtn.addEventListener('click', async () => {
+        const submitHandler = async () => {
           const cur = modalEl.querySelector('#self-cur-pwd').value;
           const nw = modalEl.querySelector('#self-new-pwd').value;
           const cnf = modalEl.querySelector('#self-cnf-pwd').value;
@@ -524,6 +559,11 @@
           }
           if (nw.length < 8) {
             errEl.textContent = 'New password must be at least 8 characters long.';
+            errEl.classList.remove('hidden');
+            return;
+          }
+          if (nw === cur) {
+            errEl.textContent = 'New password must be different from your current password.';
             errEl.classList.remove('hidden');
             return;
           }
@@ -546,7 +586,14 @@
             errEl.classList.remove('hidden');
             saveBtn.disabled = false;
           }
-        });
+        };
+        saveBtn.addEventListener('click', submitHandler);
+        if (formEl) {
+          formEl.addEventListener('submit', (ev) => {
+            ev.preventDefault();
+            submitHandler();
+          });
+        }
       }
     });
   }
@@ -589,6 +636,115 @@
   /* ==========================================================================
      SCREEN 2: ROLE-FILTERED DASHBOARD ('dashboard')
      ========================================================================== */
+  function getTimeGreeting() {
+    const h = new Date().getHours();
+    if (h < 12) return 'Good morning';
+    if (h < 18) return 'Good afternoon';
+    return 'Good evening';
+  }
+
+  function formatFullTodayDate() {
+    return new Date().toLocaleDateString('en-PH', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric'
+    });
+  }
+
+  function getKpiIcon(key, accent) {
+    const k = String(key || '').toLowerCase();
+    if (k.includes('overdue') || k.includes('mismatch') || k.includes('dispute')) return ICONS.disputes;
+    if (k.includes('sales') || k.includes('revenue')) return ICONS.reports;
+    if (k.includes('stock') || k.includes('batch')) return ICONS.inventory;
+    if (k.includes('order')) return ICONS.orders;
+    if (k.includes('invoice') || k.includes('ready')) return ICONS.invoices;
+    if (k.includes('receivable') || k.includes('collect') || k.includes('ewt')) return ICONS.receivables;
+    if (accent === 'danger' || accent === 'warning') return ICONS.disputes;
+    return ICONS.dashboard;
+  }
+
+  function resolveKpiDrillTarget(k, role) {
+    const rawTarget = k.targetScreen || null;
+    if (rawTarget && userCanAccess(rawTarget)) {
+      return { screen: rawTarget, params: {} };
+    }
+    // Role-safe intelligent drill-downs (e.g., Admin clicking Receivables/Disputes KPIs)
+    const key = String(k.key || '').toLowerCase();
+    if (role === ROLES.ADMIN) {
+      if (key.includes('overdue')) {
+        return { screen: 'ai-assistant', params: { prompt: 'Sino pa ang may utang na lampas 30 days?' } };
+      }
+      if (key.includes('receivable')) {
+        return { screen: 'ai-assistant', params: { prompt: 'Show receivables aging summary by bucket' } };
+      }
+      if (key.includes('mismatch') || key.includes('dispute')) {
+        return { screen: 'ai-assistant', params: { prompt: 'Show flagged weight mismatches and open disputes' } };
+      }
+      return { screen: 'reports', params: {} };
+    }
+    return null;
+  }
+
+  function buildWelcomeBannerHtml(user, role) {
+    const kb = KB();
+    const staffName = user.fullName || user.FullName || user.username || 'Staff';
+    const todayStr = formatFullTodayDate();
+
+    let roleSummary = 'Monitor live Mayer Steel Pipe Corporation operations and billing metrics.';
+    let quickButtons = [];
+
+    if (role === ROLES.ADMIN) {
+      roleSummary = 'Executive oversight of steel pricing approvals, FIFO inventory health, daily sales reports, and immutable audit controls.';
+      quickButtons = [
+        { label: 'Dynamic Price List', screen: 'price-list', primary: true },
+        { label: 'Executive Reports', screen: 'reports', primary: false },
+        { label: 'Ask AI Assistant', screen: 'ai-assistant', primary: false }
+      ];
+    } else if (role === ROLES.BILLING) {
+      roleSummary = 'Manage per-kilo customer orders, reconcile warehouse weights, issue immutable BIR invoices, and process walk-in POS sales.';
+      quickButtons = [
+        { label: '+ New Customer Order', screen: 'orders', primary: true },
+        { label: 'Open POS Counter', screen: 'pos', primary: false },
+        { label: 'Verify Releases', screen: 'verify-quantity', primary: false }
+      ];
+    } else if (role === ROLES.ACCOUNTING) {
+      roleSummary = 'Track receivables aging, post customer payments with BIR Form 2307 EWT, resolve billing disputes, and print Statements of Account.';
+      quickButtons = [
+        { label: 'Record Payment & EWT', screen: 'receivables', primary: true },
+        { label: 'Disputes & Memos', screen: 'disputes', primary: false },
+        { label: 'Ask AI Assistant', screen: 'ai-assistant', primary: false }
+      ];
+    } else {
+      roleSummary = 'Control steel pipe catalog, receive/produce FIFO stock batches, dispatch pending customer orders, and monitor reorder levels.';
+      quickButtons = [
+        { label: 'Stock In / FIFO Batches', screen: 'inventory', primary: true },
+        { label: 'Ask Warehouse AI', screen: 'ai-assistant', primary: false }
+      ];
+    }
+
+    return `
+      <section class="welcome-banner" aria-label="Workspace Welcome">
+        <div class="welcome-left">
+          <div class="welcome-eyebrow">
+            <span class="welcome-org-tag">MAYER STEEL PIPE CORPORATION</span>
+            <span>·</span>
+            <span>${kb.esc(todayStr)}</span>
+          </div>
+          <h2 class="welcome-heading">${kb.esc(getTimeGreeting())}, ${kb.esc(staffName)}!</h2>
+          <div class="welcome-sub">${kb.esc(roleSummary)}</div>
+        </div>
+        <div class="welcome-actions">
+          ${quickButtons.map((b) => `
+            <button type="button" class="btn ${b.primary ? 'welcome-btn-primary' : 'welcome-btn-ghost'} btn-sm" data-nav="${kb.esc(b.screen)}">
+              ${kb.esc(b.label)}
+            </button>
+          `).join('')}
+        </div>
+      </section>
+    `;
+  }
+
   function normalizeDashboardKpis(data, role) {
     const kb = KB();
     const raw = data && data.kpis;
@@ -613,12 +769,15 @@
         } else if (typeof k.value === 'number') {
           displayVal = kb.fmtNum(k.value, 0);
         }
+        const accent = toneMap[k.tone || k.accent] || 'navy';
         return {
+          key: k.key || '',
           label: k.label || k.title || 'Metric',
           value: displayVal,
           sub: k.subtext || k.sub || k.sublabel || k.subtitle || '',
-          accent: toneMap[k.tone || k.accent] || 'navy',
-          targetScreen: k.targetScreen || null
+          accent,
+          icon: getKpiIcon(k.key, accent),
+          drill: resolveKpiDrillTarget(k, role)
         };
       });
     }
@@ -628,37 +787,41 @@
 
     if (role === ROLES.ADMIN) {
       cards.push(
-        { label: "Today's Revenue", value: kb.fmtPeso(obj.todaySales ?? obj.todaysSales ?? obj.totalSales ?? 0), sub: 'Invoiced + POS counter sales', accent: 'copper' },
-        { label: 'Total Receivables', value: kb.fmtPeso(obj.totalReceivables ?? obj.openReceivables ?? 0), sub: `${obj.unpaidInvoicesCount ?? obj.openInvoices ?? 0} open invoice(s)`, accent: 'navy' },
-        { label: 'Overdue Invoices', value: kb.fmtPeso(obj.overdueAmount ?? obj.overdueReceivables ?? 0), sub: `${obj.overdueInvoices ?? obj.overdueCount ?? 0} overdue account(s)`, accent: 'danger' },
-        { label: 'Total Steel Stock', value: kb.fmtKg(obj.totalStockKg ?? 0), sub: `${obj.lowStockItems ?? obj.lowStockCount ?? 0} item(s) at/below reorder`, accent: (obj.lowStockItems || obj.lowStockCount) ? 'warning' : 'success' }
+        { key: 'sales', label: "Today's Revenue", value: kb.fmtPeso(obj.todaySales ?? obj.todaysSales ?? obj.totalSales ?? 0), sub: 'Invoiced + POS counter sales', accent: 'copper', targetScreen: 'reports' },
+        { key: 'receivables', label: 'Total Receivables', value: kb.fmtPeso(obj.totalReceivables ?? obj.openReceivables ?? 0), sub: `${obj.unpaidInvoicesCount ?? obj.openInvoices ?? 0} open invoice(s)`, accent: 'navy', targetScreen: 'receivables' },
+        { key: 'overdue', label: 'Overdue Invoices', value: kb.fmtPeso(obj.overdueAmount ?? obj.overdueReceivables ?? 0), sub: `${obj.overdueInvoices ?? obj.overdueCount ?? 0} overdue account(s)`, accent: 'danger', targetScreen: 'receivables' },
+        { key: 'stock', label: 'Total Steel Stock', value: kb.fmtKg(obj.totalStockKg ?? 0), sub: `${obj.lowStockItems ?? obj.lowStockCount ?? 0} item(s) at/below reorder`, accent: (obj.lowStockItems || obj.lowStockCount) ? 'warning' : 'success', targetScreen: 'inventory' }
       );
       if (obj.pendingOrders !== undefined) {
-        cards.push({ label: 'Pending Orders', value: kb.fmtNum(obj.pendingOrders, 0), sub: `${obj.flaggedMismatches ?? 0} weight mismatch(es)`, accent: 'info' });
+        cards.push({ key: 'orders', label: 'Pending Orders', value: kb.fmtNum(obj.pendingOrders, 0), sub: `${obj.flaggedMismatches ?? 0} weight mismatch(es)`, accent: 'info', targetScreen: 'reports' });
       }
     } else if (role === ROLES.BILLING) {
       cards.push(
-        { label: 'Pending Orders', value: kb.fmtNum(obj.pendingOrders ?? 0, 0), sub: 'Awaiting warehouse release', accent: 'navy' },
-        { label: 'Flagged Mismatches', value: kb.fmtNum(obj.flaggedMismatches ?? 0, 0), sub: 'Requires weight verification', accent: (obj.flaggedMismatches > 0) ? 'danger' : 'success' },
-        { label: 'Ready to Invoice', value: kb.fmtNum(obj.readyToInvoice ?? obj.verifiedOrders ?? 0, 0), sub: 'Verified releases awaiting BIR invoice', accent: 'copper' },
-        { label: "Today's POS & Billing", value: kb.fmtPeso(obj.todaySales ?? obj.todaysSales ?? 0), sub: `${obj.openDisputes ?? 0} open dispute(s)`, accent: 'success' }
+        { key: 'orders', label: 'Pending Orders', value: kb.fmtNum(obj.pendingOrders ?? 0, 0), sub: 'Awaiting warehouse release', accent: 'navy', targetScreen: 'orders' },
+        { key: 'mismatch', label: 'Flagged Mismatches', value: kb.fmtNum(obj.flaggedMismatches ?? 0, 0), sub: 'Requires weight verification', accent: (obj.flaggedMismatches > 0) ? 'danger' : 'success', targetScreen: 'verify-quantity' },
+        { key: 'ready', label: 'Ready to Invoice', value: kb.fmtNum(obj.readyToInvoice ?? obj.verifiedOrders ?? 0, 0), sub: 'Verified releases awaiting BIR invoice', accent: 'copper', targetScreen: 'invoices' },
+        { key: 'sales', label: "Today's POS & Billing", value: kb.fmtPeso(obj.todaySales ?? obj.todaysSales ?? 0), sub: `${obj.openDisputes ?? 0} open dispute(s)`, accent: 'success', targetScreen: 'pos' }
       );
     } else if (role === ROLES.ACCOUNTING) {
       cards.push(
-        { label: 'Total Receivables', value: kb.fmtPeso(obj.totalReceivables ?? obj.openReceivables ?? 0), sub: `${obj.openInvoices ?? obj.unpaidInvoicesCount ?? 0} unpaid/partial invoices`, accent: 'navy' },
-        { label: 'Overdue Receivables', value: kb.fmtPeso(obj.overdueAmount ?? obj.overdueReceivables ?? 0), sub: `${obj.overdueInvoices ?? obj.overdueCount ?? 0} invoice(s) past due`, accent: 'danger' },
-        { label: 'Payments Collected', value: kb.fmtPeso(obj.paymentsCollected ?? obj.totalCollected ?? obj.monthCollections ?? 0), sub: 'Recorded receipts', accent: 'success' },
-        { label: 'Withholding Tax (EWT)', value: kb.fmtPeso(obj.totalWithholdingTax ?? obj.totalEwt ?? 0), sub: 'Cumulative BIR Form 2307', accent: 'copper' }
+        { key: 'receivables', label: 'Total Receivables', value: kb.fmtPeso(obj.totalReceivables ?? obj.openReceivables ?? 0), sub: `${obj.openInvoices ?? obj.unpaidInvoicesCount ?? 0} unpaid/partial invoices`, accent: 'navy', targetScreen: 'receivables' },
+        { key: 'overdue', label: 'Overdue Receivables', value: kb.fmtPeso(obj.overdueAmount ?? obj.overdueReceivables ?? 0), sub: `${obj.overdueInvoices ?? obj.overdueCount ?? 0} invoice(s) past due`, accent: 'danger', targetScreen: 'receivables' },
+        { key: 'collected', label: 'Payments Collected', value: kb.fmtPeso(obj.paymentsCollected ?? obj.totalCollected ?? obj.monthCollections ?? 0), sub: 'Recorded receipts', accent: 'success', targetScreen: 'receivables' },
+        { key: 'ewt', label: 'Withholding Tax (EWT)', value: kb.fmtPeso(obj.totalWithholdingTax ?? obj.totalEwt ?? 0), sub: 'Cumulative BIR Form 2307', accent: 'copper', targetScreen: 'receivables' }
       );
     } else {
       cards.push(
-        { label: 'Total Steel Stock', value: kb.fmtKg(obj.totalStockKg ?? 0), sub: `${obj.activeItems ?? obj.totalItems ?? 0} active steel pipe SKUs`, accent: 'navy' },
-        { label: 'Low-Stock Alerts', value: kb.fmtNum(obj.lowStockItems ?? obj.lowStockCount ?? 0, 0), sub: 'At or below reorder level', accent: (obj.lowStockItems || obj.lowStockCount) ? 'danger' : 'success' },
-        { label: 'Active FIFO Batches', value: kb.fmtNum(obj.activeBatches ?? 0, 0), sub: 'Oldest-first stock lots', accent: 'copper' },
-        { label: 'Pending Releases', value: kb.fmtNum(obj.pendingOrders ?? obj.pendingReleases ?? 0, 0), sub: 'Orders awaiting dispatch', accent: 'info' }
+        { key: 'stock', label: 'Total Steel Stock', value: kb.fmtKg(obj.totalStockKg ?? 0), sub: `${obj.activeItems ?? obj.totalItems ?? 0} active steel pipe SKUs`, accent: 'navy', targetScreen: 'inventory' },
+        { key: 'lowstock', label: 'Low-Stock Alerts', value: kb.fmtNum(obj.lowStockItems ?? obj.lowStockCount ?? 0, 0), sub: 'At or below reorder level', accent: (obj.lowStockItems || obj.lowStockCount) ? 'danger' : 'success', targetScreen: 'inventory' },
+        { key: 'batches', label: 'Active FIFO Batches', value: kb.fmtNum(obj.activeBatches ?? 0, 0), sub: 'Oldest-first stock lots', accent: 'copper', targetScreen: 'inventory' },
+        { key: 'orders', label: 'Pending Releases', value: kb.fmtNum(obj.pendingOrders ?? obj.pendingReleases ?? 0, 0), sub: 'Orders awaiting dispatch', accent: 'info', targetScreen: 'inventory' }
       );
     }
-    return cards;
+    return cards.map((c) => ({
+      ...c,
+      icon: getKpiIcon(c.key, c.accent),
+      drill: resolveKpiDrillTarget(c, role)
+    }));
   }
 
   async function renderDashboardScreen(container) {
@@ -907,20 +1070,48 @@
     }
 
     container.innerHTML = `
+      ${buildWelcomeBannerHtml(user, role)}
       <div class="kpi-grid">
-        ${kpiCards.map((c) => {
-          const clickable = c.targetScreen && userCanAccess(c.targetScreen);
+        ${kpiCards.map((c, idx) => {
+          const clickable = Boolean(c.drill && c.drill.screen);
+          const targetLabel = clickable && SCREEN_META[c.drill.screen] ? SCREEN_META[c.drill.screen].label : '';
           return `
-            <div class="kpi-card accent-${kb.esc(c.accent)}" ${clickable ? `data-nav="${kb.esc(c.targetScreen)}" style="cursor:pointer;" title="Open ${kb.esc(c.targetScreen)}"` : ''}>
-              <div class="kpi-label">${kb.esc(c.label)}</div>
-              <div class="kpi-value num">${kb.esc(String(c.value))}</div>
-              ${c.sub ? `<div class="kpi-sub">${kb.esc(c.sub)}</div>` : ''}
+            <div class="kpi-card accent-${kb.esc(c.accent)} ${clickable ? 'is-clickable' : ''}"
+                 ${clickable ? `data-kpi-idx="${idx}" role="button" tabindex="0" title="Open ${kb.esc(targetLabel)}"` : ''}>
+              <div class="kpi-card-row">
+                <div class="kpi-content">
+                  <div class="kpi-label">${kb.esc(c.label)}</div>
+                  <div class="kpi-value num">${kb.esc(String(c.value))}</div>
+                </div>
+                <div class="kpi-icon" aria-hidden="true">${c.icon || ICONS.dashboard}</div>
+              </div>
+              <div class="kpi-sub">
+                <span>${kb.esc(c.sub || '')}</span>
+                ${clickable ? `<span class="kpi-drill-hint">Open &rarr;</span>` : ''}
+              </div>
             </div>
           `;
         }).join('')}
       </div>
       ${mainGridHtml}
     `;
+
+    // Wire KPI card drill-downs (click & Enter/Space keyboard access)
+    container.querySelectorAll('[data-kpi-idx]').forEach((cardEl) => {
+      const trigger = () => {
+        const card = kpiCards[Number(cardEl.getAttribute('data-kpi-idx'))];
+        if (card && card.drill && card.drill.screen) {
+          navigateTo(card.drill.screen, card.drill.params || {});
+        }
+      };
+      cardEl.addEventListener('click', trigger);
+      cardEl.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          trigger();
+        }
+      });
+    });
 
     // Wire quick navigation buttons
     container.querySelectorAll('[data-nav]').forEach((btn) => {
@@ -931,6 +1122,8 @@
     const salesEl = container.querySelector('#dash-chart-sales');
     if (salesEl) {
       const trend = Array.isArray(charts.salesTrend) ? charts.salesTrend : [];
+      const totalInvoiced = trend.reduce((s, r) => s + Number(r.invoiced ?? r.Invoiced ?? 0), 0);
+      const totalPos = trend.reduce((s, r) => s + Number(r.pos ?? r.POS ?? 0), 0);
       kc.renderLineAreaChart(salesEl, {
         labels: trend.map((r) => r.label || r.date || r.SaleDate || ''),
         series: [
@@ -938,7 +1131,11 @@
           { name: 'POS Sales', values: trend.map((r) => Number(r.pos ?? r.POS ?? 0)), color: '#C86D1F' }
         ],
         valuePrefix: '₱',
-        height: 235
+        height: 235,
+        summaryHtml: trend.length
+          ? `<span>Period Total (${trend.length} active day${trend.length === 1 ? '' : 's'}): <strong class="num">${kb.fmtPeso(totalInvoiced + totalPos)}</strong></span>
+             <span class="text-xs text-muted">Invoiced <strong class="num">${kb.fmtPeso(totalInvoiced)}</strong> · POS <strong class="num">${kb.fmtPeso(totalPos)}</strong></span>`
+          : ''
       });
     }
 
@@ -947,6 +1144,8 @@
     const agingRaw = Array.isArray(charts.agingBuckets) ? charts.agingBuckets : [];
     const agingColors = ['#0F766E', '#1B365D', '#D97706', '#C86D1F', '#DC2626'];
     if (agingEl) {
+      const openArTotal = agingRaw.reduce((s, b) => s + Number(b.amount ?? b.total ?? b.Amount ?? 0), 0);
+      const openArCount = agingRaw.reduce((s, b) => s + Number(b.count ?? 0), 0);
       kc.renderDonutChart(agingEl, {
         items: agingRaw.map((b, i) => ({
           label: b.label || b.bucket || b.AgingBucket || ('Bucket ' + (i + 1)),
@@ -955,7 +1154,11 @@
         })),
         centerLabel: 'Open AR',
         valuePrefix: '₱',
-        size: 184
+        size: 184,
+        summaryHtml: openArTotal > 0
+          ? `<span>Open Balance: <strong class="num">${kb.fmtPeso(openArTotal)}</strong></span>
+             <span class="text-xs text-muted"><strong class="num">${openArCount}</strong> open invoice${openArCount === 1 ? '' : 's'}</span>`
+          : ''
       });
     }
 
@@ -963,6 +1166,7 @@
     const methodsEl = container.querySelector('#dash-chart-methods');
     if (methodsEl) {
       const mRaw = Array.isArray(charts.paymentMethods) ? charts.paymentMethods : [];
+      const mTotal = mRaw.reduce((s, m) => s + Number(m.amount ?? m.total ?? m.Amount ?? 0), 0);
       kc.renderDonutChart(methodsEl, {
         items: mRaw.map((m, i) => ({
           label: m.label || m.method || m.PaymentMethod || ('Method ' + (i + 1)),
@@ -971,7 +1175,11 @@
         })),
         centerLabel: 'Collected',
         valuePrefix: '₱',
-        size: 184
+        size: 184,
+        summaryHtml: mTotal > 0
+          ? `<span>Total Posted: <strong class="num">${kb.fmtPeso(mTotal)}</strong></span>
+             <span class="text-xs text-muted">${mRaw.length} payment channel${mRaw.length === 1 ? '' : 's'}</span>`
+          : ''
       });
     }
 
@@ -1010,6 +1218,7 @@
     const stockEl = container.querySelector('#dash-chart-stock');
     const stockRaw = Array.isArray(charts.stockLevels) ? charts.stockLevels : [];
     if (stockEl) {
+      const lowCnt = stockRaw.filter((s) => Number(s.stockKg ?? s.StockKg ?? 0) <= Number(s.reorderLevelKg ?? s.ReorderLevelKg ?? 0)).length;
       kc.renderBarChart(stockEl, {
         items: stockRaw.map((s) => ({
           label: s.code || s.ItemCode || s.name || s.ItemName || '',
@@ -1019,7 +1228,11 @@
         })),
         valueSuffix: ' kg',
         horizontal: true,
-        height: 260
+        height: Math.max(260, stockRaw.length * 42 + 44),
+        summaryHtml: stockRaw.length
+          ? `<span>Showing <strong>${stockRaw.length}</strong> priority SKUs (lowest stock ratio first)</span>
+             <span class="${lowCnt > 0 ? 'text-danger font-bold' : 'text-success font-semibold'}">${lowCnt > 0 ? `${lowCnt} at/below reorder level` : 'All shown items healthy'}</span>`
+          : ''
       });
     }
 
@@ -1146,27 +1359,17 @@
     const loginPwdInput = document.getElementById('login-password');
     if (togglePwdBtn && loginPwdInput) {
       togglePwdBtn.addEventListener('click', () => {
-        const isPwd = loginPwdInput.type === 'password';
-        loginPwdInput.type = isPwd ? 'text' : 'password';
-        togglePwdBtn.textContent = isPwd ? 'Hide' : 'Show';
+        const showPlain = loginPwdInput.type === 'password';
+        loginPwdInput.type = showPlain ? 'text' : 'password';
+        togglePwdBtn.setAttribute('aria-label', showPlain ? 'Hide password' : 'Show password');
+        togglePwdBtn.setAttribute('title', showPlain ? 'Hide password' : 'Show password');
+        togglePwdBtn.setAttribute('aria-pressed', String(showPlain));
+        const eyeOpen = togglePwdBtn.querySelector('.icon-eye-open');
+        const eyeClosed = togglePwdBtn.querySelector('.icon-eye-closed');
+        if (eyeOpen) eyeOpen.classList.toggle('hidden', showPlain);
+        if (eyeClosed) eyeClosed.classList.toggle('hidden', !showPlain);
       });
     }
-
-    // Quick Fill Demo Chips
-    document.querySelectorAll('#demo-chips .demo-chip').forEach((chip) => {
-      chip.addEventListener('click', () => {
-        const u = chip.getAttribute('data-user');
-        const p = chip.getAttribute('data-pass');
-        const uEl = document.getElementById('login-username');
-        const pEl = document.getElementById('login-password');
-        if (uEl) uEl.value = u;
-        if (pEl) pEl.value = p;
-        const alertEl = document.getElementById('login-alert');
-        if (alertEl) alertEl.classList.add('hidden');
-        const submitBtn = document.getElementById('login-submit-btn');
-        if (submitBtn) submitBtn.focus();
-      });
-    });
 
     // Force Password Change Form
     const forceForm = document.getElementById('force-pwd-form');
@@ -1180,8 +1383,18 @@
         const btn = document.getElementById('force-pwd-submit-btn');
 
         alertEl.classList.add('hidden');
+        if (!cur) {
+          alertEl.textContent = 'Please enter your current or temporary password.';
+          alertEl.classList.remove('hidden');
+          return;
+        }
         if (nw.length < 8) {
           alertEl.textContent = 'New password must be at least 8 characters long.';
+          alertEl.classList.remove('hidden');
+          return;
+        }
+        if (nw === cur) {
+          alertEl.textContent = 'New password must be different from your temporary password.';
           alertEl.classList.remove('hidden');
           return;
         }
@@ -1256,33 +1469,35 @@
       });
     }
 
-    // Mobile sidebar drawer
+    // Desktop collapsible & Mobile slide-over sidebar toggle
     const toggleSidebarBtn = document.getElementById('sidebar-toggle-btn');
     const closeSidebarBtn = document.getElementById('sidebar-close-btn');
     const sidebarBackdrop = document.getElementById('sidebar-backdrop');
     const sidebar = document.getElementById('sidebar');
+    const appShell = document.getElementById('app-shell');
     if (toggleSidebarBtn && sidebar && sidebarBackdrop) {
       toggleSidebarBtn.addEventListener('click', () => {
-        sidebar.classList.add('open');
-        sidebarBackdrop.classList.remove('hidden');
+        const isMobile = window.innerWidth <= 960;
+        if (isMobile) {
+          const opening = !sidebar.classList.contains('open');
+          sidebar.classList.toggle('open', opening);
+          sidebarBackdrop.classList.toggle('hidden', !opening);
+          toggleSidebarBtn.setAttribute('aria-expanded', String(opening));
+        } else if (appShell) {
+          const collapsed = appShell.classList.toggle('sidebar-collapsed');
+          toggleSidebarBtn.setAttribute('aria-expanded', String(!collapsed));
+        }
       });
     }
     if (closeSidebarBtn) closeSidebarBtn.addEventListener('click', closeMobileSidebar);
     if (sidebarBackdrop) sidebarBackdrop.addEventListener('click', closeMobileSidebar);
 
-    // Client-side user activity listeners for 15-min inactivity timer
-    ['click', 'keydown', 'touchstart'].forEach((evtName) => {
+    // Client-side deliberate user activity listeners for 15-min inactivity timer (REQ094)
+    ['mousedown', 'keydown', 'touchstart', 'input', 'submit'].forEach((evtName) => {
       document.addEventListener(evtName, () => {
         if (kb.getToken()) resetActivity();
       }, { passive: true });
     });
-    document.addEventListener('mousemove', () => {
-      const now = Date.now();
-      if (now - lastMouseTrack > 5000 && kb.getToken()) {
-        lastMouseTrack = now;
-        resetActivity();
-      }
-    }, { passive: true });
   }
 
   async function initApp() {

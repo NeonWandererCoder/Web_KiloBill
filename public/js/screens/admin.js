@@ -26,6 +26,37 @@
     }
   }
 
+  const MINI_TREND_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"></polyline><polyline points="16 7 22 7 22 13"></polyline></svg>';
+
+  function formatSpecsSafe(item) {
+    const kb = KB();
+    if (kb && typeof kb.fmtSteelSpecs === 'function') {
+      return kb.fmtSteelSpecs(item);
+    }
+    return 'Standard Plate / Fitting';
+  }
+
+  function computePriceDelta(currentRate, prevRate) {
+    const cur = Number(currentRate);
+    const prev = Number(prevRate);
+    if (!Number.isFinite(cur) || !Number.isFinite(prev) || prev <= 0) {
+      return { hasPrev: false, diff: 0, pct: 0, dir: 'flat', label: 'Initial rate' };
+    }
+    const diff = cur - prev;
+    const pct = (diff / prev) * 100;
+    const dir = diff > 0.004 ? 'up' : diff < -0.004 ? 'down' : 'flat';
+    const sign = diff > 0.004 ? '+' : diff < -0.004 ? '-' : '';
+    const peso = KB().fmtPeso(Math.abs(diff));
+    const pctStr = `${sign}${Math.abs(pct).toFixed(1)}%`;
+    return {
+      hasPrev: true,
+      diff,
+      pct,
+      dir,
+      label: dir === 'flat' ? 'No change (0.0%)' : `${sign}${peso} (${pctStr})`
+    };
+  }
+
   /* ==========================================================================
      SCREEN 6: DYNAMIC PRICE LIST ('price-list')
      Admin / Management: Full Approve & Override | Billing Clerk: View Only
@@ -39,13 +70,23 @@
       tab: (params && params.tab === 'overrides' && isAdmin) ? 'overrides' : 'current',
       prices: [],
       history: [],
-      selectedItemId: null,
+      selectedItemId: (params && params.openId) ? Number(params.openId) : null,
       search: '',
       uninvoicedOrders: []
     };
 
     container.innerHTML = `
       <div id="price-list-screen">
+        <div class="screen-guide-bar guide-copper">
+          <div class="screen-guide-text">
+            <strong>Dynamic Per-Kilo Steel Price List:</strong> All steel items are billed strictly per kilogram using versioned approved rates in <code>dbo.PriceList</code>. Click <strong>View Trend</strong> on any row to inspect its full historical price chart and revision ledger.
+          </div>
+          <div class="screen-guide-badges">
+            <span class="req-pill copper">REQ020–REQ023</span>
+            <span class="req-pill">${isAdmin ? 'Admin: Approve & Override' : 'Billing: Read-Only (REQ089)'}</span>
+          </div>
+        </div>
+
         <div class="kpi-grid" id="pl-kpis"></div>
 
         <div class="tabs" id="pl-tabs">
@@ -79,7 +120,8 @@
     async function loadPrices() {
       const res = await kb.api('GET', '/prices/current');
       state.prices = Array.isArray(res) ? res : (res.prices || []);
-      if (!state.selectedItemId && state.prices.length) {
+      const exists = state.prices.some((p) => Number(p.ItemID) === Number(state.selectedItemId));
+      if (!exists && state.prices.length) {
         state.selectedItemId = state.prices[0].ItemID;
       }
       renderKpis();
@@ -100,22 +142,22 @@
         <div class="kpi-card accent-navy">
           <div class="kpi-label">Active Priced SKUs</div>
           <div class="kpi-value num">${count}</div>
-          <div class="kpi-sub">Approved steel pipe rates</div>
+          <div class="kpi-sub"><span>Approved steel pipe &amp; plate rates</span></div>
         </div>
         <div class="kpi-card accent-copper">
           <div class="kpi-label">Average Rate / kg</div>
           <div class="kpi-value num">${kb.fmtPeso(avg)}</div>
-          <div class="kpi-sub">Peak active rate: ${kb.fmtPeso(maxPrice)}/kg</div>
+          <div class="kpi-sub"><span>Peak active rate: ${kb.fmtPeso(maxPrice)}/kg</span></div>
         </div>
         <div class="kpi-card accent-info">
           <div class="kpi-label">Scheduled Price Changes</div>
           <div class="kpi-value num">${scheduled}</div>
-          <div class="kpi-sub">Future effective dates queued</div>
+          <div class="kpi-sub"><span>Future effective dates queued</span></div>
         </div>
         <div class="kpi-card accent-${isAdmin ? 'success' : 'warning'}">
           <div class="kpi-label">Your Access Mode</div>
           <div class="kpi-value" style="font-size:17px;margin-top:7px;">${isAdmin ? 'Approve & Override' : 'View-Only (REQ089)'}</div>
-          <div class="kpi-sub">${isAdmin ? 'Admin / Management authority' : 'Billing Clerk read-only pricing'}</div>
+          <div class="kpi-sub"><span>${isAdmin ? 'Admin / Management authority' : 'Billing Clerk read-only pricing'}</span></div>
         </div>
       `;
     }
@@ -130,11 +172,14 @@
 
       kb.openModal({
         title: 'Approve New Per-Kilo Steel Price',
+        subtitle: 'Creates a versioned dbo.PriceList entry while preserving historical invoice rates',
         size: 'md',
         bodyHtml: `
           <form id="approve-price-form" class="form-grid" novalidate>
-            <div class="alert alert-info">
-              Approving a new price creates a versioned <strong>PriceList</strong> record (old prices remain archived for audit &amp; historical invoices).
+            <div class="info-callout">
+              <div class="info-callout-body">
+                Approving a new price appends a new <strong>PriceList</strong> record (old prices remain archived for audit &amp; historical invoices). Choose today's date to activate immediately or a future date to schedule a price transition.
+              </div>
             </div>
             <div class="form-group">
               <label class="form-label" for="ap-item">Steel Item <span class="req">*</span></label>
@@ -158,6 +203,7 @@
           <button type="button" class="btn btn-primary" id="ap-save-btn">Approve &amp; Publish Price</button>
         `,
         onMount: (modalEl) => {
+          const formEl = modalEl.querySelector('#approve-price-form');
           const itemSel = modalEl.querySelector('#ap-item');
           const priceInp = modalEl.querySelector('#ap-price');
           const syncPlaceholder = () => {
@@ -171,14 +217,14 @@
 
           const saveBtn = modalEl.querySelector('#ap-save-btn');
           const errEl = modalEl.querySelector('#ap-error');
-          saveBtn.addEventListener('click', async () => {
+          const doSave = async () => {
             errEl.classList.add('hidden');
             const itemId = Number(itemSel.value);
             const pricePerKg = Number(priceInp.value);
             const effectiveDate = modalEl.querySelector('#ap-date').value;
 
             if (!itemId || !Number.isFinite(pricePerKg) || pricePerKg <= 0 || !effectiveDate) {
-              errEl.textContent = 'Please select an item, enter a valid price > 0, and choose an effective date.';
+              errEl.textContent = 'Please select an item, enter a valid price greater than ₱0.00, and choose an effective date.';
               errEl.classList.remove('hidden');
               return;
             }
@@ -200,9 +246,91 @@
               errEl.classList.remove('hidden');
               saveBtn.disabled = false;
             }
-          });
+          };
+
+          saveBtn.addEventListener('click', doSave);
+          if (formEl) {
+            formEl.addEventListener('submit', (ev) => {
+              ev.preventDefault();
+              doSave();
+            });
+          }
         }
       });
+    }
+
+    function buildHistoryLedgerRowsHtml(history) {
+      if (!history.length) {
+        return `<tr><td colspan="6" class="text-center text-muted" style="padding:22px;">No price history entries recorded for this steel item.</td></tr>`;
+      }
+      // history is ordered newest -> oldest, so previous entry is history[idx + 1]
+      return history.map((h, idx) => {
+        const prev = history[idx + 1];
+        const delta = prev ? computePriceDelta(h.PricePerKg, prev.PricePerKg) : { hasPrev: false, dir: 'flat', label: 'Base rate' };
+        const statusHtml = h.IsCurrent
+          ? kb.statusBadge('Active')
+          : h.IsScheduled
+            ? '<span class="badge badge-info">Scheduled</span>'
+            : '<span class="badge badge-neutral">Historical</span>';
+        return `
+          <tr class="${h.IsCurrent ? 'row-highlight' : ''}">
+            <td class="num font-bold text-navy">${kb.fmtPeso(h.PricePerKg)} / kg</td>
+            <td><span class="delta-pill ${delta.dir}">${kb.esc(delta.label)}</span></td>
+            <td class="num">${kb.fmtDate(h.EffectiveDate)}</td>
+            <td>${kb.esc(h.ApprovedByName || '—')}</td>
+            <td class="text-xs text-muted num">${kb.fmtDateTime(h.CreatedAt)}</td>
+            <td>${statusHtml}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function fetchItemHistory(itemId) {
+      const res = await kb.api('GET', `/prices/history?itemId=${encodeURIComponent(itemId)}`);
+      return {
+        history: Array.isArray(res.history) ? res.history : [],
+        trend: Array.isArray(res.trend) ? res.trend : []
+      };
+    }
+
+    function renderTrendIntoInlineCard(itemId, history, trend) {
+      const chartBox = bodyEl.querySelector('#pl-history-chart');
+      const histTbody = bodyEl.querySelector('#pl-history-tbody');
+      const inlineMeta = bodyEl.querySelector('#pl-inline-trend-meta');
+      if (!chartBox || !histTbody) return;
+
+      const item = state.prices.find((p) => Number(p.ItemID) === Number(itemId));
+      const activeIdx = history.findIndex((h) => h.IsCurrent);
+      const curRow = activeIdx >= 0 ? history[activeIdx] : history[0];
+      const prevRow = activeIdx >= 0 ? history[activeIdx + 1] : history[1];
+      const delta = curRow && prevRow ? computePriceDelta(curRow.PricePerKg, prevRow.PricePerKg) : null;
+
+      if (inlineMeta && item) {
+        inlineMeta.innerHTML = `
+          <span><strong>${kb.esc(item.ItemCode)}</strong> · ${kb.esc(item.ItemName)} (${kb.esc(formatSpecsSafe(item))})</span>
+          <span class="flex items-center gap-2">
+            <strong class="text-navy num">${kb.fmtPeso(item.PricePerKg)}/kg</strong>
+            ${delta ? `<span class="delta-pill ${delta.dir}">${kb.esc(delta.label)}</span>` : '<span class="delta-pill flat">Initial Rate</span>'}
+          </span>
+        `;
+      }
+
+      kc.renderLineAreaChart(chartBox, {
+        labels: trend.map((t) => kb.fmtDate(t.effectiveDate || t.EffectiveDate)),
+        series: [
+          {
+            name: item ? `${item.ItemCode} Approved Rate (₱/kg)` : 'Price per kg',
+            values: trend.map((t) => Number(t.pricePerKg ?? t.PricePerKg ?? 0)),
+            color: '#C86D1F'
+          }
+        ],
+        valuePrefix: '₱',
+        valueSuffix: '/kg',
+        tightY: true,
+        height: 225
+      });
+
+      histTbody.innerHTML = buildHistoryLedgerRowsHtml(history);
     }
 
     async function loadAndRenderPriceHistory(itemId) {
@@ -212,43 +340,144 @@
 
       chartBox.innerHTML = `<div class="loading-box"><div class="spinner"></div><span>Loading price history...</span></div>`;
       try {
-        const res = await kb.api('GET', `/prices/history?itemId=${encodeURIComponent(itemId)}`);
-        const history = Array.isArray(res.history) ? res.history : [];
-        const trend = Array.isArray(res.trend) ? res.trend : [];
-        const item = state.prices.find((p) => Number(p.ItemID) === Number(itemId));
-
-        kc.renderLineAreaChart(chartBox, {
-          labels: trend.map((t) => kb.fmtDate(t.effectiveDate || t.EffectiveDate)),
-          series: [
-            {
-              name: item ? `${item.ItemCode} Rate (₱/kg)` : 'Price per kg',
-              values: trend.map((t) => Number(t.pricePerKg ?? t.PricePerKg ?? 0)),
-              color: '#C86D1F'
-            }
-          ],
-          valuePrefix: '₱',
-          valueSuffix: '/kg',
-          height: 220
-        });
-
-        if (!history.length) {
-          histTbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted" style="padding:20px;">No price history entries for this item.</td></tr>`;
-        } else {
-          histTbody.innerHTML = history.map((h) => `
-            <tr>
-              <td class="num font-bold text-navy">${kb.fmtPeso(h.PricePerKg)} / kg</td>
-              <td>${kb.fmtDate(h.EffectiveDate)}</td>
-              <td>${kb.esc(h.ApprovedByName || '—')}</td>
-              <td>${kb.fmtDateTime(h.CreatedAt)}</td>
-              <td>
-                ${h.IsCurrent ? kb.statusBadge('Active') : h.IsScheduled ? '<span class="badge badge-info">Scheduled</span>' : '<span class="badge badge-neutral">Historical</span>'}
-              </td>
-            </tr>
-          `).join('');
-        }
+        const { history, trend } = await fetchItemHistory(itemId);
+        renderTrendIntoInlineCard(itemId, history, trend);
       } catch (err) {
         chartBox.innerHTML = `<div class="alert alert-danger">${kb.esc(err.message)}</div>`;
       }
+    }
+
+    /* ---------- Crisp Price History Trend Modal (Fixes Advisor "Trend" Bug!) ---------- */
+    async function openPriceTrendModal(itemId) {
+      const item = state.prices.find((p) => Number(p.ItemID) === Number(itemId));
+      const itemTitle = item ? `${item.ItemCode} — ${item.ItemName}` : `Steel Item #${itemId}`;
+      const itemSub = item
+        ? `${item.CategoryName || 'Steel Catalog'} · ${formatSpecsSafe(item)} · Stock on hand: ${kb.fmtKg(item.StockKg)}`
+        : 'Historical Per-Kilo Price Movement & Approved Revision Ledger';
+
+      kb.openModal({
+        title: `Price History Trend — ${itemTitle}`,
+        subtitle: itemSub,
+        size: 'lg',
+        bodyHtml: `
+          <div id="pl-modal-trend-root">
+            <div class="loading-box"><div class="spinner"></div><span>Loading historical price chart &amp; ledger...</span></div>
+          </div>
+        `,
+        footerHtml: `
+          ${isAdmin ? `<button type="button" class="btn btn-primary" id="pl-modal-new-price">+ Approve New Price</button>` : ''}
+          <button type="button" class="btn btn-secondary" data-modal-close>Close</button>
+        `,
+        onMount: async (modalEl) => {
+          const newPriceBtn = modalEl.querySelector('#pl-modal-new-price');
+          if (newPriceBtn) {
+            newPriceBtn.addEventListener('click', () => {
+              kb.closeModal();
+              openApprovePriceModal(itemId);
+            });
+          }
+
+          const root = modalEl.querySelector('#pl-modal-trend-root');
+          try {
+            const { history, trend } = await fetchItemHistory(itemId);
+            // Also keep the inline Historical Price Trend card below the table in sync
+            renderTrendIntoInlineCard(itemId, history, trend);
+
+            const rates = history.map((h) => Number(h.PricePerKg || 0)).filter((v) => v > 0);
+            const activeIdx = history.findIndex((h) => h.IsCurrent);
+            const activeRow = activeIdx >= 0 ? history[activeIdx] : history[0];
+            const prevRow = activeIdx >= 0 ? history[activeIdx + 1] : history[1];
+            const delta = activeRow && prevRow
+              ? computePriceDelta(activeRow.PricePerKg, prevRow.PricePerKg)
+              : { hasPrev: false, dir: 'flat', label: 'Initial Approved Rate' };
+            const minRate = rates.length ? Math.min(...rates) : 0;
+            const maxRate = rates.length ? Math.max(...rates) : 0;
+
+            root.innerHTML = `
+              <div class="trend-summary-strip">
+                <div class="trend-stat-box">
+                  <div class="trend-stat-label">Active Approved Rate</div>
+                  <div class="trend-stat-value text-navy">${kb.fmtPeso(activeRow ? activeRow.PricePerKg : (item && item.PricePerKg) || 0)}<span style="font-size:12px;font-weight:600;">/kg</span></div>
+                  <div class="trend-stat-sub">Eff. ${kb.fmtDate(activeRow ? activeRow.EffectiveDate : item && item.EffectiveDate)}</div>
+                </div>
+                <div class="trend-stat-box">
+                  <div class="trend-stat-label">Change vs. Previous</div>
+                  <div class="trend-stat-value" style="margin-top:6px;">
+                    <span class="delta-pill ${delta.dir}">${kb.esc(delta.label)}</span>
+                  </div>
+                  <div class="trend-stat-sub">${prevRow ? `Prev: ${kb.fmtPeso(prevRow.PricePerKg)}/kg (${kb.fmtDate(prevRow.EffectiveDate)})` : 'First recorded price'}</div>
+                </div>
+                <div class="trend-stat-box">
+                  <div class="trend-stat-label">Historical Price Range</div>
+                  <div class="trend-stat-value" style="font-size:14.5px;margin-top:5px;">${kb.fmtPeso(minRate)} – ${kb.fmtPeso(maxRate)}</div>
+                  <div class="trend-stat-sub">Low to Peak per kg</div>
+                </div>
+                <div class="trend-stat-box">
+                  <div class="trend-stat-label">Price Revisions</div>
+                  <div class="trend-stat-value">${history.length}</div>
+                  <div class="trend-stat-sub">${item && item.NextPricePerKg ? `Next: ${kb.fmtPeso(item.NextPricePerKg)} (${kb.fmtDate(item.NextEffectiveDate)})` : 'No future rate queued'}</div>
+                </div>
+              </div>
+
+              <div class="card" style="margin-bottom:16px;">
+                <div class="card-header" style="padding:12px 16px;">
+                  <div>
+                    <div class="card-title" style="font-size:14px;">Per-Kilogram Rate Trend Chart (₱ / kg)</div>
+                    <div class="card-subtitle">Hover over any date point to inspect exact approved rates</div>
+                  </div>
+                  ${item && item.IsLowStock ? '<span class="badge badge-warning">Low Stock Alert</span>' : ''}
+                </div>
+                <div class="card-body" style="padding:14px 16px;">
+                  <div id="pl-modal-chart"></div>
+                </div>
+              </div>
+
+              <div class="card" style="margin-bottom:0;">
+                <div class="card-header" style="padding:12px 16px;">
+                  <div>
+                    <div class="card-title" style="font-size:14px;">Complete Historical Price Ledger (${history.length})</div>
+                    <div class="card-subtitle">Archived versioned entries in <code>dbo.PriceList</code></div>
+                  </div>
+                </div>
+                <div class="card-body no-pad">
+                  <div class="table-wrap" style="max-height:240px;overflow-y:auto;">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th>Rate (₱/kg)</th>
+                          <th>Delta</th>
+                          <th>Effective Date</th>
+                          <th>Approved By</th>
+                          <th>Recorded At</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>${buildHistoryLedgerRowsHtml(history)}</tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            `;
+
+            kc.renderLineAreaChart(root.querySelector('#pl-modal-chart'), {
+              labels: trend.map((t) => kb.fmtDate(t.effectiveDate || t.EffectiveDate)),
+              series: [
+                {
+                  name: item ? `${item.ItemCode} Rate (₱/kg)` : 'Approved Rate (₱/kg)',
+                  values: trend.map((t) => Number(t.pricePerKg ?? t.PricePerKg ?? 0)),
+                  color: '#C86D1F'
+                }
+              ],
+              valuePrefix: '₱',
+              valueSuffix: '/kg',
+              tightY: true,
+              height: 235
+            });
+          } catch (err) {
+            root.innerHTML = `<div class="alert alert-danger">${kb.esc(err.message)}</div>`;
+          }
+        }
+      });
     }
 
     async function renderCurrentTab() {
@@ -257,7 +486,7 @@
           <div class="card-header">
             <div>
               <div class="card-title">Active Approved Price List (₱ / kg)</div>
-              <div class="card-subtitle">Automatically applied to new Customer Orders &amp; POS Counter Sales</div>
+              <div class="card-subtitle">Automatically applied to new Customer Orders &amp; POS Counter Sales · Click <strong>View Trend</strong> for chart &amp; history</div>
             </div>
             <div class="toolbar-group">
               <input type="text" id="pl-search" class="search-input" placeholder="Search steel code, name, category..." value="${kb.esc(state.search)}" />
@@ -284,11 +513,11 @@
           </div>
         </div>
 
-        <div class="card">
+        <div class="card" id="pl-inline-trend-card">
           <div class="card-header">
             <div>
               <div class="card-title">Historical Price Trend (₱ / kg)</div>
-              <div class="card-subtitle">Track steel price movements over time for any SKU</div>
+              <div class="card-subtitle">Inline comparison preview — or click <strong>View Trend</strong> on any row above to open the detailed Trend Modal</div>
             </div>
             <div class="toolbar-group">
               <label for="pl-trend-item" class="form-label" style="margin:0;">Steel Item:</label>
@@ -299,15 +528,18 @@
                   </option>
                 `).join('')}
               </select>
+              <button type="button" class="btn btn-outline btn-sm" id="pl-open-trend-modal-btn">${MINI_TREND_ICON} Open Modal</button>
             </div>
           </div>
           <div class="card-body">
+            <div id="pl-inline-trend-meta" class="chart-summary-bar"></div>
             <div id="pl-history-chart" class="mb-3"></div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead>
                   <tr>
                     <th>Rate (₱/kg)</th>
+                    <th>Delta</th>
                     <th>Effective Date</th>
                     <th>Approved By</th>
                     <th>Recorded At</th>
@@ -344,7 +576,7 @@
               </td>
               <td>
                 <div>${kb.esc(p.CategoryName || '—')}</div>
-                <div class="text-xs text-muted num">OD ${kb.fmtNum(p.OuterDiameterMm, 1)}mm × ${kb.fmtNum(p.WallThicknessMm, 2)}mm × ${kb.fmtNum(p.LengthM, 1)}m</div>
+                <div class="text-xs text-muted num">${kb.esc(formatSpecsSafe(p))}</div>
               </td>
               <td class="text-right num">
                 <div>${kb.fmtKg(p.StockKg)}</div>
@@ -354,11 +586,13 @@
                 <div class="font-bold text-navy" style="font-size:15px;">${kb.fmtPeso(p.PricePerKg)}</div>
                 ${p.NextPricePerKg ? `<div class="text-xs text-copper">Next: ${kb.fmtPeso(p.NextPricePerKg)} (${kb.fmtDate(p.NextEffectiveDate)})</div>` : ''}
               </td>
-              <td>${kb.fmtDate(p.EffectiveDate)}</td>
+              <td class="num">${kb.fmtDate(p.EffectiveDate)}</td>
               <td>${kb.esc(p.ApprovedByName || '—')}</td>
               <td class="text-right">
-                <div class="flex gap-1" style="justify-content:flex-end;">
-                  <button type="button" class="btn btn-outline btn-xs" data-view-trend="${p.ItemID}">Trend</button>
+                <div class="action-btns">
+                  <button type="button" class="btn btn-outline btn-xs" data-view-trend="${p.ItemID}" title="Open price history chart and ledger modal">
+                    ${MINI_TREND_ICON} View Trend
+                  </button>
                   ${isAdmin ? `<button type="button" class="btn btn-primary btn-xs" data-update-price="${p.ItemID}">New Price</button>` : ''}
                 </div>
               </td>
@@ -368,11 +602,12 @@
 
         tbody.querySelectorAll('[data-view-trend]').forEach((b) => {
           b.addEventListener('click', () => {
-            state.selectedItemId = Number(b.getAttribute('data-view-trend'));
+            const targetId = Number(b.getAttribute('data-view-trend'));
+            state.selectedItemId = targetId;
             const sel = bodyEl.querySelector('#pl-trend-item');
-            if (sel) sel.value = String(state.selectedItemId);
+            if (sel) sel.value = String(targetId);
             renderCurrentRows();
-            loadAndRenderPriceHistory(state.selectedItemId);
+            openPriceTrendModal(targetId);
           });
         });
         tbody.querySelectorAll('[data-update-price]').forEach((b) => {
@@ -394,6 +629,13 @@
 
       const approveBtn = bodyEl.querySelector('#pl-approve-btn');
       if (approveBtn) approveBtn.addEventListener('click', () => openApprovePriceModal(state.selectedItemId));
+
+      const openModalBtn = bodyEl.querySelector('#pl-open-trend-modal-btn');
+      if (openModalBtn) {
+        openModalBtn.addEventListener('click', () => {
+          if (state.selectedItemId) openPriceTrendModal(state.selectedItemId);
+        });
+      }
 
       const trendSel = bodyEl.querySelector('#pl-trend-item');
       if (trendSel) {
@@ -427,8 +669,11 @@
       }
 
       bodyEl.innerHTML = `
-        <div class="alert alert-info">
-          <strong>Price Transition Override (REQ023):</strong> Admin / Management may assign any approved historical or newly effective <strong>PriceList</strong> rate to an uninvoiced order item. Every override records <code>PriceSelectedBy</code> and logs an immutable AuditLog entry.
+        <div class="info-callout callout-copper">
+          <div class="info-callout-body">
+            <div class="info-callout-title">Price Transition Override (REQ023)</div>
+            Admin / Management may assign any approved historical or newly effective <strong>PriceList</strong> rate to an uninvoiced order item. Every override records <code>PriceSelectedBy</code> and logs an immutable <code>AuditLog</code> entry.
+          </div>
         </div>
         ${orders.map((o) => `
           <div class="card">
@@ -458,7 +703,7 @@
                     ${(o.items || []).map((it) => `
                       <tr>
                         <td>
-                          <div class="font-semibold">${kb.esc(it.ItemCode)}</div>
+                          <div class="font-semibold text-navy">${kb.esc(it.ItemCode)}</div>
                           <div class="text-xs text-muted">${kb.esc(it.ItemName)}</div>
                         </td>
                         <td class="text-right num">${kb.fmtKg(it.OrderedKg)}</td>
@@ -466,7 +711,7 @@
                           <div class="font-bold num text-navy">${kb.fmtPeso(it.PricePerKg)} / kg</div>
                           <div class="text-xs text-muted">
                             Eff. ${kb.fmtDate(it.PriceEffectiveDate)}
-                            ${it.PriceSelectedByName ? ` · <span class="text-copper">Overridden by ${kb.esc(it.PriceSelectedByName)}</span>` : ' · Auto-applied'}
+                            ${it.PriceSelectedByName ? ` · <span class="text-copper font-semibold">Overridden by ${kb.esc(it.PriceSelectedByName)}</span>` : ' · Auto-applied'}
                           </div>
                         </td>
                         <td>
@@ -479,10 +724,12 @@
                           </select>
                         </td>
                         <td class="text-right">
-                          <button type="button" class="btn btn-primary btn-sm btn-apply-override"
-                                  data-order="${o.OrderID}" data-item="${it.OrderItemID}" data-current="${it.PriceID}">
-                            Apply Override
-                          </button>
+                          <div class="action-btns">
+                            <button type="button" class="btn btn-primary btn-sm btn-apply-override"
+                                    data-order="${o.OrderID}" data-item="${it.OrderItemID}" data-current="${it.PriceID}">
+                              Apply Override
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     `).join('')}
@@ -498,9 +745,15 @@
         btn.addEventListener('click', async () => {
           const orderId = btn.getAttribute('data-order');
           const orderItemId = btn.getAttribute('data-item');
+          const currentPriceId = Number(btn.getAttribute('data-current'));
           const sel = bodyEl.querySelector(`.override-price-select[data-order="${orderId}"][data-item="${orderItemId}"]`);
           const newPriceId = Number(sel && sel.value);
           if (!newPriceId) return;
+
+          if (newPriceId === currentPriceId) {
+            kb.toast('That approved price is already applied to this order line. Select a different rate to override.', 'info');
+            return;
+          }
 
           btn.disabled = true;
           try {
@@ -541,12 +794,23 @@
       tab: (params && params.tab === 'inventory') ? 'inventory' : 'daily-sales',
       from: isoDaysAgo(180),
       to: kb.todayISO(),
+      activePreset: 180,
       salesData: null,
       invData: null
     };
 
     container.innerHTML = `
       <div id="reports-screen">
+        <div class="screen-guide-bar">
+          <div class="screen-guide-text">
+            <strong>Executive Reports &amp; Exports:</strong> Analyze combined Daily Sales (BIR Order Invoices + POS Counter Receipts) and real-time FIFO Inventory Valuation. Export UTF-8 Excel-ready CSVs or print formatted A4 management summaries.
+          </div>
+          <div class="screen-guide-badges">
+            <span class="req-pill">REQ051 · Daily Sales</span>
+            <span class="req-pill copper">REQ061 · Inventory Summary</span>
+          </div>
+        </div>
+
         <div class="tabs" id="rep-tabs">
           <button type="button" class="tab-btn ${state.tab === 'daily-sales' ? 'active' : ''}" data-tab="daily-sales">
             Daily Sales Report (Invoiced + POS)
@@ -582,9 +846,9 @@
                 <input type="date" id="rep-to" class="form-control" style="width:auto;" value="${kb.esc(state.to)}" />
                 <button type="button" class="btn btn-navy btn-sm" id="rep-apply-btn">Generate Report</button>
                 <div class="filter-pills">
-                  <button type="button" class="pill-btn" data-preset="30">30d</button>
-                  <button type="button" class="pill-btn" data-preset="90">90d</button>
-                  <button type="button" class="pill-btn" data-preset="180">180d</button>
+                  <button type="button" class="pill-btn ${state.activePreset === 30 ? 'active' : ''}" data-preset="30">30d</button>
+                  <button type="button" class="pill-btn ${state.activePreset === 90 ? 'active' : ''}" data-preset="90">90d</button>
+                  <button type="button" class="pill-btn ${state.activePreset === 180 ? 'active' : ''}" data-preset="180">180d</button>
                 </div>
               </div>
               <div class="toolbar-group">
@@ -738,25 +1002,35 @@
       bodyEl.querySelector('#rep-apply-btn').addEventListener('click', () => {
         state.from = bodyEl.querySelector('#rep-from').value || state.from;
         state.to = bodyEl.querySelector('#rep-to').value || state.to;
+        state.activePreset = null;
+        bodyEl.querySelectorAll('[data-preset]').forEach((p) => p.classList.remove('active'));
         loadSales();
       });
 
       bodyEl.querySelectorAll('[data-preset]').forEach((b) => {
         b.addEventListener('click', () => {
           const days = Number(b.getAttribute('data-preset'));
+          state.activePreset = days;
           state.from = isoDaysAgo(days);
           state.to = kb.todayISO();
           bodyEl.querySelector('#rep-from').value = state.from;
           bodyEl.querySelector('#rep-to').value = state.to;
+          bodyEl.querySelectorAll('[data-preset]').forEach((p) =>
+            p.classList.toggle('active', Number(p.getAttribute('data-preset')) === days)
+          );
           loadSales();
         });
       });
 
       bodyEl.querySelector('#rep-sales-csv').addEventListener('click', () => {
-        const rows = (state.salesData && state.salesData.rows) || [];
+        if (!state.salesData) {
+          kb.toast('Report data is still loading.', 'info');
+          return;
+        }
+        const rows = state.salesData.rows || [];
         kb.downloadCsv(
           `KiloBill_DailySales_${state.from}_to_${state.to}.csv`,
-          ['Date', 'Channel', 'ReferenceNo', 'Customer', 'PaymentMethod', 'Subtotal', 'ChargesTotal', 'VATRate', 'VATAmount', 'TotalAmount', 'HandledBy'],
+          ['Date', 'Channel', 'ReferenceNo', 'Customer', 'PaymentMethod', 'Subtotal (₱)', 'ChargesTotal (₱)', 'VATRate (%)', 'VATAmount (₱)', 'TotalAmount (₱)', 'HandledBy'],
           rows.map((r) => [
             String(r.SaleDate || '').slice(0, 10),
             r.Channel,
@@ -771,7 +1045,7 @@
             r.HandledBy
           ])
         );
-        kb.toast('Daily Sales Report CSV downloaded.', 'success');
+        kb.toast(`Daily Sales Report CSV downloaded (${rows.length} row${rows.length === 1 ? '' : 's'}).`, 'success');
       });
 
       bodyEl.querySelector('#rep-sales-print').addEventListener('click', () => {
@@ -809,6 +1083,13 @@
                   </tr>
                 `).join('')}
               </tbody>
+              <tfoot>
+                <tr>
+                  <td colspan="5" class="text-right"><strong>GRAND TOTAL (${rows.length} transactions)</strong></td>
+                  <td class="text-right num"><strong>${kb.fmtPeso(s.totalVAT)}</strong></td>
+                  <td class="text-right num"><strong>${kb.fmtPeso(s.combinedGrossSales)}</strong></td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         `;
@@ -929,7 +1210,10 @@
                         <div class="font-semibold text-navy">${kb.esc(it.ItemCode)}</div>
                         <div class="text-xs text-muted">${kb.esc(it.ItemName)}</div>
                       </td>
-                      <td>${kb.esc(it.CategoryName)}</td>
+                      <td>
+                        <div>${kb.esc(it.CategoryName)}</div>
+                        <div class="text-xs text-muted num">${kb.esc(formatSpecsSafe(it))}</div>
+                      </td>
                       <td class="text-right num font-bold ${it.StockStatus === 'Low Stock' ? 'text-danger' : ''}">${kb.fmtKg(it.StockKg)}</td>
                       <td class="text-right num">${kb.fmtKg(it.ReorderLevelKg)}</td>
                       <td class="text-center num">${it.ActiveBatchCount || 0}</td>
@@ -995,17 +1279,18 @@
         })),
         valueSuffix: ' kg',
         horizontal: true,
-        height: Math.max(250, stockChart.length * 38)
+        height: Math.max(250, stockChart.length * 42 + 44)
       });
 
       bodyEl.querySelector('#rep-inv-csv').addEventListener('click', () => {
         kb.downloadCsv(
           `KiloBill_InventorySummary_${kb.todayISO()}.csv`,
-          ['ItemCode', 'ItemName', 'Category', 'StockKg', 'ReorderLevelKg', 'Status', 'ActiveBatches', 'PricePerKg', 'EstimatedStockValue'],
+          ['ItemCode', 'ItemName', 'Category', 'Specs', 'StockKg', 'ReorderLevelKg', 'Status', 'ActiveBatches', 'PricePerKg (₱)', 'EstimatedStockValue (₱)'],
           items.map((it) => [
             it.ItemCode,
             it.ItemName,
             it.CategoryName,
+            formatSpecsSafe(it),
             Number(it.StockKg || 0).toFixed(3),
             Number(it.ReorderLevelKg || 0).toFixed(3),
             it.StockStatus,
@@ -1014,7 +1299,7 @@
             Number(it.EstimatedStockValue || 0).toFixed(2)
           ])
         );
-        kb.toast('Inventory Summary CSV downloaded.', 'success');
+        kb.toast(`Inventory Summary CSV downloaded (${items.length} item${items.length === 1 ? '' : 's'}).`, 'success');
       });
 
       bodyEl.querySelector('#rep-inv-print').addEventListener('click', () => {
@@ -1048,6 +1333,15 @@
                   </tr>
                 `).join('')}
               </tbody>
+              <tfoot>
+                <tr>
+                  <td colspan="3" class="text-right"><strong>TOTAL (${items.length} active SKUs)</strong></td>
+                  <td class="text-right num"><strong>${kb.fmtKg(s.totalStockKg)}</strong></td>
+                  <td></td>
+                  <td class="text-right num"><strong>${kb.fmtPeso(s.estimatedInventoryValue)}</strong></td>
+                  <td></td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         `;
@@ -1074,9 +1368,21 @@
     const me = kb.getUser() || {};
     let users = [];
     let roles = [];
+    let searchText = '';
+    let roleFilter = '';
 
     container.innerHTML = `
       <div id="users-screen">
+        <div class="screen-guide-bar">
+          <div class="screen-guide-text">
+            <strong>Staff Accounts &amp; 4-Role Access Control:</strong> Manage Mayer Steel Pipe Corp. staff accounts across Admin, Billing, Accounting, and Warehouse roles. New accounts and password resets automatically enforce personal password setup on next sign-in.
+          </div>
+          <div class="screen-guide-badges">
+            <span class="req-pill">REQ062–REQ066</span>
+            <span class="req-pill success">PBKDF2-SHA512</span>
+          </div>
+        </div>
+
         <div class="kpi-grid" id="usr-kpis"></div>
         <div class="card">
           <div class="card-header">
@@ -1084,7 +1390,13 @@
               <div class="card-title">Staff User Accounts &amp; 4-Role RBAC</div>
               <div class="card-subtitle">PBKDF2-SHA512 salted password hashing · Mandatory first-login password change</div>
             </div>
-            <button type="button" class="btn btn-primary" id="usr-create-btn">+ Create User Account</button>
+            <div class="toolbar-group">
+              <input type="text" id="usr-search" class="search-input" placeholder="Search staff name or username..." />
+              <select id="usr-role-filter" class="form-control" style="width:auto;min-width:170px;">
+                <option value="">All Roles</option>
+              </select>
+              <button type="button" class="btn btn-primary" id="usr-create-btn">+ Create User Account</button>
+            </div>
           </div>
           <div class="card-body no-pad">
             <div class="table-wrap">
@@ -1112,6 +1424,8 @@
 
     const kpisEl = container.querySelector('#usr-kpis');
     const tbody = container.querySelector('#usr-tbody');
+    const searchInp = container.querySelector('#usr-search');
+    const roleFilterSel = container.querySelector('#usr-role-filter');
 
     async function loadUsers() {
       const [uRes, rRes] = await Promise.all([
@@ -1120,6 +1434,11 @@
       ]);
       users = Array.isArray(uRes) ? uRes : (uRes.users || []);
       roles = Array.isArray(rRes) ? rRes : (rRes.roles || []);
+      if (roleFilterSel && roleFilterSel.options.length <= 1 && roles.length) {
+        roleFilterSel.innerHTML = `<option value="">All Roles</option>` +
+          roles.map((r) => `<option value="${kb.esc(r.RoleName)}">${kb.esc(r.RoleName)}</option>`).join('');
+        roleFilterSel.value = roleFilter;
+      }
       renderAll();
     }
 
@@ -1131,21 +1450,36 @@
         <div class="kpi-card accent-navy">
           <div class="kpi-label">Total Staff Accounts</div>
           <div class="kpi-value num">${users.length}</div>
-          <div class="kpi-sub">Across ${roles.length || 4} system roles</div>
+          <div class="kpi-sub"><span>Across ${roles.length || 4} system roles</span></div>
         </div>
         <div class="kpi-card accent-success">
           <div class="kpi-label">Active Accounts</div>
           <div class="kpi-value num">${activeCount}</div>
-          <div class="kpi-sub">${users.length - activeCount} deactivated</div>
+          <div class="kpi-sub"><span>${users.length - activeCount} deactivated</span></div>
         </div>
         <div class="kpi-card accent-copper">
           <div class="kpi-label">Pending Password Change</div>
           <div class="kpi-value num">${mustChangeCount}</div>
-          <div class="kpi-sub">Temporary credentials active</div>
+          <div class="kpi-sub"><span>Temporary credentials active</span></div>
         </div>
       `;
 
-      tbody.innerHTML = users.map((u) => {
+      const q = searchText.trim().toLowerCase();
+      const filtered = users.filter((u) => {
+        const matchRole = !roleFilter || u.RoleName === roleFilter;
+        const matchQ = !q ||
+          String(u.FullName || '').toLowerCase().includes(q) ||
+          String(u.Username || '').toLowerCase().includes(q) ||
+          String(u.RoleName || '').toLowerCase().includes(q);
+        return matchRole && matchQ;
+      });
+
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted" style="padding:26px;">No staff accounts match your filter.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = filtered.map((u) => {
         const isSelf = Number(u.UserID) === Number(me.userId);
         return `
           <tr>
@@ -1161,9 +1495,9 @@
                 ? '<span class="badge badge-warning">Must Change on Login</span>'
                 : '<span class="badge badge-success">Personal Password Set</span>'}
             </td>
-            <td class="text-xs text-muted">${u.LastLoginAt ? kb.fmtDateTime(u.LastLoginAt) : 'Never signed in'}</td>
+            <td class="text-xs text-muted num">${u.LastLoginAt ? kb.fmtDateTime(u.LastLoginAt) : 'Never signed in'}</td>
             <td class="text-right">
-              <div class="flex gap-1" style="justify-content:flex-end;">
+              <div class="action-btns">
                 <button type="button" class="btn btn-outline btn-xs" data-reset-user="${u.UserID}">Reset Password</button>
                 <button type="button" class="btn ${u.IsActive ? 'btn-danger-outline' : 'btn-success'} btn-xs"
                         data-toggle-user="${u.UserID}" ${isSelf ? 'disabled title="Cannot deactivate your own account"' : ''}>
@@ -1202,11 +1536,14 @@
     function openCreateUserModal() {
       kb.openModal({
         title: 'Create New Staff Account',
+        subtitle: 'Creates a role-scoped user with mandatory password update on first login',
         size: 'md',
         bodyHtml: `
           <form id="create-user-form" class="form-grid" novalidate>
-            <div class="alert alert-info">
-              New accounts are created with <strong>MustChangePassword = true</strong> so the staff member sets a private password on first login.
+            <div class="info-callout">
+              <div class="info-callout-body">
+                New accounts are created with <strong>MustChangePassword = true</strong> so the staff member sets a private password on first login.
+              </div>
             </div>
             <div class="form-group">
               <label class="form-label" for="cu-fullname">Full Name <span class="req">*</span></label>
@@ -1236,9 +1573,10 @@
           <button type="button" class="btn btn-primary" id="cu-save-btn">Create Account</button>
         `,
         onMount: (modalEl) => {
+          const formEl = modalEl.querySelector('#create-user-form');
           const saveBtn = modalEl.querySelector('#cu-save-btn');
           const errEl = modalEl.querySelector('#cu-err');
-          saveBtn.addEventListener('click', async () => {
+          const doCreate = async () => {
             errEl.classList.add('hidden');
             const fullName = modalEl.querySelector('#cu-fullname').value.trim();
             const username = modalEl.querySelector('#cu-username').value.trim();
@@ -1262,7 +1600,14 @@
               errEl.classList.remove('hidden');
               saveBtn.disabled = false;
             }
-          });
+          };
+          saveBtn.addEventListener('click', doCreate);
+          if (formEl) {
+            formEl.addEventListener('submit', (ev) => {
+              ev.preventDefault();
+              doCreate();
+            });
+          }
         }
       });
     }
@@ -1270,27 +1615,31 @@
     function openResetPasswordModal(targetUser) {
       kb.openModal({
         title: `Reset Password — ${targetUser.FullName}`,
+        subtitle: `Username: ${targetUser.Username} · Role: ${targetUser.RoleName}`,
         size: 'sm',
         bodyHtml: `
-          <div class="form-grid">
-            <div class="alert alert-warning">
-              Resetting password for <strong>${kb.esc(targetUser.Username)}</strong> immediately signs out any active sessions and requires a password change on next login.
+          <form id="reset-pwd-form" class="form-grid" novalidate>
+            <div class="info-callout callout-amber">
+              <div class="info-callout-body">
+                Resetting password for <strong>${kb.esc(targetUser.Username)}</strong> immediately signs out any active sessions and requires a password change on next login.
+              </div>
             </div>
             <div class="form-group">
               <label class="form-label" for="rp-temp">New Temporary Password (min 8 chars) <span class="req">*</span></label>
               <input id="rp-temp" type="text" class="form-control mono" placeholder="e.g. Reset@2026" minlength="8" required />
             </div>
             <div id="rp-err" class="alert alert-danger hidden"></div>
-          </div>
+          </form>
         `,
         footerHtml: `
           <button type="button" class="btn btn-secondary" data-modal-close>Cancel</button>
           <button type="button" class="btn btn-primary" id="rp-save-btn">Reset Password</button>
         `,
         onMount: (modalEl) => {
+          const formEl = modalEl.querySelector('#reset-pwd-form');
           const btn = modalEl.querySelector('#rp-save-btn');
           const errEl = modalEl.querySelector('#rp-err');
-          btn.addEventListener('click', async () => {
+          const doReset = async () => {
             errEl.classList.add('hidden');
             const tempPassword = modalEl.querySelector('#rp-temp').value;
             if (tempPassword.length < 8) {
@@ -1309,11 +1658,26 @@
               errEl.classList.remove('hidden');
               btn.disabled = false;
             }
-          });
+          };
+          btn.addEventListener('click', doReset);
+          if (formEl) {
+            formEl.addEventListener('submit', (ev) => {
+              ev.preventDefault();
+              doReset();
+            });
+          }
         }
       });
     }
 
+    searchInp.addEventListener('input', () => {
+      searchText = searchInp.value;
+      renderAll();
+    });
+    roleFilterSel.addEventListener('change', () => {
+      roleFilter = roleFilterSel.value;
+      renderAll();
+    });
     container.querySelector('#usr-create-btn').addEventListener('click', openCreateUserModal);
     await loadUsers();
   }
@@ -1341,14 +1705,20 @@
 
     container.innerHTML = `
       <div id="audit-log-screen">
-        <div class="alert alert-info">
-          <strong>Immutable Audit Trail:</strong> Every create, update, price override, payment, memo, and adjustment is recorded in <code>dbo.AuditLog</code> and protected against modification or deletion by database trigger <code>trg_AuditLog_PreventModify</code>.
+        <div class="screen-guide-bar">
+          <div class="screen-guide-text">
+            <strong>Immutable Audit Trail:</strong> Every insert, update, price override, payment, memo, and stock adjustment is recorded in <code>dbo.AuditLog</code> and protected from tampering by SQL trigger <code>trg_AuditLog_PreventModify</code>.
+          </div>
+          <div class="screen-guide-badges">
+            <span class="req-pill">REQ067 · Append-Only</span>
+            <span class="req-pill copper">Trigger Protected</span>
+          </div>
         </div>
 
         <div class="card">
           <div class="card-header">
             <div class="toolbar-group">
-              <select id="aud-table" class="form-control" style="width:auto;min-width:170px;">
+              <select id="aud-table" class="form-control" style="width:auto;min-width:165px;">
                 <option value="">All Tables</option>
                 ${tables.map((t) => `<option value="${t}">${t}</option>`).join('')}
               </select>
@@ -1362,6 +1732,7 @@
               <input type="date" id="aud-to" class="form-control" style="width:auto;" title="To date" />
               <input type="text" id="aud-q" class="search-input" placeholder="Search staff or payload..." />
               <button type="button" class="btn btn-navy btn-sm" id="aud-filter-btn">Filter</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="aud-reset-btn">Reset</button>
             </div>
             <button type="button" class="btn btn-outline btn-sm" id="aud-csv-btn">Export CSV</button>
           </div>
@@ -1391,6 +1762,71 @@
 
     const tbody = container.querySelector('#aud-tbody');
 
+    function openAuditDiffModal(row) {
+      const oldJson = safePrettyJson(row.OldValue);
+      const newJson = safePrettyJson(row.NewValue);
+      kb.openModal({
+        title: `Audit Record #${row.AuditID} — ${row.TableName} (#${row.RecordID})`,
+        subtitle: `${row.ActionType} by ${row.FullName} (${row.Username} · ${row.RoleName}) on ${kb.fmtDateTime(row.ChangedAt)}`,
+        size: 'lg',
+        bodyHtml: `
+          <div class="trend-summary-strip" style="grid-template-columns:repeat(3,minmax(0,1fr));">
+            <div class="trend-stat-box">
+              <div class="trend-stat-label">Target Table &amp; Record</div>
+              <div class="trend-stat-value mono" style="font-size:14px;">${kb.esc(row.TableName)} #${row.RecordID}</div>
+            </div>
+            <div class="trend-stat-box">
+              <div class="trend-stat-label">Action Type</div>
+              <div class="trend-stat-value" style="margin-top:5px;">${kb.statusBadge(row.ActionType)}</div>
+            </div>
+            <div class="trend-stat-box">
+              <div class="trend-stat-label">Actor</div>
+              <div class="trend-stat-value" style="font-size:14px;">${kb.esc(row.FullName)}</div>
+              <div class="trend-stat-sub">${kb.esc(row.RoleName)}</div>
+            </div>
+          </div>
+          <div class="diff-grid">
+            <div>
+              <div class="diff-panel-label">Old Value (Before)</div>
+              <div class="diff-panel" style="max-height:360px;">${kb.esc(oldJson)}</div>
+            </div>
+            <div>
+              <div class="diff-panel-label">New Value (After)</div>
+              <div class="diff-panel" style="max-height:360px;">${kb.esc(newJson)}</div>
+            </div>
+          </div>
+        `,
+        footerHtml: `
+          <button type="button" class="btn btn-outline btn-sm" id="aud-copy-diff-btn">Copy JSON Diff</button>
+          <button type="button" class="btn btn-secondary" data-modal-close>Close</button>
+        `,
+        onMount: (modalEl) => {
+          const copyBtn = modalEl.querySelector('#aud-copy-diff-btn');
+          if (copyBtn) {
+            copyBtn.addEventListener('click', () => {
+              const payload = JSON.stringify({
+                AuditID: row.AuditID,
+                ChangedAt: row.ChangedAt,
+                Actor: `${row.FullName} (${row.Username})`,
+                TableName: row.TableName,
+                RecordID: row.RecordID,
+                ActionType: row.ActionType,
+                OldValue: row.OldValue,
+                NewValue: row.NewValue
+              }, null, 2);
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(payload)
+                  .then(() => kb.toast('Audit JSON copied to clipboard.', 'success'))
+                  .catch(() => kb.toast('Clipboard copy unavailable in this browser context.', 'info'));
+              } else {
+                kb.toast('Clipboard copy unavailable in this browser context.', 'info');
+              }
+            });
+          }
+        }
+      });
+    }
+
     async function loadLogs() {
       tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted" style="padding:24px;">Loading...</td></tr>`;
       const qs = new URLSearchParams();
@@ -1413,56 +1849,55 @@
           <td class="mono text-muted">#${row.AuditID}</td>
           <td class="text-xs num">${kb.fmtDateTime(row.ChangedAt)}</td>
           <td>
-            <div class="font-semibold">${kb.esc(row.FullName)}</div>
+            <div class="font-semibold text-navy">${kb.esc(row.FullName)}</div>
             <div class="text-xs text-muted">${kb.esc(row.Username)} · ${kb.esc(row.RoleName)}</div>
           </td>
           <td class="mono font-semibold text-navy">${kb.esc(row.TableName)}</td>
           <td class="mono num">#${row.RecordID}</td>
           <td>${kb.statusBadge(row.ActionType)}</td>
           <td class="text-right">
-            <button type="button" class="btn btn-outline btn-xs" data-toggle-diff="${row.AuditID}">Inspect JSON</button>
-          </td>
-        </tr>
-        <tr id="aud-diff-${row.AuditID}" class="hidden">
-          <td colspan="7" style="background:#F8FAFC;padding:14px 18px;">
-            <div class="diff-grid">
-              <div>
-                <div class="diff-panel-label">Old Value (Before)</div>
-                <div class="diff-panel">${kb.esc(safePrettyJson(row.OldValue))}</div>
-              </div>
-              <div>
-                <div class="diff-panel-label">New Value (After)</div>
-                <div class="diff-panel">${kb.esc(safePrettyJson(row.NewValue))}</div>
-              </div>
+            <div class="action-btns">
+              <button type="button" class="btn btn-outline btn-xs" data-view-diff="${row.AuditID}">View JSON Diff</button>
             </div>
           </td>
         </tr>
       `).join('');
 
-      tbody.querySelectorAll('[data-toggle-diff]').forEach((btn) => {
+      tbody.querySelectorAll('[data-view-diff]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const id = btn.getAttribute('data-toggle-diff');
-          const diffRow = tbody.querySelector(`#aud-diff-${id}`);
-          if (!diffRow) return;
-          const hidden = diffRow.classList.toggle('hidden');
-          btn.textContent = hidden ? 'Inspect JSON' : 'Hide JSON';
+          const id = Number(btn.getAttribute('data-view-diff'));
+          const found = state.logs.find((r) => Number(r.AuditID) === id);
+          if (found) openAuditDiffModal(found);
         });
       });
     }
 
-    container.querySelector('#aud-filter-btn').addEventListener('click', () => {
+    const applyFilters = () => {
       state.tableName = container.querySelector('#aud-table').value;
       state.actionType = container.querySelector('#aud-action').value;
       state.from = container.querySelector('#aud-from').value;
       state.to = container.querySelector('#aud-to').value;
       state.q = container.querySelector('#aud-q').value;
       loadLogs();
+    };
+
+    container.querySelector('#aud-filter-btn').addEventListener('click', applyFilters);
+    container.querySelector('#aud-table').addEventListener('change', applyFilters);
+    container.querySelector('#aud-action').addEventListener('change', applyFilters);
+
+    container.querySelector('#aud-reset-btn').addEventListener('click', () => {
+      container.querySelector('#aud-table').value = '';
+      container.querySelector('#aud-action').value = '';
+      container.querySelector('#aud-from').value = '';
+      container.querySelector('#aud-to').value = '';
+      container.querySelector('#aud-q').value = '';
+      applyFilters();
     });
 
     container.querySelector('#aud-q').addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') {
         ev.preventDefault();
-        container.querySelector('#aud-filter-btn').click();
+        applyFilters();
       }
     });
 
@@ -1475,7 +1910,7 @@
           r.TableName, r.RecordID, r.ActionType, r.OldValue || '', r.NewValue || ''
         ])
       );
-      kb.toast('Audit Log CSV exported.', 'success');
+      kb.toast(`Audit Log CSV exported (${state.logs.length} row${state.logs.length === 1 ? '' : 's'}).`, 'success');
     });
 
     await loadLogs();
@@ -1484,7 +1919,7 @@
   /* ==========================================================================
      SCREEN 12C: BILINGUAL AI BILLING ASSISTANT ('ai-assistant') — All 4 Roles
      ========================================================================== */
-  async function renderAIAssistantScreen(container) {
+  async function renderAIAssistantScreen(container, params) {
     const kb = KB();
     const user = kb.getUser() || {};
     const roleName = user.roleName || user.RoleName || 'Staff';
@@ -1506,14 +1941,17 @@
       if (t === 'invoice') {
         if (kb.hasRole('Billing Clerk')) return { screen: 'invoices', params: { openId: recId, highlightId: recId } };
         if (kb.hasRole('Accounting Staff')) return { screen: 'receivables', params: { openId: recId, highlightId: recId } };
-        return { screen: 'reports', params: {} };
+        if (kb.hasRole('Admin / Management')) return { screen: 'reports', params: { tab: 'daily-sales' } };
+        return null;
       }
       if (t === 'order') {
         if (kb.hasRole('Billing Clerk')) return { screen: 'orders', params: { openId: recId, highlightId: recId } };
+        if (kb.hasRole('Admin / Management')) return { screen: 'price-list', params: { tab: 'overrides', openId: recId } };
         return null;
       }
       if (t === 'customer') {
         if (kb.hasRole('Billing Clerk', 'Accounting Staff')) return { screen: 'customers', params: { openId: recId, highlightId: recId } };
+        if (kb.hasRole('Admin / Management')) return { screen: 'reports', params: { tab: 'daily-sales' } };
         return null;
       }
       if (t === 'item') {
@@ -1523,11 +1961,12 @@
       }
       if (t === 'dispute') {
         if (kb.hasRole('Billing Clerk', 'Accounting Staff')) return { screen: 'disputes', params: { openId: recId, highlightId: recId } };
+        if (kb.hasRole('Admin / Management')) return { screen: 'audit-log', params: {} };
         return null;
       }
       if (t === 'sale') {
         if (kb.hasRole('Billing Clerk')) return { screen: 'pos', params: { openId: recId, highlightId: recId } };
-        if (kb.hasRole('Admin / Management')) return { screen: 'reports', params: {} };
+        if (kb.hasRole('Admin / Management')) return { screen: 'reports', params: { tab: 'daily-sales' } };
         return null;
       }
       return null;
@@ -1537,7 +1976,10 @@
       if (val === null || val === undefined || val === '') return '<span class="text-muted">—</span>';
       const c = String(col).toLowerCase();
       if (typeof val === 'number') {
-        if (/(amount|total|balance|price|subtotal|vat|ewt|withholding|credit|debit|value|limit|bucket|received|tendered|change)/i.test(c) && !/(count|days|id|kg|rate)/i.test(c)) {
+        if (/priceperkg/i.test(c)) {
+          return `<span class="num font-semibold text-navy">${kb.fmtPeso(val)}/kg</span>`;
+        }
+        if (/(amount|total|balance|price|subtotal|vat|ewt|withholding|credit|debit|value|limit|bucket|received|tendered|change|invoiced|paid)/i.test(c) && !/(count|days|id|kg|rate)/i.test(c)) {
           return `<span class="num font-semibold">${kb.fmtPeso(val)}</span>`;
         }
         if (/kg$/i.test(c) || c.includes('weight')) {
@@ -1545,6 +1987,12 @@
         }
         if (/rate$/i.test(c)) {
           return `<span class="num">${kb.fmtNum(val, 2)}%</span>`;
+        }
+        if (/mm$/i.test(c)) {
+          return `<span class="num">${kb.fmtNum(val, 2)} mm</span>`;
+        }
+        if (/lengthm$/i.test(c)) {
+          return `<span class="num">${kb.fmtNum(val, 1)} m</span>`;
         }
         return `<span class="num">${kb.fmtNum(val, Number.isInteger(val) ? 0 : 2)}</span>`;
       }
@@ -1559,19 +2007,29 @@
       return kb.esc(val);
     }
 
+    const EMPTY_FEED_HTML = `
+      <div class="card">
+        <div class="card-body empty-state">
+          <div class="empty-state-title">Ready for your question</div>
+          <div class="empty-state-desc">Click any suggested question above or type your own query in English, Filipino, or Taglish. Every <code>SELECT</code> query is validated against your role's authorized views before running under <code>kilobill_ai_readonly</code>.</div>
+        </div>
+      </div>
+    `;
+
     container.innerHTML = `
       <div id="ai-assistant-screen">
         <div class="ai-banner">
           <div>
-            <div style="font-size:17px;font-weight:800;margin-bottom:4px;">Bilingual AI Billing &amp; Operations Assistant</div>
-            <div style="font-size:12.5px;color:#CBD5E1;">Ask natural questions in <strong>English</strong>, <strong>Filipino</strong>, or <strong>Taglish</strong> — e.g. <em>"Sino pa ang may utang na lampas 30 days?"</em></div>
+            <div style="font-size:18px;font-weight:800;margin-bottom:4px;">Bilingual AI Billing &amp; Operations Assistant</div>
+            <div style="font-size:13px;color:#DBE5F1;">Ask natural questions in <strong>English</strong>, <strong>Filipino</strong>, or <strong>Taglish</strong> — e.g. <em>"Sino pa ang may utang na lampas 30 days?"</em></div>
           </div>
-          <div class="flex flex-wrap gap-1 items-center">
+          <div class="flex flex-wrap gap-2 items-center">
             <span class="ai-readonly-badge">
               <span class="status-dot-live"></span>
-              Connected as <code>kilobill_ai_readonly</code> · Role: ${kb.esc(roleName)}
+              <code>kilobill_ai_readonly</code> · ${kb.esc(roleName)}
             </span>
-            <span id="ai-views-count" class="badge badge-navy" style="background:rgba(255,255,255,0.14);color:#FFF;border-color:rgba(255,255,255,0.2);">Loading scope...</span>
+            <span id="ai-views-count" class="badge badge-navy" style="background:rgba(255,255,255,0.14);color:#FFF;border-color:rgba(255,255,255,0.22);">Loading scope...</span>
+            <button type="button" id="ai-clear-btn" class="btn welcome-btn-ghost btn-xs" title="Clear current conversation">Clear / New Chat</button>
           </div>
         </div>
 
@@ -1580,18 +2038,11 @@
             <div class="ai-starters" id="ai-starters-wrap"></div>
 
             <form id="ai-query-form" class="ai-input-bar">
-              <input id="ai-question-input" type="text" placeholder="Ask a question in English, Filipino, or Taglish..." autocomplete="off" />
+              <input id="ai-question-input" type="text" placeholder="Ask a question in English, Filipino, or Taglish (press Enter to send)..." autocomplete="off" />
               <button type="submit" id="ai-submit-btn" class="btn btn-primary">Ask KiloBill AI</button>
             </form>
 
-            <div id="ai-feed" class="ai-feed">
-              <div class="card">
-                <div class="card-body empty-state">
-                  <div class="empty-state-title">Ready for your question</div>
-                  <div class="empty-state-desc">Click any suggested question above or type your own query. Every SELECT query is validated against your role's authorized views before running under <code>kilobill_ai_readonly</code>.</div>
-                </div>
-              </div>
-            </div>
+            <div id="ai-feed" class="ai-feed">${EMPTY_FEED_HTML}</div>
           </div>
 
           <div class="card">
@@ -1614,6 +2065,7 @@
     const viewsBadge = container.querySelector('#ai-views-count');
     const inputEl = container.querySelector('#ai-question-input');
     const submitBtn = container.querySelector('#ai-submit-btn');
+    const clearBtn = container.querySelector('#ai-clear-btn');
     const feedEl = container.querySelector('#ai-feed');
     const histEl = container.querySelector('#ai-history-list');
 
@@ -1670,7 +2122,10 @@
     }
 
     function renderExchanges() {
-      if (!state.exchanges.length) return;
+      if (!state.exchanges.length) {
+        feedEl.innerHTML = EMPTY_FEED_HTML;
+        return;
+      }
       feedEl.innerHTML = state.exchanges.map((ex, exIdx) => {
         const res = ex.result;
         const rows = Array.isArray(res.rows) ? res.rows : [];
@@ -1767,6 +2222,14 @@
       runQuery(inputEl.value);
     });
 
+    clearBtn.addEventListener('click', () => {
+      state.exchanges = [];
+      inputEl.value = '';
+      renderExchanges();
+      inputEl.focus();
+      kb.toast('Started a fresh AI conversation.', 'info');
+    });
+
     container.querySelector('#ai-hist-refresh').addEventListener('click', () => {
       kb.api('GET', '/ai/history').then((h) => {
         state.history = Array.isArray(h) ? h : (h.history || []);
@@ -1775,6 +2238,12 @@
     });
 
     await loadStartersAndHistory();
+
+    // Auto-execute prompt if navigated from a Dashboard KPI or Notification click-through
+    if (params && params.prompt) {
+      inputEl.value = String(params.prompt);
+      await runQuery(String(params.prompt));
+    }
   }
 
   /* ---------- Register All 5 Admin & AI Screens ---------- */

@@ -1,6 +1,6 @@
 /* ==========================================================================
    KILOBILL INTERACTIVE VANILLA SVG CHARTS LIBRARY (window.KiloCharts)
-   Zero-dependency, 100% offline LAN ready, hover tooltips & PH formatting
+   Zero-dependency, 100% offline LAN ready, smart edge-clamped tooltips & PH formatting
    ========================================================================== */
 (function (global) {
   'use strict';
@@ -15,6 +15,10 @@
     '#475569', // Slate
     '#7C3AED'  // Accent Purple
   ];
+
+  const EMPTY_ICON = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="margin-bottom:6px;" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>';
+
+  let scrollHideBound = false;
 
   function esc(s) {
     return (global.KiloBill && global.KiloBill.esc)
@@ -48,11 +52,16 @@
   function fmtCompactAxis(val, prefix, suffix) {
     const n = Number(val) || 0;
     const p = prefix || '';
-    const s = suffix ? (suffix.trim() === 'kg' ? ' kg' : suffix) : '';
+    const rawSuffix = suffix || '';
+    const s = rawSuffix ? (rawSuffix.trim() === 'kg' ? ' kg' : rawSuffix) : '';
     const abs = Math.abs(n);
     const sign = n < 0 ? '-' : '';
     if (abs >= 1e6) return sign + p + (abs / 1e6).toFixed(1).replace(/\.0$/, '') + 'M' + s;
     if (abs >= 1e3) return sign + p + (abs / 1e3).toFixed(1).replace(/\.0$/, '') + 'k' + s;
+    // Preserve decimals cleanly for small per-kg rates (e.g. ₱68.50)
+    if (abs > 0 && abs < 100 && Math.abs(n - Math.round(n)) > 0.001) {
+      return sign + p + abs.toFixed(2).replace(/0$/, '') + s;
+    }
     return sign + p + Math.round(abs).toLocaleString('en-PH') + s;
   }
 
@@ -70,6 +79,31 @@
     return nice * base;
   }
 
+  function computeYBounds(values, tightY) {
+    const nums = values.filter((v) => Number.isFinite(v));
+    if (!nums.length) return { minY: 0, maxY: 10 };
+    const rawMin = Math.min(...nums);
+    const rawMax = Math.max(...nums);
+
+    if (!tightY || rawMin <= 0 || rawMax <= 0) {
+      return { minY: 0, maxY: niceMax(rawMax || 10) };
+    }
+
+    if (Math.abs(rawMax - rawMin) < 0.0001) {
+      // Single constant value or 1 point: frame symmetrically around the value
+      const pad = Math.max(2, rawMax * 0.15);
+      const minY = Math.max(0, Math.floor((rawMin - pad) / 2) * 2);
+      const maxY = Math.ceil((rawMax + pad) / 2) * 2;
+      return { minY, maxY: maxY > minY ? maxY : minY + 10 };
+    }
+
+    const span = rawMax - rawMin;
+    const pad = Math.max(1, span * 0.22);
+    const minY = Math.max(0, Math.floor((rawMin - pad) * 2) / 2);
+    const maxY = Math.ceil((rawMax + pad) * 2) / 2;
+    return { minY, maxY: maxY > minY ? maxY : minY + 4 };
+  }
+
   function truncate(str, maxLen) {
     const s = String(str || '');
     return s.length > maxLen ? s.slice(0, maxLen - 1) + '…' : s;
@@ -83,10 +117,15 @@
       tip.className = 'chart-tooltip hidden';
       document.body.appendChild(tip);
     }
+    if (!scrollHideBound) {
+      scrollHideBound = true;
+      window.addEventListener('scroll', hideTooltip, true);
+    }
     return tip;
   }
 
   function showTooltip(ev, html) {
+    if (!html) return;
     const tip = getTooltipEl();
     tip.innerHTML = html;
     tip.classList.remove('hidden');
@@ -97,22 +136,34 @@
     const tip = getTooltipEl();
     if (tip.classList.contains('hidden')) return;
     const pad = 14;
+    const margin = 10;
     const tipRect = tip.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 720;
+
     let left = ev.clientX + pad;
-    let top = ev.clientY - tipRect.height - 10;
-    if (left + tipRect.width > window.innerWidth - 10) {
+    let top = ev.clientY - tipRect.height - 12;
+
+    if (left + tipRect.width > vw - margin) {
       left = ev.clientX - tipRect.width - pad;
     }
-    if (top < 10) {
+    if (left < margin) {
+      left = margin;
+    }
+    if (top < margin) {
       top = ev.clientY + pad;
     }
-    tip.style.left = Math.max(8, left) + 'px';
-    tip.style.top = Math.max(8, top) + 'px';
+    if (top + tipRect.height > vh - margin) {
+      top = Math.max(margin, vh - tipRect.height - margin);
+    }
+
+    tip.style.left = Math.round(left) + 'px';
+    tip.style.top = Math.round(top) + 'px';
   }
 
   function hideTooltip() {
-    const tip = getTooltipEl();
-    tip.classList.add('hidden');
+    const tip = document.getElementById('chart-tooltip');
+    if (tip) tip.classList.add('hidden');
   }
 
   function bindHoverTooltips(root) {
@@ -125,9 +176,23 @@
     });
   }
 
+  function renderSummaryHeader(opts) {
+    if (!opts) return '';
+    if (opts.summaryHtml) {
+      return `<div class="chart-summary-bar">${opts.summaryHtml}</div>`;
+    }
+    if (opts.summary) {
+      return `<div class="chart-summary-bar"><span>${esc(opts.summary)}</span></div>`;
+    }
+    return '';
+  }
+
   /* ==========================================================================
-     1. LINE / AREA CHART
-     KiloCharts.renderLineAreaChart(el, { labels, series: [{ name, values, color }], valuePrefix, valueSuffix, height })
+     1. LINE / AREA CHART (Handles 0-point, 1-point, and multi-point cleanly!)
+     KiloCharts.renderLineAreaChart(el, {
+       labels, series: [{ name, values, color }],
+       valuePrefix, valueSuffix, height, tightY, summary, summaryHtml
+     })
      ========================================================================== */
   function renderLineAreaChart(containerEl, opts) {
     if (!containerEl) return;
@@ -136,38 +201,51 @@
     const valuePrefix = (opts && opts.valuePrefix) || '';
     const valueSuffix = (opts && opts.valueSuffix) || '';
     const height = (opts && opts.height) || 240;
+    const tightY = Boolean(opts && opts.tightY);
 
     if (!labels.length || !series.length) {
-      containerEl.innerHTML = `<div class="chart-empty">No trend data available for the selected range.</div>`;
+      containerEl.innerHTML = `<div class="chart-empty">${EMPTY_ICON}<div>No trend data available for the selected range.</div></div>`;
       return;
     }
 
-    const vbW = 640;
-    const vbH = Math.max(190, height);
-    const padL = 64;
-    const padR = 20;
-    const padT = 18;
-    const padB = 38;
-    const plotW = vbW - padL - padR;
-    const plotH = vbH - padT - padB;
-
-    let rawMax = 0;
+    const allVals = [];
     series.forEach((s) => {
       (s.values || []).forEach((v) => {
-        const n = Number(v) || 0;
-        if (n > rawMax) rawMax = n;
+        const n = Number(v);
+        if (Number.isFinite(n)) allVals.push(n);
       });
     });
-    const maxY = niceMax(rawMax || 10);
+
+    const { minY, maxY } = computeYBounds(allVals, tightY);
+    const ySpan = Math.max(0.0001, maxY - minY);
     const ticks = 4;
+
+    // Estimate longest Y label so axis NEVER clips
+    let maxTickChars = 5;
+    for (let t = 0; t <= ticks; t++) {
+      const val = minY + (ySpan / ticks) * t;
+      const str = fmtCompactAxis(val, valuePrefix, valueSuffix);
+      if (str.length > maxTickChars) maxTickChars = str.length;
+    }
+
+    const vbW = 680;
+    const vbH = Math.max(200, height);
+    const padL = Math.max(66, Math.min(108, maxTickChars * 7.2 + 18));
+    const padR = 32;
+    const padT = 26;
+    const padB = 40;
+    const plotW = vbW - padL - padR;
+    const plotH = vbH - padT - padB;
 
     const xFor = (i) => {
       if (labels.length === 1) return padL + plotW / 2;
       return padL + (i / (labels.length - 1)) * plotW;
     };
-    const yFor = (v) => padT + plotH - ((Number(v) || 0) / maxY) * plotH;
+    const yFor = (v) => {
+      const clamped = Math.max(minY, Math.min(maxY, Number(v) || 0));
+      return padT + plotH - ((clamped - minY) / ySpan) * plotH;
+    };
 
-    // Build smooth monotone-ish cubic path
     function buildSmoothPath(pts) {
       if (!pts.length) return '';
       if (pts.length === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
@@ -189,27 +267,41 @@
     let hoverColsSvg = '';
 
     for (let t = 0; t <= ticks; t++) {
-      const val = (maxY / ticks) * t;
+      const val = minY + (ySpan / ticks) * t;
       const y = yFor(val);
       gridSvg += `
         <line x1="${padL}" y1="${y.toFixed(1)}" x2="${vbW - padR}" y2="${y.toFixed(1)}"
-              stroke="#E2E8F0" stroke-width="1" ${t > 0 ? 'stroke-dasharray="3,3"' : ''} />
-        <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end"
-              fill="#64748B" font-size="11" class="num">${esc(fmtCompactAxis(val, valuePrefix, valueSuffix))}</text>
+              stroke="${t === 0 ? '#CBD5E1' : '#E2E8F0'}" stroke-width="1" ${t > 0 ? 'stroke-dasharray="3,3"' : ''} />
+        <text x="${padL - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end"
+              fill="#475569" font-size="11" font-weight="600" class="num">${esc(fmtCompactAxis(val, valuePrefix, valueSuffix))}</text>
       `;
     }
 
-    // X-axis labels (thin out automatically if many points)
+    // X-axis labels — avoid crowding and edge clipping
     const maxLabels = 7;
     const step = labels.length <= maxLabels ? 1 : Math.ceil(labels.length / maxLabels);
     labels.forEach((lbl, idx) => {
-      if (idx % step !== 0 && idx !== labels.length - 1) return;
+      const isLast = idx === labels.length - 1;
+      if (idx % step !== 0 && !isLast) return;
+      // Avoid crowding last label with previous drawn label
+      if (isLast && labels.length > maxLabels && ((idx % step) !== 0) && (idx - Math.floor(idx / step) * step) < step * 0.45) {
+        return;
+      }
       const x = xFor(idx);
+      const anchor = labels.length === 1
+        ? 'middle'
+        : idx === 0
+          ? 'start'
+          : isLast
+            ? 'end'
+            : 'middle';
       xLabelsSvg += `
-        <text x="${x.toFixed(1)}" y="${vbH - 12}" text-anchor="middle"
-              fill="#64748B" font-size="11">${esc(truncate(lbl, 12))}</text>
+        <text x="${x.toFixed(1)}" y="${vbH - 12}" text-anchor="${anchor}"
+              fill="#475569" font-size="11" font-weight="500">${esc(truncate(lbl, 14))}</text>
       `;
     });
+
+    const isSinglePoint = labels.length === 1;
 
     series.forEach((s, sIdx) => {
       const color = s.color || DEFAULT_PALETTE[sIdx % DEFAULT_PALETTE.length];
@@ -227,16 +319,43 @@
         val: (s.values && s.values[i]) || 0
       }));
 
-      const linePath = buildSmoothPath(pts);
-      if (pts.length > 1) {
-        const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${pts[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
-        pathsSvg += `<path d="${areaPath}" fill="url(#${gradId})" />`;
-      }
-      pathsSvg += `<path d="${linePath}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />`;
+      if (isSinglePoint && pts.length === 1) {
+        const p = pts[0];
+        const valText = fmtVal(p.val, valuePrefix, valueSuffix);
+        const pillW = Math.max(82, valText.length * 7.6 + 20);
+        const pillY = Math.max(4, p.y - 34);
+        // Clear horizontal dashed reference line + soft halo + centered node + readable value pill
+        pathsSvg += `
+          <line x1="${padL}" y1="${p.y.toFixed(1)}" x2="${vbW - padR}" y2="${p.y.toFixed(1)}"
+                stroke="${color}" stroke-width="1.8" stroke-dasharray="6,4" opacity="0.72" />
+          <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="12" fill="${color}" fill-opacity="0.16" />
+          <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="6" fill="#FFFFFF" stroke="${color}" stroke-width="3" />
+          <rect x="${(p.x - pillW / 2).toFixed(1)}" y="${pillY.toFixed(1)}" width="${pillW.toFixed(1)}" height="22" rx="11"
+                fill="#1B365D" />
+          <text x="${p.x.toFixed(1)}" y="${(pillY + 14.5).toFixed(1)}" text-anchor="middle"
+                fill="#FFFFFF" font-size="11" font-weight="700" class="num">${esc(valText)}</text>
+        `;
+      } else {
+        const linePath = buildSmoothPath(pts);
+        if (pts.length > 1) {
+          const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${pts[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
+          pathsSvg += `<path d="${areaPath}" fill="url(#${gradId})" />`;
+        }
+        pathsSvg += `<path d="${linePath}" fill="none" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />`;
 
-      pts.forEach((p) => {
-        pathsSvg += `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.6" fill="#FFFFFF" stroke="${color}" stroke-width="2.2" />`;
-      });
+        pts.forEach((p, ptIdx) => {
+          pathsSvg += `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="#FFFFFF" stroke="${color}" stroke-width="2.3" />`;
+          // Show crisp point value labels for compact single-series trends (e.g. Price History 2–6 points)
+          if (series.length === 1 && pts.length <= 6) {
+            const labelY = Math.max(14, p.y - 10);
+            const anchor = ptIdx === 0 ? 'start' : ptIdx === pts.length - 1 ? 'end' : 'middle';
+            pathsSvg += `
+              <text x="${p.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="${anchor}"
+                    fill="#1B365D" font-size="10.5" font-weight="700" class="num">${esc(fmtCompactAxis(p.val, valuePrefix, valueSuffix))}</text>
+            `;
+          }
+        });
+      }
     });
 
     // Invisible hover strips per x-index for smooth multi-series tooltips
@@ -258,10 +377,14 @@
       }).join('');
       const tipHtml = `<div class="chart-tooltip-title">${esc(lbl)}</div>${rowsHtml}`;
       hoverColsSvg += `
-        <rect x="${rx.toFixed(1)}" y="${padT}" width="${Math.max(12, rw).toFixed(1)}" height="${plotH}"
+        <rect x="${rx.toFixed(1)}" y="${padT}" width="${Math.max(16, rw).toFixed(1)}" height="${plotH}"
               fill="transparent" class="chart-hover-target" data-tip="${esc(tipHtml)}" />
       `;
     });
+
+    const singleNoteHtml = isSinglePoint
+      ? `<span class="text-xs text-muted" style="margin-left:auto;">Single recorded entry — dashed reference line shown</span>`
+      : '';
 
     const legendHtml = series.length > 0 ? `
       <div class="chart-legend">
@@ -272,10 +395,12 @@
             <span>${esc(s.name || ('Series ' + (sIdx + 1)))}</span>
           </span>`;
         }).join('')}
+        ${singleNoteHtml}
       </div>
     ` : '';
 
     containerEl.innerHTML = `
+      ${renderSummaryHeader(opts)}
       <div class="chart-svg-wrap">
         <svg viewBox="0 0 ${vbW} ${vbH}" class="chart-svg" role="img" aria-label="Trend Chart">
           <defs>${defs}</defs>
@@ -292,7 +417,10 @@
 
   /* ==========================================================================
      2. DONUT CHART
-     KiloCharts.renderDonutChart(el, { items: [{ label, value, color }], centerLabel, centerValue, valuePrefix, valueSuffix, size })
+     KiloCharts.renderDonutChart(el, {
+       items: [{ label, value, color }], centerLabel, centerValue,
+       valuePrefix, valueSuffix, size, summary, summaryHtml
+     })
      ========================================================================== */
   function renderDonutChart(containerEl, opts) {
     if (!containerEl) return;
@@ -314,7 +442,7 @@
       : fmtCompactAxis(total, valuePrefix, valueSuffix);
 
     if (!items.length || total <= 0) {
-      containerEl.innerHTML = `<div class="chart-empty">No distribution data available.</div>`;
+      containerEl.innerHTML = `<div class="chart-empty">${EMPTY_ICON}<div>No distribution data available.</div></div>`;
       return;
     }
 
@@ -326,10 +454,10 @@
 
     let offset = 0;
     let arcsSvg = '';
+    const itemTips = [];
+
     items.forEach((it) => {
-      if (it.value <= 0) return;
-      const frac = it.value / total;
-      const segLen = frac * circumference;
+      const frac = total > 0 ? it.value / total : 0;
       const pct = (frac * 100).toFixed(1);
       const tipHtml = `
         <div class="chart-tooltip-title">${esc(it.label)}</div>
@@ -342,6 +470,10 @@
           <strong class="num">${pct}%</strong>
         </div>
       `;
+      itemTips.push({ it, pct, tipHtml });
+      if (it.value <= 0) return;
+
+      const segLen = frac * circumference;
       arcsSvg += `
         <circle cx="${cx}" cy="${cy}" r="${r}"
                 fill="none"
@@ -356,30 +488,31 @@
       offset += segLen;
     });
 
-    const legendHtml = items.map((it) => {
-      const pct = total > 0 ? ((it.value / total) * 100).toFixed(1) : '0.0';
-      return `
-        <div class="donut-legend-row">
-          <div class="donut-legend-left">
-            <span class="chart-legend-swatch" style="background:${it.color}"></span>
-            <span class="donut-legend-name" title="${esc(it.label)}">${esc(it.label)}</span>
-          </div>
-          <div class="donut-legend-right">
-            <span class="donut-legend-val num">${esc(fmtVal(it.value, valuePrefix, valueSuffix))}</span>
-            <span class="donut-legend-pct num">${pct}%</span>
-          </div>
+    const centerValStr = String(centerValue);
+    const centerFontSize = centerValStr.length > 10 ? 12 : centerValStr.length > 7 ? 14 : 16;
+
+    const legendHtml = itemTips.map(({ it, pct, tipHtml }) => `
+      <div class="donut-legend-row chart-hover-target" data-tip="${esc(tipHtml)}">
+        <div class="donut-legend-left">
+          <span class="chart-legend-swatch" style="background:${it.color}"></span>
+          <span class="donut-legend-name" title="${esc(it.label)}">${esc(it.label)}</span>
         </div>
-      `;
-    }).join('');
+        <div class="donut-legend-right">
+          <span class="donut-legend-val num">${esc(fmtVal(it.value, valuePrefix, valueSuffix))}</span>
+          <span class="donut-legend-pct num">${pct}%</span>
+        </div>
+      </div>
+    `).join('');
 
     containerEl.innerHTML = `
+      ${renderSummaryHeader(opts)}
       <div class="donut-layout">
         <div class="donut-svg-box">
-          <svg width="${size}" height="${size}" viewBox="0 0 184 184" role="img" aria-label="Distribution Donut Chart">
+          <svg width="${size}" height="${size}" viewBox="0 0 184 184" class="chart-svg" style="width:${size}px;height:${size}px;" role="img" aria-label="Distribution Donut Chart">
             <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#E2E8F0" stroke-width="${strokeW}" />
             ${arcsSvg}
-            <text x="${cx}" y="${cy - 4}" text-anchor="middle" fill="#64748B" font-size="11" font-weight="600">${esc(centerLabel)}</text>
-            <text x="${cx}" y="${cy + 16}" text-anchor="middle" fill="#1B365D" font-size="16" font-weight="800" class="num">${esc(String(centerValue))}</text>
+            <text x="${cx}" y="${cy - 5}" text-anchor="middle" fill="#475569" font-size="11" font-weight="600">${esc(truncate(centerLabel, 14))}</text>
+            <text x="${cx}" y="${cy + 15}" text-anchor="middle" fill="#1B365D" font-size="${centerFontSize}" font-weight="800" class="num">${esc(centerValStr)}</text>
           </svg>
         </div>
         <div class="donut-legend-list">${legendHtml}</div>
@@ -389,8 +522,11 @@
   }
 
   /* ==========================================================================
-     3. BAR CHART (Horizontal or Vertical + Optional Reorder Threshold Marker)
-     KiloCharts.renderBarChart(el, { items: [{ label, sublabel, value, threshold?, color? }], valueSuffix, valuePrefix, horizontal, height })
+     3. BAR CHART (Horizontal or Vertical + Optional Reorder/Credit Threshold)
+     KiloCharts.renderBarChart(el, {
+       items: [{ label, sublabel, value, threshold?, color? }],
+       valueSuffix, valuePrefix, horizontal, height, summary, summaryHtml
+     })
      ========================================================================== */
   function renderBarChart(containerEl, opts) {
     if (!containerEl) return;
@@ -400,7 +536,7 @@
     const horizontal = opts && opts.horizontal !== undefined ? Boolean(opts.horizontal) : true;
 
     if (!rawItems.length) {
-      containerEl.innerHTML = `<div class="chart-empty">No comparison data available.</div>`;
+      containerEl.innerHTML = `<div class="chart-empty">${EMPTY_ICON}<div>No comparison data available.</div></div>`;
       return;
     }
 
@@ -423,12 +559,12 @@
     const maxVal = niceMax(rawMax || 10);
 
     if (horizontal) {
-      const rowH = 38;
-      const padL = 136;
-      const padR = 84;
+      const rowH = 42;
+      const padL = 156;
+      const padR = 96;
       const padT = 10;
-      const padB = 26;
-      const vbW = 640;
+      const padB = 30;
+      const vbW = 680;
       const vbH = Math.max((opts && opts.height) || 200, padT + padB + items.length * rowH);
       const plotW = vbW - padL - padR;
 
@@ -438,17 +574,17 @@
         const x = padL + (val / maxVal) * plotW;
         gridSvg += `
           <line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${vbH - padB}"
-                stroke="#E2E8F0" stroke-width="1" ${t > 0 ? 'stroke-dasharray="3,3"' : ''} />
-          <text x="${x.toFixed(1)}" y="${vbH - 8}" text-anchor="middle" fill="#64748B" font-size="10.5" class="num">${esc(fmtCompactAxis(val, valuePrefix, valueSuffix))}</text>
+                stroke="${t === 0 ? '#CBD5E1' : '#E2E8F0'}" stroke-width="1" ${t > 0 ? 'stroke-dasharray="3,3"' : ''} />
+          <text x="${x.toFixed(1)}" y="${vbH - 9}" text-anchor="middle" fill="#475569" font-size="10.5" font-weight="600" class="num">${esc(fmtCompactAxis(val, valuePrefix, valueSuffix))}</text>
         `;
       }
 
       let barsSvg = '';
       items.forEach((it, idx) => {
         const yCenter = padT + idx * rowH + rowH / 2;
-        const barH = 18;
+        const barH = 19;
         const barY = yCenter - barH / 2;
-        const barW = Math.max(2, (it.value / maxVal) * plotW);
+        const barW = Math.max(3, (it.value / maxVal) * plotW);
         const isPesoThreshold = valuePrefix === '₱';
         const isAlert = it.threshold !== null && (isPesoThreshold ? it.value > it.threshold : it.value <= it.threshold);
         const fillColor = it.color || (isAlert ? '#DC2626' : '#1B365D');
@@ -456,7 +592,7 @@
         const tipHtml = `
           <div class="chart-tooltip-title">${esc(it.label)}${it.sublabel ? ' · ' + esc(it.sublabel) : ''}</div>
           <div class="chart-tooltip-row">
-            <span>${isPesoThreshold ? 'Balance' : 'Current'}</span>
+            <span>${isPesoThreshold ? 'Amount' : 'Current Stock'}</span>
             <strong class="num">${esc(fmtVal(it.value, valuePrefix, valueSuffix))}</strong>
           </div>
           ${it.threshold !== null ? `
@@ -471,23 +607,24 @@
           ` : ''}
         `;
 
-        // Label (truncate cleanly on left)
+        // Label cleanly truncated on left; value cleanly positioned on right within generous padR
+        const valStr = fmtCompactAxis(it.value, valuePrefix, valueSuffix);
         barsSvg += `
-          <text x="${padL - 10}" y="${(yCenter + (it.sublabel ? -1 : 4)).toFixed(1)}" text-anchor="end"
-                fill="#0F172A" font-size="11.5" font-weight="600">${esc(truncate(it.label, 18))}</text>
-          ${it.sublabel ? `<text x="${padL - 10}" y="${(yCenter + 11).toFixed(1)}" text-anchor="end" fill="#64748B" font-size="10">${esc(truncate(it.sublabel, 20))}</text>` : ''}
-          <rect x="${padL}" y="${barY.toFixed(1)}" width="${plotW}" height="${barH}" rx="4" fill="#F1F5F9" />
+          <text x="${padL - 10}" y="${(yCenter + (it.sublabel ? -2 : 4)).toFixed(1)}" text-anchor="end"
+                fill="#0F172A" font-size="11.5" font-weight="700">${esc(truncate(it.label, 20))}</text>
+          ${it.sublabel ? `<text x="${padL - 10}" y="${(yCenter + 11).toFixed(1)}" text-anchor="end" fill="#475569" font-size="10">${esc(truncate(it.sublabel, 23))}</text>` : ''}
+          <rect x="${padL}" y="${barY.toFixed(1)}" width="${plotW}" height="${barH}" rx="4" fill="#EFF3F8" />
           <rect x="${padL}" y="${barY.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH}" rx="4"
                 fill="${fillColor}" class="chart-hover-target" data-tip="${esc(tipHtml)}" />
-          <text x="${(padL + barW + 7).toFixed(1)}" y="${(yCenter + 4).toFixed(1)}"
-                fill="${isAlert ? '#DC2626' : '#1B365D'}" font-size="11" font-weight="700" class="num">${esc(fmtCompactAxis(it.value, valuePrefix, valueSuffix))}</text>
+          <text x="${(padL + barW + 8).toFixed(1)}" y="${(yCenter + 4).toFixed(1)}"
+                fill="${isAlert ? '#B91C1C' : '#1B365D'}" font-size="11" font-weight="700" class="num">${esc(valStr)}</text>
         `;
 
         if (it.threshold !== null && it.threshold > 0) {
           const tx = padL + (it.threshold / maxVal) * plotW;
           barsSvg += `
-            <line x1="${tx.toFixed(1)}" y1="${(barY - 4).toFixed(1)}" x2="${tx.toFixed(1)}" y2="${(barY + barH + 4).toFixed(1)}"
-                  stroke="#C86D1F" stroke-width="2" stroke-dasharray="3,2" />
+            <line x1="${tx.toFixed(1)}" y1="${(barY - 5).toFixed(1)}" x2="${tx.toFixed(1)}" y2="${(barY + barH + 5).toFixed(1)}"
+                  stroke="#C86D1F" stroke-width="2.2" stroke-dasharray="3,2" />
           `;
         }
       });
@@ -508,6 +645,7 @@
       `) : '';
 
       containerEl.innerHTML = `
+        ${renderSummaryHeader(opts)}
         <div class="chart-svg-wrap">
           <svg viewBox="0 0 ${vbW} ${vbH}" class="chart-svg" role="img" aria-label="Horizontal Bar Chart">
             ${gridSvg}
@@ -521,11 +659,11 @@
     }
 
     // Vertical Bar Chart
-    const vbW = 640;
-    const vbH = Math.max(210, (opts && opts.height) || 240);
-    const padL = 62;
-    const padR = 16;
-    const padT = 18;
+    const vbW = 680;
+    const vbH = Math.max(220, (opts && opts.height) || 245);
+    const padL = 74;
+    const padR = 20;
+    const padT = 26;
     const padB = 46;
     const plotW = vbW - padL - padR;
     const plotH = vbH - padT - padB;
@@ -536,13 +674,14 @@
       const y = padT + plotH - (val / maxVal) * plotH;
       gridSvg += `
         <line x1="${padL}" y1="${y.toFixed(1)}" x2="${vbW - padR}" y2="${y.toFixed(1)}"
-              stroke="#E2E8F0" stroke-width="1" ${t > 0 ? 'stroke-dasharray="3,3"' : ''} />
-        <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#64748B" font-size="11" class="num">${esc(fmtCompactAxis(val, valuePrefix, valueSuffix))}</text>
+              stroke="${t === 0 ? '#CBD5E1' : '#E2E8F0'}" stroke-width="1" ${t > 0 ? 'stroke-dasharray="3,3"' : ''} />
+        <text x="${padL - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#475569" font-size="11" font-weight="600" class="num">${esc(fmtCompactAxis(val, valuePrefix, valueSuffix))}</text>
       `;
     }
 
     const slotW = plotW / items.length;
-    const barW = Math.min(44, Math.max(14, slotW * 0.58));
+    const barW = Math.min(48, Math.max(16, slotW * 0.56));
+    const maxChars = Math.max(8, Math.floor(slotW / 6.8));
     let barsSvg = '';
 
     items.forEach((it, idx) => {
@@ -562,9 +701,10 @@
       `;
 
       barsSvg += `
-        <rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, h).toFixed(1)}" rx="4"
+        <rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(3, h).toFixed(1)}" rx="4"
               fill="${fillColor}" class="chart-hover-target" data-tip="${esc(tipHtml)}" />
-        <text x="${cx.toFixed(1)}" y="${vbH - 18}" text-anchor="middle" fill="#334155" font-size="11">${esc(truncate(it.label, 12))}</text>
+        ${items.length <= 8 ? `<text x="${cx.toFixed(1)}" y="${Math.max(14, y - 7).toFixed(1)}" text-anchor="middle" fill="#1B365D" font-size="10.5" font-weight="700" class="num">${esc(fmtCompactAxis(it.value, valuePrefix, valueSuffix))}</text>` : ''}
+        <text x="${cx.toFixed(1)}" y="${vbH - 16}" text-anchor="middle" fill="#334155" font-size="11" font-weight="500">${esc(truncate(it.label, maxChars))}</text>
       `;
 
       if (it.threshold !== null && it.threshold > 0) {
@@ -577,6 +717,7 @@
     });
 
     containerEl.innerHTML = `
+      ${renderSummaryHeader(opts)}
       <div class="chart-svg-wrap">
         <svg viewBox="0 0 ${vbW} ${vbH}" class="chart-svg" role="img" aria-label="Vertical Bar Chart">
           ${gridSvg}

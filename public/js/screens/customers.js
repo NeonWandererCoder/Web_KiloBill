@@ -3,7 +3,8 @@
    Registers screen: 'customers'
    Features: Search, Active/Inactive filter, Live Credit Utilization bars,
              Add/Edit Customer (0/15/30/60d terms, VAT-Exempt), Deactivate/
-             Reactivate, Customer Detail Modal (openId deep-link), CSV Import.
+             Reactivate, Customer Detail Modal (openId deep-link), CSV Import
+             + Sample CSV Template download.
    ============================================================================ */
 (function () {
   'use strict';
@@ -20,7 +21,7 @@
     let row = [];
     let field = '';
     let inQuotes = false;
-    const cleaned = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const cleaned = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 
     for (let i = 0; i < cleaned.length; i++) {
       const ch = cleaned[i];
@@ -98,7 +99,7 @@
       }
 
       const rawTerms = get(idxTerms);
-      let creditTermDays = rawTerms === '' ? 0 : parseInt(rawTerms.replace(/[^0-9]/g, ''), 10);
+      const creditTermDays = rawTerms === '' ? 0 : parseInt(rawTerms.replace(/[^0-9]/g, ''), 10);
       if (!allowedTerms.includes(creditTermDays)) {
         errors.push(`Row ${r + 1} (${name}): CreditTermDays "${rawTerms}" is invalid (must be 0, 15, 30, or 60).`);
         continue;
@@ -133,36 +134,39 @@
 
   function renderCreditBar(unpaid, limit) {
     const kb = KB();
-    const bal = Number(unpaid) || 0;
-    const lim = Number(limit) || 0;
+    const bal = Math.max(0, Number(unpaid) || 0);
+    const lim = Math.max(0, Number(limit) || 0);
     if (lim <= 0) {
       return `
-        <div class="credit-cell">
-          <div class="credit-nums">
-            <span class="num">${kb.fmtPeso(bal)}</span>
-            <span class="text-muted text-xs">Cash / No Limit</span>
+        <div class="credit-cell" style="min-width:190px;">
+          <div class="flex justify-between items-center gap-1">
+            <span class="num font-semibold text-navy">${kb.fmtPeso(bal)}</span>
+            <span class="badge badge-neutral" style="font-size:10px;padding:1px 6px;">Cash Only</span>
           </div>
+          <div class="text-muted text-xs num mt-1">Limit: ₱0.00 (No Credit Line)</div>
         </div>`;
     }
     const pct = Math.min(100, Math.round((bal / lim) * 100));
     const actualPct = Math.round((bal / lim) * 100);
-    const barColor = actualPct >= 90 ? '#DC2626' : actualPct >= 75 ? '#D97706' : '#059669';
+    const fillCls = bal > lim || actualPct >= 90 ? 'danger' : actualPct >= 75 ? 'warning' : 'success';
     const warnTag = bal > lim
-      ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 6px;">OVER LIMIT</span>`
+      ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 6px;">OVER (${actualPct}%)</span>`
       : actualPct >= 90
-        ? `<span class="badge badge-warning" style="font-size:10px;padding:1px 6px;">${actualPct}%</span>`
-        : `<span class="text-muted text-xs num">${actualPct}%</span>`;
+        ? `<span class="badge badge-warning" style="font-size:10px;padding:1px 6px;">${actualPct}% Near</span>`
+        : `<span class="text-muted text-xs num font-semibold">${actualPct}%</span>`;
 
     return `
-      <div class="credit-cell" style="min-width:175px;">
+      <div class="credit-cell" style="min-width:205px;">
         <div class="flex justify-between items-center gap-1 mb-1">
-          <span class="num font-semibold" style="color:${actualPct >= 90 ? '#B91C1C' : 'var(--navy)'};">${kb.fmtPeso(bal)}</span>
+          <span class="num text-xs">
+            <strong style="color:${bal > lim || actualPct >= 90 ? '#DC2626' : 'var(--navy)'};">${kb.fmtPeso(bal)}</strong>
+            <span class="text-muted"> / ${kb.fmtPeso(lim)}</span>
+          </span>
           ${warnTag}
         </div>
         <div class="progress-bar">
-          <div class="progress-fill ${actualPct >= 90 ? 'danger' : actualPct >= 75 ? 'warning' : 'success'}" style="width:${pct}%;"></div>
+          <div class="progress-fill ${fillCls}" style="width:${pct}%;"></div>
         </div>
-        <div class="text-muted text-xs num mt-1">Limit: ${kb.fmtPeso(lim)}</div>
       </div>`;
   }
 
@@ -178,6 +182,17 @@
 
     container.innerHTML = `
       <div class="screen-section" id="customers-screen">
+        <div class="screen-guide-bar">
+          <div class="screen-guide-text">
+            <strong>Customer Master &amp; Credit Exposure:</strong>
+            Maintain steel buyers, credit terms (Cash / 15 / 30 / 60 days), credit limits with live utilization from <code>vw_InvoiceBalance</code>, BIR VAT classification (12% VAT vs. 0% VAT-Exempt), and bulk Excel/CSV customer import.
+          </div>
+          <div class="screen-guide-badges">
+            <span class="req-pill">REQ001–REQ006</span>
+            <span class="req-pill copper">REQ076 CSV Import</span>
+          </div>
+        </div>
+
         <div class="kpi-grid" id="cust-kpis"></div>
 
         <div class="card">
@@ -205,10 +220,10 @@
                     <th>Customer</th>
                     <th>Contact &amp; TIN</th>
                     <th>Credit Terms</th>
-                    <th>Unpaid Balance vs. Credit Limit</th>
-                    <th>VAT Status</th>
+                    <th>Credit Utilization (Used / Limit)</th>
+                    <th>VAT Classification</th>
                     <th>Status</th>
-                    <th style="text-align:right;">Actions</th>
+                    <th class="text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="cust-tbody">
@@ -282,7 +297,7 @@
 
     function renderTable() {
       if (!state.customers.length) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:32px;color:#64748B;">No customers match your filter.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7"><div class="empty-state"><div class="empty-state-title">No customers match your filter</div><div class="empty-state-desc">Try clearing the search query or switching Active/Inactive filters.</div></div></td></tr>`;
         return;
       }
 
@@ -292,7 +307,7 @@
         return `
           <tr data-id="${c.CustomerID}">
             <td>
-              <div style="font-weight:600;color:var(--navy, #1B365D);cursor:pointer;" class="cust-open-link" data-id="${c.CustomerID}">
+              <div class="font-semibold text-navy cust-open-link" data-id="${c.CustomerID}" style="cursor:pointer;">
                 ${kb.esc(c.CustomerName)}
               </div>
               <div class="text-muted text-xs num">${kb.esc(c.CustomerCode)} ${c.Address ? '&bull; ' + kb.esc(c.Address) : ''}</div>
@@ -302,23 +317,25 @@
               <div class="text-muted text-xs">${kb.esc(c.ContactNumber || 'No phone')}${c.TIN ? ' &bull; TIN: ' + kb.esc(c.TIN) : ''}</div>
             </td>
             <td>
-              <span class="badge ${Number(c.CreditTermDays) === 0 ? 'badge-neutral' : 'badge-info'}">${kb.esc(fmtTerms(c.CreditTermDays))}</span>
+              <span class="badge ${Number(c.CreditTermDays) === 0 ? 'badge-neutral' : 'badge-navy'}">${kb.esc(fmtTerms(c.CreditTermDays))}</span>
             </td>
             <td>${renderCreditBar(c.CurrentUnpaidBalance, c.CreditLimit)}</td>
             <td>
               ${vatExempt
-                ? '<span class="badge badge-warning">VAT-Exempt (0%)</span>'
-                : '<span class="badge badge-neutral">12% VAT</span>'}
+                ? '<span class="badge badge-warning">0% VAT-Exempt</span>'
+                : '<span class="badge badge-info">12% BIR VAT</span>'}
             </td>
             <td>${kb.statusBadge(active ? 'Active' : 'Inactive')}</td>
-            <td style="text-align:right;white-space:nowrap;">
-              <button class="btn btn-sm btn-secondary btn-view-cust" data-id="${c.CustomerID}">View</button>
-              ${canEdit ? `
-                <button class="btn btn-sm btn-secondary btn-edit-cust" data-id="${c.CustomerID}">Edit</button>
-                <button class="btn btn-sm ${active ? 'btn-danger' : 'btn-primary'} btn-toggle-cust" data-id="${c.CustomerID}" data-active="${active ? '1' : '0'}">
-                  ${active ? 'Deactivate' : 'Reactivate'}
-                </button>
-              ` : ''}
+            <td class="text-right">
+              <div class="action-btns">
+                <button class="btn btn-sm btn-secondary btn-view-cust" data-id="${c.CustomerID}">View</button>
+                ${canEdit ? `
+                  <button class="btn btn-sm btn-secondary btn-edit-cust" data-id="${c.CustomerID}">Edit</button>
+                  <button class="btn btn-sm ${active ? 'btn-danger-outline' : 'btn-success'} btn-toggle-cust" data-id="${c.CustomerID}" data-active="${active ? '1' : '0'}">
+                    ${active ? 'Deactivate' : 'Reactivate'}
+                  </button>
+                ` : ''}
+              </div>
             </td>
           </tr>
         `;
@@ -329,7 +346,7 @@
       kb.openModal({
         title: 'Customer Profile & Account History',
         size: 'lg',
-        bodyHtml: '<div style="padding:24px;text-align:center;color:#64748B;">Loading customer profile...</div>'
+        bodyHtml: '<div class="loading-box"><div class="spinner"></div><span>Loading customer profile...</span></div>'
       });
       try {
         const data = await kb.api('GET', `/customers/${customerId}`);
@@ -342,28 +359,28 @@
 
         const bodyHtml = `
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:18px;">
-            <div class="card" style="padding:14px;background:#F8FAFC;">
+            <div class="card" style="padding:14px;background:#F8FAFC;margin:0;">
               <div class="text-xs text-muted">Customer Identity</div>
               <div style="font-weight:700;font-size:16px;color:#1B365D;margin-top:4px;">${kb.esc(c.CustomerName)}</div>
               <div class="text-xs num" style="margin-top:2px;">Code: <strong>${kb.esc(c.CustomerCode)}</strong> &bull; TIN: ${kb.esc(c.TIN || 'N/A')}</div>
               <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">
                 ${kb.statusBadge(c.IsActive ? 'Active' : 'Inactive')}
-                <span class="badge ${c.IsVATExempt ? 'badge-warning' : 'badge-neutral'}">${c.IsVATExempt ? 'VAT-Exempt (0%)' : '12% BIR VAT'}</span>
-                <span class="badge badge-info">${kb.esc(fmtTerms(c.CreditTermDays))}</span>
+                <span class="badge ${c.IsVATExempt ? 'badge-warning' : 'badge-info'}">${c.IsVATExempt ? '0% VAT-Exempt' : '12% BIR VAT'}</span>
+                <span class="badge badge-navy">${kb.esc(fmtTerms(c.CreditTermDays))}</span>
               </div>
             </div>
-            <div class="card" style="padding:14px;background:#F8FAFC;">
+            <div class="card" style="padding:14px;background:#F8FAFC;margin:0;">
               <div class="text-xs text-muted">Contact Information</div>
               <div style="margin-top:4px;font-weight:600;">${kb.esc(c.ContactPerson || '—')}</div>
               <div class="text-xs" style="margin-top:3px;">Tel/Mobile: ${kb.esc(c.ContactNumber || '—')}</div>
               <div class="text-xs">Email: ${kb.esc(c.Email || '—')}</div>
               <div class="text-xs text-muted" style="margin-top:4px;">${kb.esc(c.Address || 'No address on file')}</div>
             </div>
-            <div class="card" style="padding:14px;background:#F8FAFC;">
+            <div class="card" style="padding:14px;background:#F8FAFC;margin:0;">
               <div class="text-xs text-muted">Credit Exposure</div>
               <div style="margin-top:6px;">${renderCreditBar(unpaid, limit)}</div>
               ${limit > 0 && unpaid > limit ? `
-                <div class="alert alert-danger" style="margin-top:8px;padding:6px 10px;font-size:12px;">
+                <div class="alert alert-danger" style="margin-top:8px;margin-bottom:0;padding:6px 10px;font-size:12px;">
                   Credit limit exceeded by ${kb.fmtPeso(unpaid - limit)}
                 </div>
               ` : ''}
@@ -380,19 +397,19 @@
                       <th>Invoice No</th>
                       <th>Date</th>
                       <th>Due Date</th>
-                      <th style="text-align:right;">Total</th>
-                      <th style="text-align:right;">Remaining</th>
+                      <th class="text-right">Total</th>
+                      <th class="text-right">Remaining</th>
                       <th>Status</th>
                     </tr>
                   </thead>
                   <tbody>
                     ${invoices.length ? invoices.map((inv) => `
                       <tr>
-                        <td class="num" style="font-weight:600;">${kb.esc(inv.InvoiceNo)}</td>
+                        <td><button type="button" class="btn-link num btn-cust-jump-inv" data-inv-id="${inv.InvoiceID}">${kb.esc(inv.InvoiceNo)}</button></td>
                         <td class="num">${kb.fmtDate(inv.InvoiceDate)}</td>
                         <td class="num">${kb.fmtDate(inv.DueDate)}</td>
-                        <td class="num" style="text-align:right;">${kb.fmtPeso(inv.TotalAmount)}</td>
-                        <td class="num" style="text-align:right;font-weight:600;">${kb.fmtPeso(inv.RemainingBalance)}</td>
+                        <td class="num text-right">${kb.fmtPeso(inv.TotalAmount)}</td>
+                        <td class="num text-right font-semibold">${kb.fmtPeso(Math.max(0, Number(inv.RemainingBalance || 0)))}</td>
                         <td>${kb.statusBadge(inv.PaymentStatus)}</td>
                       </tr>
                     `).join('') : '<tr><td colspan="6" style="text-align:center;color:#64748B;padding:14px;">No invoices yet.</td></tr>'}
@@ -416,7 +433,7 @@
                   <tbody>
                     ${orders.length ? orders.map((o) => `
                       <tr>
-                        <td class="num" style="font-weight:600;">${kb.esc(o.OrderNo)}</td>
+                        <td><button type="button" class="btn-link num btn-cust-jump-ord" data-ord-id="${o.OrderID}">${kb.esc(o.OrderNo)}</button></td>
                         <td class="num">${kb.fmtDate(o.OrderDate)}</td>
                         <td>${kb.esc(o.FulfillmentType)}</td>
                         <td>${kb.statusBadge(o.Status)}</td>
@@ -441,6 +458,18 @@
           bodyHtml,
           footerHtml,
           onMount: (modalEl) => {
+            modalEl.querySelectorAll('.btn-cust-jump-inv').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                kb.closeModal();
+                kb.navigateTo('invoices', { openId: Number(btn.dataset.invId) });
+              });
+            });
+            modalEl.querySelectorAll('.btn-cust-jump-ord').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                kb.closeModal();
+                kb.navigateTo('orders', { openId: Number(btn.dataset.ordId) });
+              });
+            });
             const soaBtn = modalEl.querySelector('#btn-cust-soa');
             if (soaBtn) {
               soaBtn.addEventListener('click', () => {
@@ -463,14 +492,14 @@
     function openFormModal(existing = null) {
       const isEdit = Boolean(existing);
       const bodyHtml = `
-        <form id="cust-form" class="form-grid" style="display:grid;grid-template-columns:repeat(2,1fr);gap:14px;">
+        <form id="cust-form" class="form-grid-2">
           <div class="form-group">
             <label>Customer Code ${isEdit ? '' : '<span class="text-muted text-xs">(blank = auto-generate)</span>'}</label>
             <input type="text" name="CustomerCode" class="form-control" maxlength="20"
               value="${kb.esc(existing?.CustomerCode || '')}" placeholder="e.g. CUST-0007" ${isEdit ? 'readonly' : ''} />
           </div>
           <div class="form-group">
-            <label>Customer / Company Name <span style="color:#DC2626;">*</span></label>
+            <label>Customer / Company Name <span class="req">*</span></label>
             <input type="text" name="CustomerName" class="form-control" maxlength="150" required
               value="${kb.esc(existing?.CustomerName || '')}" placeholder="e.g. Valenzuela Steel Hardware Corp." />
           </div>
@@ -500,7 +529,7 @@
               value="${kb.esc(existing?.Address || '')}" placeholder="Street, Barangay, City, Province" />
           </div>
           <div class="form-group">
-            <label>Credit Terms <span style="color:#DC2626;">*</span></label>
+            <label>Credit Terms <span class="req">*</span></label>
             <select name="CreditTermDays" class="form-control" required>
               <option value="0" ${Number(existing?.CreditTermDays ?? 0) === 0 ? 'selected' : ''}>Cash (0 Days)</option>
               <option value="15" ${Number(existing?.CreditTermDays) === 15 ? 'selected' : ''}>15 Days</option>
@@ -509,15 +538,15 @@
             </select>
           </div>
           <div class="form-group">
-            <label>Credit Limit (₱ PHP) <span style="color:#DC2626;">*</span></label>
+            <label>Credit Limit (₱ PHP) <span class="req">*</span></label>
             <input type="number" name="CreditLimit" class="form-control num" step="0.01" min="0" required
               value="${existing ? Number(existing.CreditLimit).toFixed(2) : '0.00'}" />
           </div>
-          <div class="form-group" style="grid-column:span 2;display:flex;align-items:center;gap:10px;padding:10px 12px;background:#FFF4EB;border:1px solid #F3D1B0;border-radius:8px;">
-            <input type="checkbox" id="chk-vat-exempt" name="IsVATExempt" ${existing?.IsVATExempt ? 'checked' : ''} style="width:18px;height:18px;" />
+          <div class="form-group" style="grid-column:span 2;display:flex;align-items:center;gap:10px;padding:10px 12px;background:#FFF4EB;border:1px solid #F3D1B0;border-radius:8px;flex-direction:row;">
+            <input type="checkbox" id="chk-vat-exempt" name="IsVATExempt" ${existing?.IsVATExempt ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--copper);" />
             <label for="chk-vat-exempt" style="margin:0;cursor:pointer;">
               <strong>BIR VAT-Exempt Customer (0% VAT)</strong>
-              <span class="text-muted text-xs" style="display:block;">Unchecked applies standard Philippine 12% VAT on Invoices and POS Sales.</span>
+              <span class="text-muted text-xs" style="display:block;">Unchecked applies standard Philippine 12% BIR VAT on Invoices and POS Sales.</span>
             </label>
           </div>
         </form>
@@ -571,22 +600,35 @@
 
     function openImportCsvModal() {
       let parsedItems = [];
+      const templateHeaders = [
+        'CustomerCode', 'CustomerName', 'ContactPerson', 'ContactNumber',
+        'Email', 'Address', 'TIN', 'CreditTermDays', 'CreditLimit', 'IsVATExempt'
+      ];
+      const templateRows = [
+        ['', 'North Luzon Pipe & Hardware Inc.', 'Engr. Paolo Cruz', '0917-555-0191', 'paolo@northluzonpipe.ph', 'McArthur Hwy, Meycauayan, Bulacan', '234-567-890-000', '30', '350000', '0'],
+        ['', 'PEZA Metal Fabricators Corp.', 'Maria Elena Bautista', '0918-555-0144', 'ap@pezametalfab.ph', 'Valenzuela Industrial Park, Valenzuela City', '456-789-012-000', '60', '600000', '1']
+      ];
       const sampleCsv = [
-        'CustomerCode,CustomerName,ContactPerson,ContactNumber,Email,Address,TIN,CreditTermDays,CreditLimit,IsVATExempt',
+        templateHeaders.join(','),
         ',North Luzon Pipe & Hardware Inc.,Engr. Paolo Cruz,0917-555-0191,paolo@northluzonpipe.ph,"McArthur Hwy, Meycauayan, Bulacan",234-567-890-000,30,350000,0',
         ',PEZA Metal Fabricators Corp.,Maria Elena Bautista,0918-555-0144,ap@pezametalfab.ph,"Valenzuela Industrial Park, Valenzuela City",456-789-012-000,60,600000,1'
       ].join('\n');
 
       const bodyHtml = `
         <div style="display:flex;flex-direction:column;gap:14px;">
-          <div class="alert alert-info" style="font-size:13px;">
-            Upload an Excel-exported <code>.csv</code> file or paste CSV rows below.
-            Allowed <strong>CreditTermDays</strong>: <code>0</code>, <code>15</code>, <code>30</code>, or <code>60</code>.
-            Leave <strong>CustomerCode</strong> blank to auto-generate.
+          <div class="info-callout" style="margin:0;">
+            <div class="info-callout-icon">&#8505;</div>
+            <div class="info-callout-body">
+              <div class="info-callout-title">Bulk Customer Import (REQ076)</div>
+              Upload an Excel-exported <code>.csv</code> file or paste CSV rows below. Allowed <strong>CreditTermDays</strong>: <code>0</code>, <code>15</code>, <code>30</code>, or <code>60</code>. Leave <strong>CustomerCode</strong> blank to auto-generate sequentially.
+            </div>
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <input type="file" id="csv-file-input" accept=".csv,text/csv" class="form-control" style="max-width:340px;" />
-            <button type="button" class="btn btn-sm btn-secondary" id="btn-load-sample-csv">Load Sample CSV</button>
+            <input type="file" id="csv-file-input" accept=".csv,text/csv" class="form-control" style="max-width:300px;" />
+            <div class="action-btns">
+              <button type="button" class="btn btn-sm btn-outline" id="btn-download-sample-csv">Download Sample Template (.csv)</button>
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-load-sample-csv">Load Sample Rows</button>
+            </div>
           </div>
           <div class="form-group">
             <label>CSV Content</label>
@@ -626,7 +668,7 @@
             parsedItems = items;
 
             errorsEl.innerHTML = errors.length
-              ? `<div class="alert alert-warning" style="font-size:12px;"><strong>Validation Notes:</strong><ul style="margin:6px 0 0 18px;">${errors.map((e) => `<li>${kb.esc(e)}</li>`).join('')}</ul></div>`
+              ? `<div class="alert alert-warning" style="font-size:12px;margin:0;"><strong>Validation Notes:</strong><ul style="margin:6px 0 0 18px;">${errors.map((e) => `<li>${kb.esc(e)}</li>`).join('')}</ul></div>`
               : '';
 
             previewEl.innerHTML = items.length ? `
@@ -639,7 +681,7 @@
                       <th>Customer Name</th>
                       <th>TIN</th>
                       <th>Terms</th>
-                      <th style="text-align:right;">Credit Limit</th>
+                      <th class="text-right">Credit Limit</th>
                       <th>VAT</th>
                     </tr>
                   </thead>
@@ -650,8 +692,8 @@
                         <td><strong>${kb.esc(c.CustomerName)}</strong></td>
                         <td class="num">${kb.esc(c.TIN || '—')}</td>
                         <td>${kb.esc(fmtTerms(c.CreditTermDays))}</td>
-                        <td class="num" style="text-align:right;">${kb.fmtPeso(c.CreditLimit)}</td>
-                        <td>${c.IsVATExempt ? '<span class="badge badge-warning">Exempt</span>' : '<span class="badge badge-neutral">12%</span>'}</td>
+                        <td class="num text-right">${kb.fmtPeso(c.CreditLimit)}</td>
+                        <td>${c.IsVATExempt ? '<span class="badge badge-warning">0% Exempt</span>' : '<span class="badge badge-info">12% VAT</span>'}</td>
                       </tr>
                     `).join('')}
                   </tbody>
@@ -675,6 +717,11 @@
           });
 
           textarea.addEventListener('input', refreshPreview);
+
+          modalEl.querySelector('#btn-download-sample-csv').addEventListener('click', () => {
+            kb.downloadCsv('KiloBill_Customer_Import_Template.csv', templateHeaders, templateRows);
+            kb.toast('Sample CSV template downloaded.', 'success');
+          });
 
           modalEl.querySelector('#btn-load-sample-csv').addEventListener('click', () => {
             textarea.value = sampleCsv;

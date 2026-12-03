@@ -21,11 +21,39 @@
   }
 
   function formatSpecs(line) {
+    if (!line) return 'Standard Spec';
     const parts = [];
-    if (line.OuterDiameterMm != null) parts.push(`OD ${Number(line.OuterDiameterMm)}mm`);
-    if (line.WallThicknessMm != null) parts.push(`W ${Number(line.WallThicknessMm)}mm`);
-    if (line.LengthM != null) parts.push(`L ${Number(line.LengthM)}m`);
-    return parts.length ? parts.join(' × ') : '—';
+    const od = line.OuterDiameterMm != null ? Number(line.OuterDiameterMm) : null;
+    const wall = line.WallThicknessMm != null ? Number(line.WallThicknessMm) : null;
+    const len = line.LengthM != null ? Number(line.LengthM) : null;
+    if (od != null && od > 0) parts.push(`OD ${od}mm`);
+    if (wall != null && wall > 0) parts.push(`${od != null && od > 0 ? 'W' : 'Thickness'} ${wall}mm`);
+    if (len != null && len > 0) parts.push(`L ${len}m`);
+    return parts.length ? parts.join(' × ') : 'Standard Spec';
+  }
+
+  function renderWorkflowStepper(activeStep) {
+    const steps = [
+      { num: 1, label: 'Customer Order' },
+      { num: 2, label: 'Warehouse Release (FIFO)' },
+      { num: 3, label: 'Verify Weight' },
+      { num: 4, label: 'Immutable Invoice' },
+      { num: 5, label: 'Payment & Aging' }
+    ];
+    return `
+      <div class="workflow-stepper" aria-label="Order-to-Cash Workflow">
+        ${steps.map((s, idx) => {
+          const cls = s.num < activeStep ? 'is-done' : s.num === activeStep ? 'is-active' : '';
+          return `
+            ${idx > 0 ? '<span class="workflow-step-sep">&rarr;</span>' : ''}
+            <div class="workflow-step ${cls}">
+              <span class="step-num">${s.num < activeStep ? '&#10003;' : s.num}</span>
+              <span>${s.label}</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
   }
 
   function buildPrintableBirInvoiceHtml(detail) {
@@ -40,6 +68,7 @@
     const taxableBase = subtotal + chargesTotal;
     const vatAmt = Number(inv.VATAmount || 0);
     const grandTotal = Number(inv.TotalAmount || 0);
+    const totalKg = lines.reduce((s, ln) => s + Number(ln.QuantityKg || 0), 0);
     const sourceText = inv.OrderNo
       ? `Customer Order ${inv.OrderNo}`
       : inv.ReceiptNo
@@ -54,7 +83,7 @@
           <div>
             <div style="font-size:20px;font-weight:800;color:#1B365D;letter-spacing:0.3px;">MAYER STEEL PIPE CORPORATION</div>
             <div style="font-size:12px;color:#475569;margin-top:2px;">Valenzuela City, Metro Manila, Philippines</div>
-            <div style="font-size:11px;color:#64748B;">VAT Reg. TIN: 000-412-889-000 &bull; Steel Pipe Manufacturing &amp; Distribution</div>
+            <div style="font-size:11px;color:#64748B;">VAT Reg. TIN: 000-418-290-000 &bull; Steel Pipe Manufacturing &amp; Distribution</div>
           </div>
           <div style="text-align:right;">
             <div style="display:inline-block;background:#1B365D;color:#FFF;padding:4px 12px;border-radius:4px;font-size:12px;font-weight:700;letter-spacing:1px;">SALES INVOICE</div>
@@ -74,7 +103,8 @@
           <div style="border-left:1px solid #CBD5E1;padding-left:12px;">
             <div style="font-size:10px;text-transform:uppercase;color:#64748B;font-weight:700;">Billing Reference</div>
             <div style="margin-top:3px;">Source: <strong>${kb.esc(sourceText)}</strong></div>
-            <div style="margin-top:2px;">VAT Class: <strong>${isExempt ? 'VAT-Exempt (0%)' : 'VATable (12% BIR VAT)'}</strong></div>
+            ${inv.DeliveryReceiptNo ? `<div style="margin-top:2px;">Delivery Receipt: <strong style="font-variant-numeric:tabular-nums;">${kb.esc(inv.DeliveryReceiptNo)}</strong></div>` : ''}
+            <div style="margin-top:2px;">VAT Class: <strong>${isExempt ? '0% VAT-Exempt' : '12% BIR VAT (VATable)'}</strong></div>
             <div style="margin-top:2px;">Issued By: <strong>${kb.esc(inv.IssuedByName || 'Billing Department')}</strong></div>
           </div>
         </div>
@@ -124,11 +154,14 @@
         <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-top:16px;">
           <div style="flex:1;font-size:11px;color:#475569;padding:10px;border:1px dashed #94A3B8;border-radius:6px;background:#FFFDF9;">
             <div style="font-weight:700;color:#1B365D;margin-bottom:3px;">IMMUTABILITY &amp; BIR COMPLIANCE NOTICE</div>
-            This Sales Invoice is an immutable official record of Mayer Steel Pipe Corporation.
+            This Sales Invoice is an immutable official record of Mayer Steel Pipe Corporation (protected by database trigger <code>trg_Invoice_PreventUpdate</code>).
             Once issued, amounts and line items cannot be altered or deleted.
             Authorized billing corrections are processed exclusively via official Credit or Debit Memos.
           </div>
-          <div style="min-width:265px;border:1px solid #CBD5E1;border-radius:6px;padding:10px 14px;font-size:12px;background:#F8FAFC;">
+          <div style="min-width:270px;border:1px solid #CBD5E1;border-radius:6px;padding:10px 14px;font-size:12px;background:#F8FAFC;">
+            <div style="display:flex;justify-content:space-between;margin-bottom:4px;color:#475569;">
+              <span>Total Verified Weight:</span><strong style="font-variant-numeric:tabular-nums;">${kb.fmtKg(totalKg)}</strong>
+            </div>
             <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
               <span>Items Subtotal:</span><span style="font-variant-numeric:tabular-nums;">${kb.fmtPeso(subtotal)}</span>
             </div>
@@ -187,10 +220,23 @@
 
     container.innerHTML = `
       <div class="screen-section" id="invoices-screen">
+        <div class="screen-guide-bar">
+          <div class="screen-guide-text">
+            <strong>BIR Sales Invoicing (Immutable Ledger):</strong>
+            Issue official invoices strictly from weight-verified orders (<code>VerifiedKg &times; Approved Price</code>), attach optional delivery or handling charges, compute BIR 12% / 0% VAT and Due Date automatically, and print A4 invoices.
+          </div>
+          <div class="screen-guide-badges">
+            <span class="req-pill">REQ025–REQ032</span>
+            <span class="req-pill copper">Step 4 of 5</span>
+          </div>
+        </div>
+
+        ${renderWorkflowStepper(4)}
+
         <div class="kpi-grid" id="inv-kpis"></div>
 
         <div class="tabs" id="inv-tabs">
-          ${isBilling ? `<button class="tab-btn ${state.tab === 'ready' ? 'active' : ''}" data-tab="ready">Ready to Invoice (Verified Orders)</button>` : ''}
+          ${isBilling ? `<button class="tab-btn ${state.tab === 'ready' ? 'active' : ''}" data-tab="ready" id="tab-inv-ready">Ready to Invoice (Verified Orders)</button>` : ''}
           <button class="tab-btn ${state.tab === 'issued' ? 'active' : ''}" data-tab="issued">Issued Invoices (Immutable)</button>
         </div>
 
@@ -237,6 +283,13 @@
         state.invoices = Array.isArray(invRes) ? invRes : (invRes.invoices || invRes.data || []);
         state.readyOrders = readyRes ? (Array.isArray(readyRes) ? readyRes : (readyRes.orders || readyRes.data || [])) : [];
 
+        const readyTabBtn = container.querySelector('#tab-inv-ready');
+        if (readyTabBtn) {
+          readyTabBtn.innerHTML = state.readyOrders.length > 0
+            ? `Ready to Invoice <span class="badge badge-copper" style="margin-left:6px;padding:1px 7px;font-size:10.5px;">${state.readyOrders.length}</span>`
+            : 'Ready to Invoice (Verified Orders)';
+        }
+
         renderKpis();
         renderActiveTab();
       } catch (err) {
@@ -253,9 +306,9 @@
 
       kpiEl.innerHTML = `
         ${isBilling ? `
-          <div class="kpi-card">
+          <div class="kpi-card accent-copper">
             <div class="kpi-label">Ready to Invoice</div>
-            <div class="kpi-value num" style="color:#C86D1F;">${state.readyOrders.length}</div>
+            <div class="kpi-value num">${state.readyOrders.length}</div>
             <div class="kpi-sub">Verified orders awaiting billing</div>
           </div>
         ` : ''}
@@ -264,14 +317,14 @@
           <div class="kpi-value num">${totalIssued}</div>
           <div class="kpi-sub">Immutable BIR records</div>
         </div>
-        <div class="kpi-card">
+        <div class="kpi-card accent-success">
           <div class="kpi-label">Total Billed Amount</div>
           <div class="kpi-value num">${kb.fmtPeso(totalBilled)}</div>
           <div class="kpi-sub">Inclusive of charges &amp; VAT</div>
         </div>
-        <div class="kpi-card">
+        <div class="kpi-card ${overdueCount > 0 ? 'accent-danger' : ''}">
           <div class="kpi-label">Outstanding Balance</div>
-          <div class="kpi-value num" style="color:${overdueCount > 0 ? '#DC2626' : '#1B365D'};">${kb.fmtPeso(totalRemaining)}</div>
+          <div class="kpi-value num">${kb.fmtPeso(totalRemaining)}</div>
           <div class="kpi-sub">${overdueCount} overdue invoice(s)</div>
         </div>
       `;
@@ -286,9 +339,9 @@
       if (state.tab === 'ready' && isBilling) {
         if (!state.readyOrders.length) {
           tabBody.innerHTML = `
-            <div style="padding:36px;text-align:center;color:#64748B;">
-              <div style="font-weight:600;color:#1B365D;margin-bottom:6px;">No verified orders waiting for invoicing.</div>
-              <div class="text-xs">Orders appear here once Warehouse Release weights are verified without flagged mismatches (REQ019).</div>
+            <div class="empty-state">
+              <div class="empty-state-title">No verified orders waiting for invoicing</div>
+              <div class="empty-state-desc">Orders appear here once Warehouse Release weights are verified without flagged mismatches (REQ019).</div>
             </div>`;
           return;
         }
@@ -302,9 +355,9 @@
                   <th>Customer</th>
                   <th>Terms &amp; VAT</th>
                   <th>Status</th>
-                  <th style="text-align:right;">Verified Kg</th>
-                  <th style="text-align:right;">Verified Subtotal</th>
-                  <th style="text-align:right;">Action</th>
+                  <th class="text-right">Verified Kg</th>
+                  <th class="text-right">Verified Subtotal</th>
+                  <th class="text-right">Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -314,22 +367,24 @@
                   const sub = lines.reduce((s, l) => s + (Number(l.VerifiedKg || 0) * Number(l.PricePerKg || 0)), 0);
                   return `
                     <tr>
-                      <td class="num" style="font-weight:700;color:#1B365D;">${kb.esc(ord.OrderNo)}</td>
+                      <td class="num font-bold text-navy">${kb.esc(ord.OrderNo)}</td>
                       <td>
-                        <div style="font-weight:600;">${kb.esc(ord.CustomerName)}</div>
+                        <div class="font-semibold">${kb.esc(ord.CustomerName)}</div>
                         <div class="text-xs text-muted num">${kb.esc(ord.CustomerCode || '')} &bull; Order ${kb.fmtDate(ord.OrderDate)}</div>
                       </td>
                       <td>
                         <span class="badge badge-info">${Number(ord.CreditTermDays || 0) === 0 ? 'Cash (0d)' : `${ord.CreditTermDays}d`}</span>
-                        ${ord.IsVATExempt ? '<span class="badge badge-warning">VAT-Exempt</span>' : '<span class="badge badge-neutral">12% VAT</span>'}
+                        ${ord.IsVATExempt ? '<span class="badge badge-warning">0% VAT-Exempt</span>' : '<span class="badge badge-navy">12% BIR VAT</span>'}
                       </td>
                       <td>${kb.statusBadge(ord.Status)}</td>
-                      <td class="num" style="text-align:right;font-weight:600;">${kb.fmtKg(totalKg)}</td>
-                      <td class="num" style="text-align:right;font-weight:600;">${kb.fmtPeso(sub)}</td>
-                      <td style="text-align:right;">
-                        <button class="btn btn-sm btn-primary btn-prepare-inv" data-order-id="${ord.OrderID}">
-                          Prepare &amp; Issue Invoice
-                        </button>
+                      <td class="num text-right font-semibold">${kb.fmtKg(totalKg)}</td>
+                      <td class="num text-right font-semibold">${kb.fmtPeso(sub)}</td>
+                      <td class="text-right">
+                        <div class="action-btns">
+                          <button class="btn btn-sm btn-primary btn-prepare-inv" data-order-id="${ord.OrderID}">
+                            Prepare &amp; Issue Invoice
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   `;
@@ -340,7 +395,7 @@
         `;
       } else {
         if (!state.invoices.length) {
-          tabBody.innerHTML = `<div style="padding:32px;text-align:center;color:#64748B;">No issued invoices match your filter.</div>`;
+          tabBody.innerHTML = `<div class="empty-state"><div class="empty-state-title">No issued invoices match your filter</div><div class="empty-state-desc">Try clearing the search query or selecting All Statuses.</div></div>`;
           return;
         }
         tabBody.innerHTML = `
@@ -352,42 +407,47 @@
                   <th>Customer</th>
                   <th>Source</th>
                   <th>Issued / Due</th>
-                  <th style="text-align:right;">Total Amount</th>
-                  <th style="text-align:right;">Remaining</th>
+                  <th class="text-right">Total Amount</th>
+                  <th class="text-right">Remaining</th>
                   <th>Status</th>
-                  <th style="text-align:right;">Actions</th>
+                  <th class="text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 ${state.invoices.map((inv) => `
-                  <tr>
+                  <tr class="${inv.PaymentStatus === 'Overdue' ? 'row-flagged' : ''}">
                     <td>
                       <span class="num inv-open-link" data-id="${inv.InvoiceID}" style="font-weight:700;color:#1B365D;cursor:pointer;">
                         ${kb.esc(inv.InvoiceNo)}
                       </span>
                     </td>
                     <td>
-                      <div style="font-weight:600;">${kb.esc(inv.CustomerName)}</div>
+                      <div class="font-semibold">${kb.esc(inv.CustomerName)}</div>
                       <div class="text-xs text-muted num">${kb.esc(inv.CustomerCode || '')}</div>
                     </td>
                     <td>
                       ${inv.OrderID
                         ? '<span class="badge badge-info">Customer Order</span>'
-                        : '<span class="badge badge-neutral">POS Credit</span>'}
+                        : '<span class="badge badge-copper">POS Credit</span>'}
+                      ${(inv.OrderNo || inv.ReceiptNo || inv.SourceReferenceNo)
+                        ? `<div class="text-xs text-muted num mt-1">${kb.esc(inv.OrderNo || inv.ReceiptNo || inv.SourceReferenceNo)}</div>`
+                        : ''}
                     </td>
                     <td class="num text-xs">
                       <div>Issued: ${kb.fmtDate(inv.InvoiceDate)}</div>
-                      <div style="color:${inv.DaysOverdue > 0 ? '#DC2626' : '#64748B'};">
-                        Due: ${kb.fmtDate(inv.DueDate)}${inv.DaysOverdue > 0 ? ` (${inv.DaysOverdue}d late)` : ''}
+                      <div style="color:${Number(inv.DaysOverdue) > 0 ? '#DC2626' : '#475569'};font-weight:${Number(inv.DaysOverdue) > 0 ? '600' : '400'};">
+                        Due: ${kb.fmtDate(inv.DueDate)}${Number(inv.DaysOverdue) > 0 ? ` (${inv.DaysOverdue}d late)` : ''}
                       </div>
                     </td>
-                    <td class="num" style="text-align:right;font-weight:600;">${kb.fmtPeso(inv.TotalAmount)}</td>
-                    <td class="num" style="text-align:right;font-weight:700;color:${Number(inv.RemainingBalance) > 0 ? '#1B365D' : '#059669'};">
+                    <td class="num text-right font-semibold">${kb.fmtPeso(inv.TotalAmount)}</td>
+                    <td class="num text-right font-bold" style="color:${Number(inv.RemainingBalance) > 0 ? '#1B365D' : '#0F766E'};">
                       ${kb.fmtPeso(Math.max(0, Number(inv.RemainingBalance || 0)))}
                     </td>
                     <td>${kb.statusBadge(inv.PaymentStatus)}</td>
-                    <td style="text-align:right;white-space:nowrap;">
-                      <button class="btn btn-sm btn-secondary btn-view-inv" data-id="${inv.InvoiceID}">View / Print</button>
+                    <td class="text-right">
+                      <div class="action-btns">
+                        <button class="btn btn-sm btn-secondary btn-view-inv" data-id="${inv.InvoiceID}">View / Print</button>
+                      </div>
                     </td>
                   </tr>
                 `).join('')}
@@ -402,7 +462,7 @@
       kb.openModal({
         title: 'Sales Invoice (Immutable)',
         size: 'xl',
-        bodyHtml: '<div style="padding:24px;text-align:center;color:#64748B;">Loading BIR Sales Invoice...</div>'
+        bodyHtml: '<div class="loading-box"><div class="spinner"></div><span>Loading BIR Sales Invoice...</span></div>'
       });
       try {
         const detail = await kb.api('GET', `/invoices/${invoiceId}`);
@@ -412,12 +472,12 @@
         const printableHtml = buildPrintableBirInvoiceHtml(detail);
 
         const ledgerBanner = `
-          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;background:#F1F5F9;border:1px solid #CBD5E1;border-radius:8px;margin-bottom:14px;font-size:13px;">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;padding:11px 14px;background:#F1F5F9;border:1px solid #CBD5E1;border-radius:8px;margin-bottom:14px;font-size:13px;">
             <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
               ${kb.statusBadge(inv.PaymentStatus)}
               <span>Paid: <strong class="num">${kb.fmtPeso(inv.PaidTotal || 0)}</strong></span>
               <span>EWT: <strong class="num">${kb.fmtPeso(inv.WithholdingTotal || 0)}</strong></span>
-              ${Number(inv.CreditMemoTotal || 0) > 0 ? `<span style="color:#059669;">Credit Memos: <strong class="num">-${kb.fmtPeso(inv.CreditMemoTotal)}</strong></span>` : ''}
+              ${Number(inv.CreditMemoTotal || 0) > 0 ? `<span style="color:#0F766E;">Credit Memos: <strong class="num">-${kb.fmtPeso(inv.CreditMemoTotal)}</strong></span>` : ''}
               ${Number(inv.DebitMemoTotal || 0) > 0 ? `<span style="color:#B45309;">Debit Memos: <strong class="num">+${kb.fmtPeso(inv.DebitMemoTotal)}</strong></span>` : ''}
             </div>
             <div>
@@ -431,37 +491,41 @@
             <div>
               <h4 style="margin:0 0 6px;font-size:13px;color:#1B365D;">Recorded Payments (${payments.length})</h4>
               ${payments.length ? `
-                <table class="data-table">
-                  <thead><tr><th>Date</th><th>Method</th><th style="text-align:right;">Cash/Bank</th><th style="text-align:right;">EWT</th></tr></thead>
-                  <tbody>
-                    ${payments.map((p) => `
-                      <tr>
-                        <td class="num">${kb.fmtDate(p.PaymentDate)}</td>
-                        <td>${kb.esc(p.PaymentMethod)}</td>
-                        <td class="num" style="text-align:right;">${kb.fmtPeso(p.AmountReceived)}</td>
-                        <td class="num" style="text-align:right;">${kb.fmtPeso(p.WithholdingTax)}</td>
-                      </tr>
-                    `).join('')}
-                  </tbody>
-                </table>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead><tr><th>Date</th><th>Method</th><th class="text-right">Cash/Bank</th><th class="text-right">EWT</th></tr></thead>
+                    <tbody>
+                      ${payments.map((p) => `
+                        <tr>
+                          <td class="num">${kb.fmtDate(p.PaymentDate)}</td>
+                          <td>${kb.esc(p.PaymentMethod)}</td>
+                          <td class="num text-right">${kb.fmtPeso(p.AmountReceived)}</td>
+                          <td class="num text-right">${kb.fmtPeso(p.WithholdingTax)}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
               ` : '<div class="text-xs text-muted">No payments recorded yet.</div>'}
             </div>
             <div>
               <h4 style="margin:0 0 6px;font-size:13px;color:#1B365D;">Adjustment Memos (${memos.length})</h4>
               ${memos.length ? `
-                <table class="data-table">
-                  <thead><tr><th>Memo No</th><th>Type</th><th style="text-align:right;">Amount</th><th>Reason</th></tr></thead>
-                  <tbody>
-                    ${memos.map((m) => `
-                      <tr>
-                        <td class="num">${kb.esc(m.MemoNo)}</td>
-                        <td><span class="badge ${m.MemoType === 'Credit' ? 'badge-success' : 'badge-warning'}">${kb.esc(m.MemoType)}</span></td>
-                        <td class="num" style="text-align:right;">${m.MemoType === 'Credit' ? '-' : '+'}${kb.fmtPeso(m.Amount)}</td>
-                        <td class="text-xs">${kb.esc(m.Reason)}</td>
-                      </tr>
-                    `).join('')}
-                  </tbody>
-                </table>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead><tr><th>Memo No</th><th>Type</th><th class="text-right">Amount</th><th>Reason</th></tr></thead>
+                    <tbody>
+                      ${memos.map((m) => `
+                        <tr>
+                          <td class="num">${kb.esc(m.MemoNo)}</td>
+                          <td><span class="badge ${m.MemoType === 'Credit' ? 'badge-success' : 'badge-copper'}">${kb.esc(m.MemoType)}</span></td>
+                          <td class="num text-right">${m.MemoType === 'Credit' ? '-' : '+'}${kb.fmtPeso(m.Amount)}</td>
+                          <td class="text-xs">${kb.esc(m.Reason)}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
               ` : '<div class="text-xs text-muted">No credit or debit memos issued.</div>'}
             </div>
           </div>
@@ -478,10 +542,18 @@
             ${extraHistory}
           `,
           footerHtml: `
+            ${isBilling ? `<button class="btn btn-outline" id="btn-inv-goto-disputes">Disputes &amp; Memos</button>` : ''}
             <button class="btn btn-primary" id="btn-print-bir-inv">Print BIR Sales Invoice (A4)</button>
             <button class="btn btn-secondary" onclick="window.KiloBill.closeModal()">Close</button>
           `,
           onMount: (modalEl) => {
+            const dispJump = modalEl.querySelector('#btn-inv-goto-disputes');
+            if (dispJump) {
+              dispJump.addEventListener('click', () => {
+                kb.closeModal();
+                kb.navigateTo('disputes');
+              });
+            }
             modalEl.querySelector('#btn-print-bir-inv').addEventListener('click', () => {
               kb.printHtml(`Sales Invoice ${inv.InvoiceNo}`, printableHtml, 'a4');
             });
@@ -505,25 +577,28 @@
       }, 0);
 
       const bodyHtml = `
-        <div class="alert alert-warning" style="margin-bottom:14px;font-size:13px;">
-          <strong>Immutable Document Warning (REQ032):</strong> Once issued, this invoice and its line items cannot be edited or deleted.
-          Post-issuance adjustments require an official Credit or Debit Memo.
+        <div class="info-callout callout-amber" style="margin-bottom:14px;">
+          <div class="info-callout-icon">&#9888;</div>
+          <div class="info-callout-body">
+            <div class="info-callout-title">Immutable Document Warning (REQ032)</div>
+            Once issued, this BIR Sales Invoice and its line items cannot be edited or deleted (enforced by SQL trigger <code>trg_Invoice_PreventUpdate</code>). Post-issuance adjustments require an official Credit or Debit Memo.
+          </div>
         </div>
 
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:16px;">
-          <div class="card" style="padding:12px;background:#F8FAFC;">
+          <div class="card" style="padding:12px;background:#F8FAFC;margin:0;">
             <div class="text-xs text-muted">Verified Order</div>
             <div class="num" style="font-weight:700;font-size:15px;color:#1B365D;margin-top:3px;">${kb.esc(order.OrderNo)}</div>
             <div class="text-xs">${kb.esc(order.CustomerName)} (${kb.esc(order.CustomerCode || '')})</div>
           </div>
           <div class="form-group" style="margin:0;">
-            <label>Invoice Date <span style="color:#DC2626;">*</span></label>
+            <label for="prep-inv-date">Invoice Date <span class="req">*</span></label>
             <input type="date" id="prep-inv-date" class="form-control num" value="${todayIso()}" />
           </div>
-          <div class="card" style="padding:12px;background:#F8FAFC;">
+          <div class="card" style="padding:12px;background:#F8FAFC;margin:0;">
             <div class="text-xs text-muted">Auto-Computed Due Date (${creditDays === 0 ? 'Cash' : `${creditDays}d`})</div>
             <div id="prep-due-date" class="num" style="font-weight:700;font-size:15px;color:#C86D1F;margin-top:3px;">${kb.fmtDate(addDaysIso(todayIso(), creditDays))}</div>
-            <div class="text-xs">${vatRate === 0 ? 'VAT-Exempt (0%)' : 'Standard 12% BIR VAT'}</div>
+            <div class="text-xs">${vatRate === 0 ? '0% VAT-Exempt' : 'Standard 12% BIR VAT'}</div>
           </div>
         </div>
 
@@ -534,9 +609,9 @@
               <tr>
                 <th>Steel Item</th>
                 <th>Specs</th>
-                <th style="text-align:right;">Verified Kg</th>
-                <th style="text-align:right;">Approved Price/kg</th>
-                <th style="text-align:right;">Line Total</th>
+                <th class="text-right">Verified Kg</th>
+                <th class="text-right">Approved Price/kg</th>
+                <th class="text-right">Line Total</th>
               </tr>
             </thead>
             <tbody>
@@ -546,9 +621,9 @@
                   <tr>
                     <td><strong>${kb.esc(l.ItemCode)}</strong> — ${kb.esc(l.ItemName)}</td>
                     <td class="text-xs text-muted">${kb.esc(formatSpecs(l))}</td>
-                    <td class="num" style="text-align:right;font-weight:600;">${kb.fmtKg(l.VerifiedKg)}</td>
-                    <td class="num" style="text-align:right;">${kb.fmtPeso(l.PricePerKg)}</td>
-                    <td class="num" style="text-align:right;font-weight:700;">${kb.fmtPeso(lt)}</td>
+                    <td class="num text-right font-semibold">${kb.fmtKg(l.VerifiedKg)}</td>
+                    <td class="num text-right">${kb.fmtPeso(l.PricePerKg)}</td>
+                    <td class="num text-right font-bold">${kb.fmtPeso(lt)}</td>
                   </tr>
                 `;
               }).join('')}
@@ -587,22 +662,22 @@
             const grandTotal = taxable + vatAmt;
 
             totalsWrap.innerHTML = `
-              <div style="min-width:320px;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;padding:12px 16px;font-size:13px;">
-                <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+              <div class="pos-summary-box" style="min-width:320px;">
+                <div class="pos-total-row">
                   <span class="text-muted">Verified Items Subtotal</span>
                   <span class="num">${kb.fmtPeso(subtotal)}</span>
                 </div>
-                <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+                <div class="pos-total-row">
                   <span class="text-muted">Additional Charges</span>
                   <span class="num">${kb.fmtPeso(chargesTotal)}</span>
                 </div>
-                <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
+                <div class="pos-total-row">
                   <span class="text-muted">BIR VAT (${vatRate}%)</span>
                   <span class="num">${kb.fmtPeso(vatAmt)}</span>
                 </div>
-                <div style="display:flex;justify-content:space-between;font-size:17px;font-weight:800;color:#1B365D;border-top:2px solid #1B365D;padding-top:6px;">
+                <div class="pos-total-row grand" style="font-size:17px;">
                   <span>Grand Total</span>
-                  <span class="num" style="color:#C86D1F;">${kb.fmtPeso(grandTotal)}</span>
+                  <span class="num text-copper">${kb.fmtPeso(grandTotal)}</span>
                 </div>
               </div>
             `;
@@ -615,40 +690,42 @@
               return;
             }
             chargesWrap.innerHTML = `
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th style="width:160px;">Charge Type</th>
-                    <th>Description</th>
-                    <th style="width:160px;text-align:right;">Amount (₱)</th>
-                    <th style="width:46px;"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${charges.map((ch, idx) => `
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
                     <tr>
-                      <td>
-                        <select class="form-control ch-type" data-idx="${idx}">
-                          ${['Delivery', 'Handling', 'Service', 'Other'].map((t) => `
-                            <option value="${t}" ${ch.chargeType === t ? 'selected' : ''}>${t}</option>
-                          `).join('')}
-                        </select>
-                      </td>
-                      <td>
-                        <input type="text" class="form-control ch-desc" data-idx="${idx}" maxlength="150"
-                          value="${kb.esc(ch.description)}" placeholder="e.g. Truck delivery to Bulacan site" />
-                      </td>
-                      <td>
-                        <input type="number" class="form-control num ch-amt" data-idx="${idx}" step="0.01" min="0.01"
-                          value="${ch.amount}" style="text-align:right;" />
-                      </td>
-                      <td style="text-align:center;">
-                        <button type="button" class="btn btn-sm btn-danger ch-del" data-idx="${idx}">&times;</button>
-                      </td>
+                      <th style="width:160px;">Charge Type</th>
+                      <th>Description</th>
+                      <th class="text-right" style="width:160px;">Amount (₱)</th>
+                      <th style="width:46px;"></th>
                     </tr>
-                  `).join('')}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    ${charges.map((ch, idx) => `
+                      <tr>
+                        <td>
+                          <select class="form-control ch-type" data-idx="${idx}">
+                            ${['Delivery', 'Handling', 'Service', 'Other'].map((t) => `
+                              <option value="${t}" ${ch.chargeType === t ? 'selected' : ''}>${t}</option>
+                            `).join('')}
+                          </select>
+                        </td>
+                        <td>
+                          <input type="text" class="form-control ch-desc" data-idx="${idx}" maxlength="150"
+                            value="${kb.esc(ch.description)}" placeholder="e.g. Truck delivery to Bulacan site" />
+                        </td>
+                        <td>
+                          <input type="number" class="form-control num ch-amt" data-idx="${idx}" step="0.01" min="0.01"
+                            value="${ch.amount}" style="text-align:right;" />
+                        </td>
+                        <td class="text-center">
+                          <button type="button" class="btn btn-sm btn-danger-outline ch-del" data-idx="${idx}">&times;</button>
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
             `;
             renderTotals();
           }
@@ -783,6 +860,25 @@
 
     container.innerHTML = `
       <div class="screen-section" id="disputes-screen">
+        <div class="screen-guide-bar guide-copper">
+          <div class="screen-guide-text">
+            <strong>Billing Disputes &amp; Credit/Debit Adjustment Memos:</strong>
+            Log customer Quantity or Price disputes against issued invoices and issue auditable Credit (&minus;₱) or Debit (+₱) Memos that adjust live balances without ever altering the original invoice.
+          </div>
+          <div class="screen-guide-badges">
+            <span class="req-pill">REQ032 Immutable</span>
+            <span class="req-pill copper">REQ040–REQ043</span>
+          </div>
+        </div>
+
+        <div class="info-callout callout-copper">
+          <div class="info-callout-icon">&#9878;</div>
+          <div class="info-callout-body">
+            <div class="info-callout-title">Why Memos Instead of Editing Invoices?</div>
+            Issued invoices are <strong>immutable</strong> (blocked by SQL trigger <code>trg_Invoice_PreventUpdate</code> — REQ032). When a customer reports a Quantity or Price dispute, Billing logs the dispute here and issues a <strong>Credit Memo (&minus;₱, lowers balance)</strong> or <strong>Debit Memo (+₱, raises balance)</strong> which updates <code>vw_InvoiceBalance</code> automatically.
+          </div>
+        </div>
+
         <div class="kpi-grid" id="disp-kpis"></div>
 
         <div class="tabs" id="disp-tabs">
@@ -848,9 +944,9 @@
       const debitTotal = state.memos.filter((m) => m.MemoType === 'Debit').reduce((s, m) => s + Number(m.Amount || 0), 0);
 
       kpiEl.innerHTML = `
-        <div class="kpi-card">
+        <div class="kpi-card ${openCount > 0 ? 'accent-danger' : 'accent-success'}">
           <div class="kpi-label">Open Disputes</div>
-          <div class="kpi-value num" style="color:${openCount > 0 ? '#DC2626' : '#059669'};">${openCount}</div>
+          <div class="kpi-value num">${openCount}</div>
           <div class="kpi-sub">Requires billing resolution</div>
         </div>
         <div class="kpi-card">
@@ -858,15 +954,15 @@
           <div class="kpi-value num">${resolvedCount}</div>
           <div class="kpi-sub">Audited &amp; closed</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Total Credit Memos</div>
-          <div class="kpi-value num" style="color:#059669;">-${kb.fmtPeso(creditTotal)}</div>
-          <div class="kpi-sub">Reduces customer balances</div>
+        <div class="kpi-card accent-success">
+          <div class="kpi-label">Total Credit Memos (&minus;₱)</div>
+          <div class="kpi-value num">-${kb.fmtPeso(creditTotal)}</div>
+          <div class="kpi-sub">Lowers customer balances</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">Total Debit Memos</div>
-          <div class="kpi-value num" style="color:#C86D1F;">+${kb.fmtPeso(debitTotal)}</div>
-          <div class="kpi-sub">Increases customer balances</div>
+        <div class="kpi-card accent-copper">
+          <div class="kpi-label">Total Debit Memos (+₱)</div>
+          <div class="kpi-value num">+${kb.fmtPeso(debitTotal)}</div>
+          <div class="kpi-sub">Raises customer balances</div>
         </div>
       `;
     }
@@ -884,7 +980,7 @@
       if (state.tab === 'disputes') {
         const list = state.disputes.filter((d) => state.statusFilter === 'All' || d.Status === state.statusFilter);
         if (!list.length) {
-          tabBody.innerHTML = `<div style="padding:32px;text-align:center;color:#64748B;">No billing disputes match this filter.</div>`;
+          tabBody.innerHTML = `<div class="empty-state"><div class="empty-state-title">No billing disputes match this filter</div><div class="empty-state-desc">Try switching the status filter pills above.</div></div>`;
           return;
         }
         tabBody.innerHTML = `
@@ -898,17 +994,17 @@
                   <th>Description</th>
                   <th>Filed / Resolved</th>
                   <th>Status</th>
-                  <th style="text-align:right;">Actions</th>
+                  <th class="text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 ${list.map((d) => {
                   const isHl = highlightId && Number(d.DisputeID) === highlightId;
                   return `
-                    <tr style="${isHl ? 'background:#FFF4EB;outline:2px solid #C86D1F;' : ''}">
-                      <td class="num" style="font-weight:700;color:#1B365D;">DSP-${String(d.DisputeID).padStart(4, '0')}</td>
+                    <tr class="${isHl ? 'row-highlight' : ''}">
+                      <td class="num font-bold text-navy">DSP-${String(d.DisputeID).padStart(4, '0')}</td>
                       <td>
-                        <div class="num" style="font-weight:600;">${kb.esc(d.InvoiceNo)}</div>
+                        <button type="button" class="btn-link num btn-jump-disp-inv" data-inv-id="${d.InvoiceID}">${kb.esc(d.InvoiceNo)}</button>
                         <div class="text-xs text-muted">${kb.esc(d.CustomerName)}</div>
                       </td>
                       <td><span class="badge ${d.DisputeType === 'Price' ? 'badge-warning' : 'badge-info'}">${kb.esc(d.DisputeType)}</span></td>
@@ -916,24 +1012,26 @@
                         <div>${kb.esc(d.Description)}</div>
                         ${Array.isArray(d.memos) && d.memos.length ? `
                           <div class="flex gap-1 flex-wrap mt-1">
-                            ${d.memos.map((m) => `<span class="badge ${m.MemoType === 'Credit' ? 'badge-success' : 'badge-warning'}" style="font-size:10px;">${kb.esc(m.MemoNo)} (${m.MemoType === 'Credit' ? '-' : '+'}${kb.fmtPeso(m.Amount)})</span>`).join('')}
+                            ${d.memos.map((m) => `<span class="badge ${m.MemoType === 'Credit' ? 'badge-success' : 'badge-copper'}" style="font-size:10px;">${kb.esc(m.MemoNo)} (${m.MemoType === 'Credit' ? '-' : '+'}${kb.fmtPeso(m.Amount)})</span>`).join('')}
                           </div>
                         ` : ''}
                       </td>
                       <td class="num text-xs">
                         <div>Filed: ${kb.fmtDate(d.DateFiled)}</div>
-                        ${d.DateResolved ? `<div style="color:#059669;">Resolved: ${kb.fmtDate(d.DateResolved)}</div>` : ''}
+                        ${d.DateResolved ? `<div style="color:#0F766E;">Resolved: ${kb.fmtDate(d.DateResolved)}</div>` : ''}
                       </td>
                       <td>${kb.statusBadge(d.Status)}</td>
-                      <td style="text-align:right;white-space:nowrap;">
-                        ${isBilling && d.Status === 'Open' ? `
-                          <button class="btn btn-sm btn-primary btn-resolve-disp" data-id="${d.DisputeID}">Resolve</button>
-                        ` : ''}
-                        ${isBilling ? `
-                          <button class="btn btn-sm btn-secondary btn-memo-from-disp" data-disp-id="${d.DisputeID}" data-inv-id="${d.InvoiceID}">
-                            Issue Memo
-                          </button>
-                        ` : '<span class="text-xs text-muted">—</span>'}
+                      <td class="text-right">
+                        <div class="action-btns">
+                          ${isBilling && d.Status === 'Open' ? `
+                            <button class="btn btn-sm btn-success btn-resolve-disp" data-id="${d.DisputeID}" data-filed="${kb.esc(String(d.DateFiled || '').slice(0, 10))}">Resolve</button>
+                          ` : ''}
+                          ${isBilling ? `
+                            <button class="btn btn-sm btn-primary btn-memo-from-disp" data-disp-id="${d.DisputeID}" data-inv-id="${d.InvoiceID}">
+                              Issue Memo
+                            </button>
+                          ` : '<span class="text-xs text-muted">—</span>'}
+                        </div>
                       </td>
                     </tr>
                   `;
@@ -944,7 +1042,7 @@
         `;
       } else {
         if (!state.memos.length) {
-          tabBody.innerHTML = `<div style="padding:32px;text-align:center;color:#64748B;">No credit or debit memos have been issued yet.</div>`;
+          tabBody.innerHTML = `<div class="empty-state"><div class="empty-state-title">No adjustment memos issued yet</div><div class="empty-state-desc">Credit and Debit Memos issued for immutable invoices will appear here.</div></div>`;
           return;
         }
         tabBody.innerHTML = `
@@ -957,7 +1055,7 @@
                   <th>Invoice &amp; Customer</th>
                   <th>Linked Dispute</th>
                   <th>Issue Date</th>
-                  <th style="text-align:right;">Amount</th>
+                  <th class="text-right">Amount</th>
                   <th>Reason</th>
                   <th>Issued By</th>
                 </tr>
@@ -965,19 +1063,19 @@
               <tbody>
                 ${state.memos.map((m) => `
                   <tr>
-                    <td class="num" style="font-weight:700;color:#1B365D;">${kb.esc(m.MemoNo)}</td>
+                    <td class="num font-bold text-navy">${kb.esc(m.MemoNo)}</td>
                     <td>
-                      <span class="badge ${m.MemoType === 'Credit' ? 'badge-success' : 'badge-warning'}">
-                        ${m.MemoType === 'Credit' ? 'Credit (-)' : 'Debit (+)'}
+                      <span class="badge ${m.MemoType === 'Credit' ? 'badge-success' : 'badge-copper'}">
+                        ${m.MemoType === 'Credit' ? 'Credit (&minus;₱)' : 'Debit (+₱)'}
                       </span>
                     </td>
                     <td>
-                      <div class="num" style="font-weight:600;">${kb.esc(m.InvoiceNo)}</div>
+                      <button type="button" class="btn-link num btn-jump-disp-inv" data-inv-id="${m.InvoiceID}">${kb.esc(m.InvoiceNo)}</button>
                       <div class="text-xs text-muted">${kb.esc(m.CustomerName)}</div>
                     </td>
-                    <td class="num text-xs">${m.DisputeID ? `DSP-${String(m.DisputeID).padStart(4, '0')}` : '—'}</td>
+                    <td class="num text-xs">${m.DisputeID ? `DSP-${String(m.DisputeID).padStart(4, '0')}` : 'Standalone'}</td>
                     <td class="num">${kb.fmtDate(m.IssueDate)}</td>
-                    <td class="num" style="text-align:right;font-weight:700;color:${m.MemoType === 'Credit' ? '#059669' : '#B45309'};">
+                    <td class="num text-right font-bold" style="color:${m.MemoType === 'Credit' ? '#0F766E' : '#C86D1F'};">
                       ${m.MemoType === 'Credit' ? '-' : '+'}${kb.fmtPeso(m.Amount)}
                     </td>
                     <td style="max-width:260px;font-size:13px;">${kb.esc(m.Reason)}</td>
@@ -995,7 +1093,7 @@
       const bodyHtml = `
         <form id="dispute-form" style="display:flex;flex-direction:column;gap:14px;">
           <div class="form-group">
-            <label>Invoice <span style="color:#DC2626;">*</span></label>
+            <label>Target Issued Invoice <span class="req">*</span></label>
             <select name="invoiceId" class="form-control" required>
               <option value="">-- Select Issued Invoice --</option>
               ${state.invoices.map((inv) => `
@@ -1005,21 +1103,21 @@
               `).join('')}
             </select>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+          <div class="form-grid-2">
             <div class="form-group">
-              <label>Dispute Category <span style="color:#DC2626;">*</span></label>
+              <label>Dispute Category <span class="req">*</span></label>
               <select name="disputeType" class="form-control" required>
                 <option value="Quantity">Quantity (Weight Discrepancy)</option>
                 <option value="Price">Price (Rate / Charge Discrepancy)</option>
               </select>
             </div>
             <div class="form-group">
-              <label>Date Filed <span style="color:#DC2626;">*</span></label>
+              <label>Date Filed <span class="req">*</span></label>
               <input type="date" name="dateFiled" class="form-control num" value="${todayIso()}" required />
             </div>
           </div>
           <div class="form-group">
-            <label>Dispute Description <span style="color:#DC2626;">*</span></label>
+            <label>Dispute Description <span class="req">*</span></label>
             <textarea name="description" class="form-control" rows="4" maxlength="500" required
               placeholder="Describe the customer's quantity or pricing claim clearly..."></textarea>
           </div>
@@ -1062,43 +1160,56 @@
     }
 
     function openIssueMemoModal(presetInvoiceId = null, presetDisputeId = null) {
+      // Auto-select first open invoice (or first invoice) when opening standalone so live Balance Impact Preview works immediately
+      const defaultInvId = presetInvoiceId
+        || (state.invoices.find((i) => Number(i.RemainingBalance || 0) > 0) || state.invoices[0])?.InvoiceID
+        || '';
+
       const bodyHtml = `
+        <div class="info-callout" style="margin-bottom:14px;">
+          <div class="info-callout-icon">&#8505;</div>
+          <div class="info-callout-body">
+            <strong>Credit Memo (&minus;₱)</strong> reduces the customer's open invoice balance.
+            <strong>Debit Memo (+₱)</strong> increases the balance for underbilled steel weight or missed charges.
+          </div>
+        </div>
+
         <form id="memo-form" style="display:flex;flex-direction:column;gap:14px;">
           <div class="form-group">
-            <label>Target Invoice <span style="color:#DC2626;">*</span></label>
+            <label for="memo-inv-sel">Target Invoice <span class="req">*</span></label>
             <select id="memo-inv-sel" name="invoiceId" class="form-control" required>
               <option value="">-- Select Issued Invoice --</option>
               ${state.invoices.map((inv) => `
-                <option value="${inv.InvoiceID}" ${Number(inv.InvoiceID) === Number(presetInvoiceId) ? 'selected' : ''}>
+                <option value="${inv.InvoiceID}" ${Number(inv.InvoiceID) === Number(defaultInvId) ? 'selected' : ''}>
                   ${kb.esc(inv.InvoiceNo)} — ${kb.esc(inv.CustomerName)} (Bal: ${kb.fmtPeso(inv.RemainingBalance)})
                 </option>
               `).join('')}
             </select>
           </div>
 
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+          <div class="form-grid-2">
             <div class="form-group">
-              <label>Memo Type <span style="color:#DC2626;">*</span></label>
+              <label for="memo-type-sel">Memo Type <span class="req">*</span></label>
               <select id="memo-type-sel" name="memoType" class="form-control" required>
-                <option value="Credit">Credit Memo (Reduces Balance)</option>
-                <option value="Debit">Debit Memo (Increases Balance)</option>
+                <option value="Credit">Credit Memo (&minus;₱ Lowers Balance)</option>
+                <option value="Debit">Debit Memo (+₱ Raises Balance)</option>
               </select>
             </div>
             <div class="form-group">
-              <label>Linked Dispute (Optional)</label>
+              <label for="memo-disp-sel">Linked Dispute (Optional)</label>
               <select id="memo-disp-sel" name="disputeId" class="form-control">
                 <option value="">None (Standalone Adjustment)</option>
               </select>
             </div>
           </div>
 
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+          <div class="form-grid-2">
             <div class="form-group">
-              <label>Adjustment Amount (₱ PHP) <span style="color:#DC2626;">*</span></label>
-              <input type="number" id="memo-amt-inp" name="amount" class="form-control num" step="0.01" min="0.01" required placeholder="0.00" />
+              <label for="memo-amt-inp">Adjustment Amount (₱ PHP) <span class="req">*</span></label>
+              <input type="number" id="memo-amt-inp" name="amount" class="form-control num" step="0.01" min="0.01" required placeholder="e.g. 2500.00" />
             </div>
             <div class="form-group">
-              <label>Issue Date <span style="color:#DC2626;">*</span></label>
+              <label>Issue Date <span class="req">*</span></label>
               <input type="date" name="issueDate" class="form-control num" value="${todayIso()}" required />
             </div>
           </div>
@@ -1106,7 +1217,7 @@
           <div id="memo-impact-preview"></div>
 
           <div class="form-group">
-            <label>Mandatory Reason / Justification <span style="color:#DC2626;">*</span></label>
+            <label>Mandatory Reason / Justification <span class="req">*</span></label>
             <textarea name="reason" class="form-control" rows="3" maxlength="255" required
               placeholder="Explain why this Credit or Debit Memo is being issued..."></textarea>
           </div>
@@ -1115,7 +1226,7 @@
 
       kb.openModal({
         title: 'Issue Credit / Debit Adjustment Memo (REQ042)',
-        size: 'md',
+        size: 'lg',
         bodyHtml,
         footerHtml: `
           <button class="btn btn-secondary" onclick="window.KiloBill.closeModal()">Cancel</button>
@@ -1142,27 +1253,60 @@
 
           function refreshImpact() {
             const inv = state.invoices.find((i) => Number(i.InvoiceID) === Number(invSel.value));
-            const amt = parseFloat(amtInp.value) || 0;
+            const amt = Math.max(0, parseFloat(amtInp.value) || 0);
             if (!inv) {
-              previewEl.innerHTML = '';
+              previewEl.innerHTML = `
+                <div class="balance-preview-box">
+                  <div class="balance-preview-col">
+                    <div class="balance-preview-label">Current Remaining Balance</div>
+                    <div class="balance-preview-value num">—</div>
+                    <div class="balance-preview-sub">Select an invoice above</div>
+                  </div>
+                  <div class="balance-preview-col">
+                    <div class="balance-preview-label">Memo Adjustment</div>
+                    <div class="balance-preview-value num">₱0.00</div>
+                    <div class="balance-preview-sub">Credit (&minus;) or Debit (+)</div>
+                  </div>
+                  <div class="balance-preview-col is-highlight">
+                    <div class="balance-preview-label">Projected New Balance</div>
+                    <div class="balance-preview-value num">—</div>
+                    <div class="balance-preview-sub">Live vw_InvoiceBalance preview</div>
+                  </div>
+                </div>
+              `;
               return;
             }
             const cur = Number(inv.RemainingBalance || 0);
             const isCredit = typeSel.value === 'Credit';
-            const projected = isCredit ? cur - amt : cur + amt;
+            const projected = Math.round((isCredit ? cur - amt : cur + amt) * 100) / 100;
+            const exceedsCur = isCredit && amt > cur + 0.005;
+
             previewEl.innerHTML = `
-              <div style="padding:10px 14px;background:#F8FAFC;border:1px solid #CBD5E1;border-radius:8px;font-size:13px;">
-                <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
-                  <span class="text-muted">Current Live Balance (${kb.esc(inv.InvoiceNo)})</span>
-                  <strong class="num">${kb.fmtPeso(cur)}</strong>
+              <div class="balance-preview-box">
+                <div class="balance-preview-col">
+                  <div class="balance-preview-label">Current Remaining Balance</div>
+                  <div class="balance-preview-value num">${kb.fmtPeso(cur)}</div>
+                  <div class="balance-preview-sub">${kb.esc(inv.InvoiceNo)} &bull; vw_InvoiceBalance</div>
                 </div>
-                <div style="display:flex;justify-content:space-between;margin-bottom:4px;color:${isCredit ? '#059669' : '#B45309'};">
-                  <span>${isCredit ? 'Credit Memo Deduction' : 'Debit Memo Addition'}</span>
-                  <strong class="num">${isCredit ? '-' : '+'}${kb.fmtPeso(amt)}</strong>
+                <div class="balance-preview-col">
+                  <div class="balance-preview-label">${isCredit ? 'Credit Memo (&minus;₱)' : 'Debit Memo (+₱)'}</div>
+                  <div class="balance-preview-value num ${isCredit ? 'is-credit' : 'is-debit'}">
+                    ${isCredit ? '&minus;' : '+'}${kb.fmtPeso(amt)}
+                  </div>
+                  <div class="balance-preview-sub">${isCredit ? 'Lowers balance' : 'Raises balance'}</div>
                 </div>
-                <div style="display:flex;justify-content:space-between;border-top:1px solid #CBD5E1;padding-top:4px;font-weight:700;color:#1B365D;">
-                  <span>Projected New Balance</span>
-                  <span class="num">${kb.fmtPeso(projected)}</span>
+                <div class="balance-preview-col is-highlight">
+                  <div class="balance-preview-label">Projected New Balance</div>
+                  <div class="balance-preview-value num ${exceedsCur ? 'is-credit' : projected <= 0.01 ? 'is-credit' : ''}">
+                    ${kb.fmtPeso(projected)}
+                  </div>
+                  <div class="balance-preview-sub">
+                    ${exceedsCur
+                      ? 'Credit exceeds open balance (credit surplus)'
+                      : projected <= 0.01
+                        ? 'Clears invoice balance to Paid'
+                        : 'Updated live upon issuance'}
+                  </div>
                 </div>
               </div>
             `;
@@ -1235,12 +1379,20 @@
     if (memoBtn) memoBtn.addEventListener('click', () => openIssueMemoModal());
 
     tabBody.addEventListener('click', async (e) => {
+      const jumpInvBtn = e.target.closest('.btn-jump-disp-inv');
+      if (jumpInvBtn && jumpInvBtn.dataset.invId) {
+        kb.navigateTo('invoices', { openId: Number(jumpInvBtn.dataset.invId) });
+        return;
+      }
       const resBtn = e.target.closest('.btn-resolve-disp');
       if (resBtn) {
         const id = Number(resBtn.dataset.id);
+        const filedDate = resBtn.dataset.filed || '';
         if (!window.confirm('Mark this billing dispute as Resolved?')) return;
+        const today = todayIso();
+        const payload = filedDate && today < filedDate ? { dateResolved: filedDate } : { dateResolved: today };
         try {
-          await kb.api('PATCH', `/disputes/${id}/resolve`, { dateResolved: todayIso() });
+          await kb.api('PATCH', `/disputes/${id}/resolve`, payload);
           kb.toast('Dispute marked as Resolved.', 'success');
           await loadAll();
         } catch (err) {

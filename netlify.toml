@@ -1,0 +1,32 @@
+# Netlify Configuration for KiloBill Static Preview (Mayer Steel Pipe Corporation)
+# Local development with `node server.js` continues to connect live to Microsoft SQL Server (KiloBillDB).
+
+[build]
+  publish = "public"
+
+# Security headers for enterprise browser protection
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    X-XSS-Protection = "1; mode=block"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+
+# Keep static JS & CSS fresh across preview deployments
+[[headers]]
+  for = "/js/*"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/css/*"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+# SPA fallback so deep links and `/api/health` probes resolve cleanly without 404 console noise
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

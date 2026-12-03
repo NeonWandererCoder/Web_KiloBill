@@ -14,8 +14,8 @@
     <div class="auth-card">
       <div class="auth-brand-panel">
         <div class="auth-brand-top">
-          <div class="brand-mark-lg">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <div class="brand-mark-lg" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="9"></circle>
               <circle cx="12" cy="12" r="4.5"></circle>
               <line x1="12" y1="3" x2="12" y2="7.5"></line>
@@ -24,40 +24,69 @@
           </div>
           <div>
             <div class="auth-brand-title">KiloBill</div>
-            <div class="auth-brand-subtitle">Per-Kilo Billing, POS &amp; FIFO Inventory</div>
+            <div class="auth-brand-subtitle">Enterprise Billing &amp; Inventory Portal</div>
           </div>
         </div>
 
         <div class="auth-brand-hero">
+          <div class="auth-company-eyebrow">Official Corporate System</div>
           <h1>Mayer Steel Pipe Corporation</h1>
-          <p>Precision per-kilogram billing, FIFO warehouse inventory control, BIR-compliant invoicing, receivables aging, and bilingual AI analytics — built for Valenzuela City steel operations.</p>
+          <div class="auth-company-location">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+              <circle cx="12" cy="10" r="3"></circle>
+            </svg>
+            <span>Valenzuela City, Metro Manila, Philippines</span>
+          </div>
         </div>
 
-        <div class="auth-feature-list">
-          <div class="auth-feature-item">
-            <span class="auth-feature-dot"></span>
-            <span>Verified Weight-to-Invoice &amp; Immutable BIR Audit Trail</span>
-          </div>
-          <div class="auth-feature-item">
-            <span class="auth-feature-dot"></span>
-            <span>Automated FIFO Stock Batches &amp; Point of Sale</span>
-          </div>
-          <div class="auth-feature-item">
-            <span class="auth-feature-dot"></span>
-            <span>Role-Scoped Read-Only Bilingual AI Billing Assistant</span>
-          </div>
-        </div>
+        <ul class="auth-feature-list" aria-label="Core Enterprise Capabilities">
+          <li class="auth-feature-item">
+            <span class="auth-feature-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            </span>
+            <span>Per-Kilogram Billing &amp; Dynamic Pricing</span>
+          </li>
+          <li class="auth-feature-item">
+            <span class="auth-feature-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            </span>
+            <span>BIR 12% VAT &amp; EWT Compliance</span>
+          </li>
+          <li class="auth-feature-item">
+            <span class="auth-feature-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            </span>
+            <span>Automated FIFO Batch Inventory</span>
+          </li>
+          <li class="auth-feature-item">
+            <span class="auth-feature-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            </span>
+            <span>Role-Based Access Control</span>
+          </li>
+        </ul>
 
         <div class="auth-brand-footer">
-          <span>Valenzuela City, Metro Manila, Philippines</span>
-          <span class="auth-lan-pill">LAN Offline-Ready</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          </svg>
+          <span>Protected by PBKDF2-SHA512 &middot; 15-Min Inactivity Timeout &middot; RA 10173 Compliant</span>
         </div>
       </div>
 
       <div class="auth-form-panel">
+        <div class="auth-portal-badge">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+          <span>Authorized Personnel Portal</span>
+        </div>
+
         <div class="auth-form-header">
-          <h2>Sign in to your account</h2>
-          <p>Enter your staff credentials to access your role-scoped workspace.</p>
+          <h2>Staff Sign In</h2>
+          <p>Sign in with your assigned company credentials</p>
         </div>
 
         <div id="login-alert" class="alert alert-danger hidden" role="alert"></div>
@@ -65,45 +94,39 @@
         <form id="login-form" class="auth-form" novalidate>
           <div class="form-group">
             <label for="login-username" class="form-label">Username</label>
-            <input id="login-username" name="username" type="text" class="form-control" placeholder="e.g. admin, billing, accounting, warehouse" autocomplete="username" required />
+            <input id="login-username" name="username" type="text" class="form-control" placeholder="Enter your company username" autocomplete="username" required />
           </div>
 
           <div class="form-group">
             <label for="login-password" class="form-label">Password</label>
             <div class="input-password-wrap">
               <input id="login-password" name="password" type="password" class="form-control" placeholder="Enter your password" autocomplete="current-password" required />
-              <button type="button" id="toggle-login-pwd" class="btn-password-eye" title="Show/Hide password" aria-label="Show or hide password">Show</button>
+              <button type="button" id="toggle-login-pwd" class="btn-password-eye" title="Show password" aria-label="Show password" aria-pressed="false">
+                <svg class="icon-eye-open" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+                <svg class="icon-eye-closed hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path>
+                  <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path>
+                  <line x1="1" y1="1" x2="23" y2="23"></line>
+                </svg>
+              </button>
             </div>
           </div>
 
-          <button type="submit" id="login-submit-btn" class="btn btn-primary btn-block btn-lg">
+          <button type="submit" id="login-submit-btn" class="btn btn-primary btn-block btn-lg auth-submit-btn">
             Sign In to KiloBill
           </button>
         </form>
 
-        <div class="demo-accounts-box">
-          <div class="demo-accounts-title">
-            <span>Quick Fill Demo Account</span>
-            <span class="demo-accounts-hint">1-click role switch</span>
-          </div>
-          <div class="demo-chips" id="demo-chips">
-            <button type="button" class="demo-chip" data-user="admin" data-pass="Admin@2026">
-              <span class="demo-chip-role">Admin / Management</span>
-              <span class="demo-chip-user">admin · Roberto M.</span>
-            </button>
-            <button type="button" class="demo-chip" data-user="billing" data-pass="Billing@2026">
-              <span class="demo-chip-role">Billing Clerk</span>
-              <span class="demo-chip-user">billing · Clarissa S.</span>
-            </button>
-            <button type="button" class="demo-chip" data-user="accounting" data-pass="Accounting@2026">
-              <span class="demo-chip-role">Accounting Staff</span>
-              <span class="demo-chip-user">accounting · Marisol R.</span>
-            </button>
-            <button type="button" class="demo-chip" data-user="warehouse" data-pass="Warehouse@2026">
-              <span class="demo-chip-role">Warehouse Staff</span>
-              <span class="demo-chip-user">warehouse · Danilo V.</span>
-            </button>
-          </div>
+        <div class="auth-help-footer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="16" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12.01" y2="8"></line>
+          </svg>
+          <span>Forgot your password or locked out? Contact Admin / Management to issue a password reset.</span>
         </div>
       </div>
     </div>
@@ -193,7 +216,7 @@
       <!-- Sticky Topbar -->
       <header class="topbar">
         <div class="topbar-left">
-          <button type="button" id="sidebar-toggle-btn" class="topbar-menu-btn" aria-label="Toggle navigation">
+          <button type="button" id="sidebar-toggle-btn" class="topbar-menu-btn" title="Toggle sidebar navigation" aria-label="Toggle navigation" aria-expanded="true">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
           </button>
           <div class="topbar-title-group">
@@ -204,12 +227,12 @@
 
         <div class="topbar-right">
           <!-- 15-Minute Inactivity Countdown Pill -->
-          <div id="inactivity-pill" class="inactivity-pill" title="Auto-logout after 15 minutes of inactivity">
+          <div id="inactivity-pill" class="inactivity-pill" title="Auto-logout after 15 minutes of inactivity (REQ094). Resets automatically when you click or type.">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="10"></circle>
               <polyline points="12 6 12 12 16 14"></polyline>
             </svg>
-            <span class="inactivity-label">Session</span>
+            <span class="inactivity-label">Idle</span>
             <span id="inactivity-timer" class="inactivity-timer num">15:00</span>
           </div>
 
@@ -273,6 +296,7 @@
   <!-- ======================================================================
        SCRIPTS (Strict Required Load Order)
        ====================================================================== -->
+  <script src="/js/demo-mode.js"></script>
   <script src="/js/api.js"></script>
   <script src="/js/charts.js"></script>
   <script src="/js/screens/admin.js"></script>

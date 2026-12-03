@@ -59,6 +59,122 @@
     return roles.includes(roleName);
   }
 
+  /* ---------- Backend Mode Detection (Live Express/SQL vs Static Preview) ---------- */
+  const nativeFetch = typeof global.fetch === 'function' ? global.fetch.bind(global) : null;
+  let _backendMode = null; // null | 'live' | 'static'
+  let _detectPromise = null;
+
+  function hasDemoEngine() {
+    return Boolean(global.KiloDemoAPI && typeof global.KiloDemoAPI.handle === 'function');
+  }
+
+  async function detectBackendMode() {
+    if (_backendMode !== null) return _backendMode;
+    if (!hasDemoEngine()) {
+      _backendMode = 'live';
+      return _backendMode;
+    }
+    if (_detectPromise) return _detectPromise;
+
+    _detectPromise = (async () => {
+      if (!nativeFetch) {
+        _backendMode = 'static';
+        return _backendMode;
+      }
+
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
+
+      try {
+        const res = await nativeFetch('/api/health', {
+          method: 'GET',
+          headers: { 'Accept': 'application/json' },
+          cache: 'no-store',
+          signal: controller ? controller.signal : undefined
+        });
+
+        const ct = (res.headers && res.headers.get('content-type')) || '';
+        if (ct.toLowerCase().includes('application/json')) {
+          const data = await res.json().catch(() => null);
+          if (res.ok && data && data.status === 'ok') {
+            _backendMode = 'live';
+            return _backendMode;
+          }
+          // Preserve live mode if local Express server responded with structured JSON DB error (503)
+          if (res.status === 503 && data && data.status === 'error') {
+            _backendMode = 'live';
+            return _backendMode;
+          }
+        }
+
+        _backendMode = 'static';
+        return _backendMode;
+      } catch (_) {
+        _backendMode = 'static';
+        return _backendMode;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    })();
+
+    return _detectPromise;
+  }
+
+  // Trigger single non-blocking health probe on boot
+  detectBackendMode();
+
+  // Transparently intercept direct fetch('/api/...') calls (e.g. logout in app.js) ONLY in static preview mode
+  if (nativeFetch) {
+    global.fetch = async function kiloBillFetch(input, init) {
+      const reqUrl = typeof input === 'string' ? input : (input && input.url) || '';
+      const isApiPath = reqUrl === '/api' || reqUrl.startsWith('/api/');
+      const isHealthPath = reqUrl === '/api/health' || reqUrl.startsWith('/api/health?');
+
+      if (isApiPath && !isHealthPath && hasDemoEngine()) {
+        const mode = await detectBackendMode();
+        if (mode === 'static') {
+          const method = String(
+            (init && init.method) || (typeof input === 'object' && input && input.method) || 'GET'
+          ).toUpperCase();
+          let bodyObj = null;
+          if (init && typeof init.body === 'string' && init.body) {
+            try {
+              bodyObj = JSON.parse(init.body);
+            } catch (_) {
+              bodyObj = null;
+            }
+          }
+          let reqToken = getToken();
+          if (init && init.headers) {
+            const authVal =
+              init.headers.Authorization ||
+              init.headers.authorization ||
+              (typeof init.headers.get === 'function' ? init.headers.get('Authorization') : '');
+            if (typeof authVal === 'string' && authVal.startsWith('Bearer ')) {
+              reqToken = authVal.slice(7).trim();
+            }
+          }
+          const demoRes = await Promise.resolve(global.KiloDemoAPI.handle(method, reqUrl, bodyObj, reqToken));
+          const status = Number(demoRes && demoRes.status) || 200;
+          const payload = demoRes && demoRes.data !== undefined ? demoRes.data : {};
+          return new Response(JSON.stringify(payload), {
+            status: status,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+      }
+      return nativeFetch(input, init);
+    };
+  }
+
+  function getBackendMode() {
+    return _backendMode;
+  }
+
+  function isStaticPreview() {
+    return _backendMode === 'static';
+  }
+
   /* ---------- API Client ---------- */
   function normalizeApiPath(path) {
     if (!path) return '/api';
@@ -68,14 +184,59 @@
     return '/api' + (path.startsWith('/') ? path : '/' + path);
   }
 
-  async function api(method, path, body) {
+  async function api(method, path, body, options) {
     const upperMethod = String(method || 'GET').toUpperCase();
     const url = normalizeApiPath(path);
+    const optsArg = options && typeof options === 'object' ? options : {};
+    const token = getToken();
+
+    // Check once on boot whether a live Express + SQL Server backend is reachable
+    const mode = await detectBackendMode();
+    if (mode === 'static' && hasDemoEngine()) {
+      const demoRes = await Promise.resolve(global.KiloDemoAPI.handle(upperMethod, url, body, token));
+      const status = Number(demoRes && demoRes.status) || 200;
+      const data = demoRes ? demoRes.data : null;
+
+      if (status === 401) {
+        const isLoginEndpoint = url.includes('/api/auth/login');
+        const code = (data && data.code) || '';
+        const msg = (data && (data.error || data.message)) ||
+          (code === 'SESSION_EXPIRED'
+            ? 'Your session expired after 15 minutes of inactivity. Please sign in again.'
+            : 'Authentication required. Please sign in.');
+
+        if (!isLoginEndpoint) {
+          clearSession();
+          if (typeof _onUnauthorized === 'function') {
+            _onUnauthorized(msg, code);
+          }
+        }
+        const err = new Error(msg);
+        err.status = 401;
+        err.code = code;
+        err.data = data;
+        throw err;
+      }
+
+      if (status < 200 || status >= 300) {
+        const errMsg = (data && (data.error || data.message)) || ('Request failed (HTTP ' + status + ')');
+        const err = new Error(errMsg);
+        err.status = status;
+        err.data = data;
+        throw err;
+      }
+
+      if (token && typeof _onActivity === 'function' && !optsArg.background && !optsArg.silent && !url.includes('/api/auth/logout')) {
+        _onActivity();
+      }
+
+      return data;
+    }
+
     const headers = {
       'Accept': 'application/json'
     };
 
-    const token = getToken();
     if (token) {
       headers['Authorization'] = 'Bearer ' + token;
     }
@@ -92,14 +253,9 @@
 
     let res;
     try {
-      res = await fetch(url, opts);
+      res = await nativeFetch(url, opts);
     } catch (networkErr) {
       throw new Error('Cannot reach KiloBill server. Check LAN/server connection.');
-    }
-
-    // Track user activity on authenticated calls
-    if (token && typeof _onActivity === 'function' && !url.includes('/api/auth/logout')) {
-      _onActivity();
     }
 
     const contentType = res.headers.get('content-type') || '';
@@ -142,6 +298,11 @@
       err.status = res.status;
       err.data = data;
       throw err;
+    }
+
+    // Track user activity only on successful user-initiated authenticated requests (skip background polling)
+    if (token && typeof _onActivity === 'function' && !optsArg.background && !optsArg.silent && !url.includes('/api/auth/logout')) {
+      _onActivity();
     }
 
     return data;
@@ -189,6 +350,33 @@
       minimumFractionDigits: 3,
       maximumFractionDigits: 3
     }) + ' kg';
+  }
+
+  function fmtSteelSpecs(item) {
+    if (!item || typeof item !== 'object') return 'Standard Plate / Fitting';
+    const od = item.OuterDiameterMm ?? item.outerDiameterMm;
+    const wt = item.WallThicknessMm ?? item.wallThicknessMm;
+    const len = item.LengthM ?? item.lengthM;
+    const hasOd = od !== null && od !== undefined && od !== '' && Number(od) > 0;
+    const hasWt = wt !== null && wt !== undefined && wt !== '' && Number(wt) > 0;
+    const hasLen = len !== null && len !== undefined && len !== '' && Number(len) > 0;
+
+    if (hasOd && hasWt && hasLen) {
+      return `OD ${fmtNum(od, 1)}mm × ${fmtNum(wt, 2)}mm × ${fmtNum(len, 1)}m`;
+    }
+    if (!hasOd && hasWt && hasLen) {
+      return `Thickness ${fmtNum(wt, 2)}mm × ${fmtNum(len, 1)}m`;
+    }
+    if (hasOd && hasWt) {
+      return `OD ${fmtNum(od, 1)}mm × ${fmtNum(wt, 2)}mm`;
+    }
+    if (hasOd && hasLen) {
+      return `OD ${fmtNum(od, 1)}mm × ${fmtNum(len, 1)}m`;
+    }
+    if (hasOd) return `OD ${fmtNum(od, 1)}mm`;
+    if (hasWt) return `Thickness ${fmtNum(wt, 2)}mm`;
+    if (hasLen) return `Length ${fmtNum(len, 1)}m`;
+    return 'Standard Plate / Fitting';
   }
 
   function fmtDate(iso) {
@@ -244,11 +432,11 @@
       cls = 'badge-danger';
     } else if (['partially paid', 'partial', 'low stock', 'lowstock', 'requires production', 'open', 'pending', 'adjust', 'warning'].includes(key)) {
       cls = 'badge-warning';
-    } else if (['released', 'confirmed', 'invoiced', 'unpaid', 'check', 'bank transfer', 'update', 'delivery'].includes(key)) {
+    } else if (['released', 'confirmed', 'invoiced', 'order invoice', 'unpaid', 'check', 'bank transfer', 'update', 'delivery'].includes(key)) {
       cls = 'badge-navy';
-    } else if (['credit', 'credit memo', 'debit', 'debit memo', 'pickup', 'vat-exempt', 'sale', 'release'].includes(key)) {
+    } else if (['credit', 'credit memo', 'debit', 'debit memo', 'pickup', 'vat-exempt', 'sale', 'pos sale', 'release'].includes(key)) {
       cls = 'badge-copper';
-    } else if (['cash', '12% vat', 'info'].includes(key)) {
+    } else if (['cash', '12% vat', 'info', 'scheduled'].includes(key)) {
       cls = 'badge-info';
     }
 
@@ -292,7 +480,13 @@
   }
 
   /* ---------- Modal System ---------- */
+  function hideAnyChartTooltip() {
+    const tip = document.getElementById('chart-tooltip');
+    if (tip) tip.classList.add('hidden');
+  }
+
   function closeModal() {
+    hideAnyChartTooltip();
     const root = document.getElementById('modal-root');
     if (!root) return;
     root.classList.add('hidden');
@@ -304,10 +498,12 @@
   }
 
   function openModal(opts) {
+    hideAnyChartTooltip();
     const root = document.getElementById('modal-root');
     if (!root) return null;
 
     const title = (opts && opts.title) || 'Details';
+    const subtitle = (opts && opts.subtitle) || '';
     const bodyHtml = (opts && opts.bodyHtml) || '';
     const footerHtml = (opts && opts.footerHtml) || '';
     const size = (opts && opts.size) || 'md';
@@ -316,7 +512,10 @@
     root.innerHTML = `
       <div class="modal modal-${esc(size)}" role="document">
         <div class="modal-header">
-          <div class="modal-title">${esc(title)}</div>
+          <div>
+            <div class="modal-title">${esc(title)}</div>
+            ${subtitle ? `<div class="modal-subtitle">${esc(subtitle)}</div>` : ''}
+          </div>
           <button type="button" class="modal-close" data-modal-close aria-label="Close modal">&times;</button>
         </div>
         <div class="modal-body">${bodyHtml}</div>
@@ -465,6 +664,9 @@
 
   global.KiloBill = {
     api,
+    detectBackendMode,
+    getBackendMode,
+    isStaticPreview,
     getToken,
     getUser,
     hasRole,
@@ -472,6 +674,7 @@
     clearSession,
     fmtPeso,
     fmtKg,
+    fmtSteelSpecs,
     fmtNum,
     fmtDate,
     fmtDateTime,

@@ -21,6 +21,30 @@
     'Over 90 Days': '#DC2626'
   };
 
+  function renderWorkflowStepper(activeStep) {
+    const steps = [
+      { num: 1, label: 'Customer Order' },
+      { num: 2, label: 'Warehouse Release (FIFO)' },
+      { num: 3, label: 'Verify Weight' },
+      { num: 4, label: 'Immutable Invoice' },
+      { num: 5, label: 'Payment & Aging' }
+    ];
+    return `
+      <div class="workflow-stepper" aria-label="Order-to-Cash Workflow">
+        ${steps.map((s, idx) => {
+          const cls = s.num < activeStep ? 'is-done' : s.num === activeStep ? 'is-active' : '';
+          return `
+            ${idx > 0 ? '<span class="workflow-step-sep">&rarr;</span>' : ''}
+            <div class="workflow-step ${cls}">
+              <span class="step-num">${s.num < activeStep ? '&#10003;' : s.num}</span>
+              <span>${s.label}</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
   function buildPrintableAgingHtml(customerRows, totals) {
     const kb = KB();
     const header = kb.buildCompanyHeaderHtml(
@@ -85,13 +109,17 @@
     const payments = soa.payments || [];
     const memos = soa.memos || [];
     const aging = soa.aging || soa.agingSummary || {};
+    const summary = soa.summary || {};
     const totalDue = Number(
-      soa.summary?.totalOutstanding
+      summary.totalOutstanding
       ?? aging.totalOutstanding
       ?? soa.totalOutstanding
       ?? soa.totalBalance
       ?? invoices.reduce((s, i) => s + Math.max(0, Number(i.RemainingBalance || 0)), 0)
     );
+    const totalBilled = Number(summary.totalInvoiced ?? invoices.reduce((s, i) => s + Number(i.TotalAmount || 0), 0));
+    const totalPaid = Number(summary.totalPaid ?? invoices.reduce((s, i) => s + Number(i.PaidTotal || 0), 0));
+    const totalEwt = Number(summary.totalWithholding ?? invoices.reduce((s, i) => s + Number(i.WithholdingTotal || 0), 0));
 
     const header = kb.buildCompanyHeaderHtml(
       'STATEMENT OF ACCOUNT',
@@ -116,8 +144,8 @@
           <div class="print-box" style="display:flex;flex-direction:column;justify-content:space-between;">
             <div>
               <div class="text-xs text-muted font-bold" style="text-transform:uppercase;">Account Summary</div>
-              <div class="text-sm mt-1">Credit Terms: <strong>${Number(cust.CreditTermDays || 0) === 0 ? 'Cash (0d)' : `${cust.CreditTermDays} Days`}</strong></div>
-              <div class="text-sm">Credit Limit: <strong class="num">${kb.fmtPeso(cust.CreditLimit || 0)}</strong></div>
+              <div class="text-sm mt-1">Credit Terms: <strong>${Number(cust.CreditTermDays || 0) === 0 ? 'Cash (0d)' : `${cust.CreditTermDays} Days`}</strong> &bull; Limit: <strong class="num">${kb.fmtPeso(cust.CreditLimit || 0)}</strong></div>
+              <div class="text-xs text-muted num mt-1">Billed: ${kb.fmtPeso(totalBilled)} &bull; Paid: ${kb.fmtPeso(totalPaid)} &bull; EWT: ${kb.fmtPeso(totalEwt)}</div>
             </div>
             <div style="margin-top:8px;padding-top:8px;border-top:1px solid #CBD5E1;display:flex;justify-content:space-between;align-items:baseline;">
               <span class="text-xs font-bold" style="text-transform:uppercase;color:#1B365D;">Total Outstanding</span>
@@ -265,6 +293,19 @@
 
     container.innerHTML = `
       <div class="screen-section" id="receivables-screen">
+        <div class="screen-guide-bar guide-success">
+          <div class="screen-guide-text">
+            <strong>Receivables, Payments, EWT &amp; Aging:</strong>
+            Track live open balances from <code>vw_InvoiceBalance</code>, record partial or full payments with BIR Expanded Withholding Tax (Form 2307), analyze 5-bucket Receivables Aging charts, and print Customer Statements of Account (SOA).
+          </div>
+          <div class="screen-guide-badges">
+            <span class="req-pill success">REQ033–REQ039</span>
+            <span class="req-pill copper">Step 5 of 5</span>
+          </div>
+        </div>
+
+        ${renderWorkflowStepper(5)}
+
         <div class="kpi-grid" id="rec-kpis"></div>
 
         <div class="tabs" id="rec-tabs">
@@ -365,7 +406,7 @@
           </div>
 
           <div class="form-group">
-            <label>Amount Received (₱) <span class="req">*</span></label>
+            <label for="pay-amt">Cash / Check / Bank Received (₱) <span class="req">*</span></label>
             <input type="number" id="pay-amt" name="amountReceived" class="form-control num" step="0.01" min="0"
               value="${rem.toFixed(2)}" required />
             <div class="flex gap-1 mt-1 flex-wrap">
@@ -375,12 +416,20 @@
           </div>
 
           <div class="form-group">
-            <label>Withholding Tax / EWT (₱)</label>
+            <label for="pay-ewt">Withholding Tax / EWT (₱) <span class="text-muted text-xs">(BIR 2307)</span></label>
             <input type="number" id="pay-ewt" name="withholdingTax" class="form-control num" step="0.01" min="0" value="0.00" />
             <div class="flex gap-1 mt-1 flex-wrap">
-              <button type="button" class="btn btn-xs btn-outline" id="btn-ewt-1">1% Goods (${kb.fmtPeso(ewt1)})</button>
-              <button type="button" class="btn btn-xs btn-outline" id="btn-ewt-2">2% Services (${kb.fmtPeso(ewt2)})</button>
+              <button type="button" class="btn btn-xs btn-outline" id="btn-ewt-1"
+                title="BIR Expanded Withholding Tax — 1% for purchase of goods (steel pipes/plates) computed on pre-VAT base (${kb.fmtPeso(preVatBase)})">
+                1% Goods (${kb.fmtPeso(ewt1)})
+              </button>
+              <button type="button" class="btn btn-xs btn-outline" id="btn-ewt-2"
+                title="BIR Expanded Withholding Tax — 2% for services/fabrication computed on pre-VAT base (${kb.fmtPeso(preVatBase)})">
+                2% Services (${kb.fmtPeso(ewt2)})
+              </button>
+              <button type="button" class="btn btn-xs btn-ghost" id="btn-ewt-clear" title="Clear EWT back to ₱0.00">₱0</button>
             </div>
+            <div class="form-hint">BIR EWT is computed on pre-VAT sales (${kb.fmtPeso(preVatBase)}); both Cash/Bank + EWT reduce the remaining balance.</div>
           </div>
 
           <div class="form-group" style="grid-column:span 2;">
@@ -394,7 +443,7 @@
 
       kb.openModal({
         title: `Record Payment & EWT — ${inv.InvoiceNo}`,
-        size: 'md',
+        size: 'lg',
         bodyHtml,
         footerHtml: `
           <button class="btn btn-secondary" onclick="window.KiloBill.closeModal()">Cancel</button>
@@ -408,34 +457,39 @@
           const saveBtn = modalEl.querySelector('#btn-save-payment');
 
           function updatePreview() {
-            const amt = parseFloat(amtInp.value) || 0;
-            const ewt = parseFloat(ewtInp.value) || 0;
+            const amt = Math.max(0, parseFloat(amtInp.value) || 0);
+            const ewt = Math.max(0, parseFloat(ewtInp.value) || 0);
             const applied = Math.round((amt + ewt) * 100) / 100;
             const newBal = Math.round((rem - applied) * 100) / 100;
             const over = applied > rem + 0.01;
 
             previewEl.innerHTML = `
-              <div class="${over ? 'alert alert-danger' : 'pos-summary-box'}" style="${over ? 'display:block;' : ''}">
-                <div class="pos-total-row">
-                  <span>Cash / Check / Bank Received</span>
-                  <strong class="num">${kb.fmtPeso(amt)}</strong>
+              <div class="balance-preview-box">
+                <div class="balance-preview-col">
+                  <div class="balance-preview-label">Current Balance</div>
+                  <div class="balance-preview-value num">${kb.fmtPeso(rem)}</div>
+                  <div class="balance-preview-sub">${kb.esc(inv.InvoiceNo)}</div>
                 </div>
-                <div class="pos-total-row">
-                  <span>Withholding Tax (EWT)</span>
-                  <strong class="num">${kb.fmtPeso(ewt)}</strong>
+                <div class="balance-preview-col">
+                  <div class="balance-preview-label">Cash/Bank + EWT Applied</div>
+                  <div class="balance-preview-value num ${over ? 'is-danger' : 'is-credit'}">&minus;${kb.fmtPeso(applied)}</div>
+                  <div class="balance-preview-sub">Cash/Bank ${kb.fmtPeso(amt)} + EWT ${kb.fmtPeso(ewt)}</div>
                 </div>
-                <div class="pos-total-row">
-                  <span>Total Applied to Invoice</span>
-                  <strong class="num">${kb.fmtPeso(applied)}</strong>
+                <div class="balance-preview-col is-highlight">
+                  <div class="balance-preview-label">New Remaining Balance</div>
+                  <div class="balance-preview-value num ${over ? 'is-danger' : newBal <= 0.01 ? 'is-credit' : ''}">
+                    ${kb.fmtPeso(Math.max(0, newBal))}
+                  </div>
+                  <div class="balance-preview-sub">
+                    ${over
+                      ? `Exceeds balance by ${kb.fmtPeso(applied - rem)}`
+                      : newBal <= 0.01
+                        ? 'PAID IN FULL &#10003;'
+                        : 'Partially Paid'}
+                  </div>
                 </div>
-                <div class="pos-total-row grand" style="font-size:15px;">
-                  <span>Projected New Remaining Balance</span>
-                  <span class="num" style="color:${over ? '#DC2626' : (newBal <= 0.01 ? '#0F766E' : '#1B365D')};">
-                    ${kb.fmtPeso(Math.max(0, newBal))}${newBal <= 0.01 && !over ? ' (PAID IN FULL)' : ''}
-                  </span>
-                </div>
-                ${over ? `<div class="text-xs font-bold mt-1">Error: Total Applied exceeds Remaining Balance by ${kb.fmtPeso(applied - rem)}.</div>` : ''}
               </div>
+              ${over ? `<div class="alert alert-danger mt-2" style="margin-bottom:0;font-size:12.5px;"><strong>Overpayment Blocked:</strong> Total Applied (${kb.fmtPeso(applied)}) cannot exceed Remaining Balance (${kb.fmtPeso(rem)}).</div>` : ''}
             `;
             saveBtn.disabled = over || applied <= 0;
           }
@@ -460,6 +514,11 @@
             const useEwt = Math.min(ewt2, rem);
             ewtInp.value = useEwt.toFixed(2);
             amtInp.value = Math.max(0, rem - useEwt).toFixed(2);
+            updatePreview();
+          });
+          modalEl.querySelector('#btn-ewt-clear').addEventListener('click', () => {
+            ewtInp.value = '0.00';
+            amtInp.value = rem.toFixed(2);
             updatePreview();
           });
 
@@ -500,14 +559,6 @@
     }
 
     async function renderInvoicesTab() {
-      contentEl.innerHTML = `<div class="loading-box"><div class="spinner"></div><span>Loading receivables ledger...</span></div>`;
-      try {
-        await loadInvoicesData();
-      } catch (err) {
-        contentEl.innerHTML = `<div class="alert alert-danger">${kb.esc(err.message)}</div>`;
-        return;
-      }
-
       const statuses = ['Open', 'Overdue', 'Partially Paid', 'Unpaid', 'Paid', 'All'];
       contentEl.innerHTML = `
         <div class="card">
@@ -543,43 +594,7 @@
                   </tr>
                 </thead>
                 <tbody id="rec-inv-tbody">
-                  ${state.invoices.length ? state.invoices.map((inv) => {
-                    const rem = Math.max(0, Number(inv.RemainingBalance || 0));
-                    const credit = Number(inv.CreditMemoTotal || 0);
-                    const debit = Number(inv.DebitMemoTotal || 0);
-                    const netMemo = debit - credit;
-                    return `
-                      <tr class="${inv.PaymentStatus === 'Overdue' ? 'row-flagged' : ''}">
-                        <td>
-                          <div class="font-bold text-navy num">${kb.esc(inv.InvoiceNo)}</div>
-                          <div class="text-xs text-muted">${kb.esc(inv.CustomerName)}</div>
-                        </td>
-                        <td class="num">
-                          <div>${kb.fmtDate(inv.DueDate)}</div>
-                          ${Number(inv.DaysOverdue) > 0
-                            ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 6px;">${inv.DaysOverdue}d overdue</span>`
-                            : `<span class="text-xs text-muted">Issued ${kb.fmtDate(inv.InvoiceDate)}</span>`}
-                        </td>
-                        <td class="num text-right">${kb.fmtPeso(inv.TotalAmount)}</td>
-                        <td class="num text-right text-success">${kb.fmtPeso(inv.PaidTotal || 0)}</td>
-                        <td class="num text-right">${kb.fmtPeso(inv.WithholdingTotal || 0)}</td>
-                        <td class="num text-right">
-                          ${netMemo === 0 ? '<span class="text-muted">₱0.00</span>'
-                            : `<span style="color:${netMemo < 0 ? '#059669' : '#B45309'};">${netMemo > 0 ? '+' : ''}${kb.fmtPeso(netMemo)}</span>`}
-                        </td>
-                        <td class="num text-right font-bold" style="color:${rem > 0 ? '#1B365D' : '#0F766E'};">${kb.fmtPeso(rem)}</td>
-                        <td>${kb.statusBadge(inv.PaymentStatus)}</td>
-                        <td class="text-right" style="white-space:nowrap;">
-                          ${isAccounting && rem > 0 ? `
-                            <button class="btn btn-sm btn-primary btn-record-pay" data-id="${inv.InvoiceID}">Record Payment</button>
-                          ` : ''}
-                          ${canSeeSoa ? `
-                            <button class="btn btn-sm btn-secondary btn-jump-soa" data-cust="${inv.CustomerID}">SOA</button>
-                          ` : ''}
-                        </td>
-                      </tr>
-                    `;
-                  }).join('') : `<tr><td colspan="9"><div class="empty-state"><div class="empty-state-title">No invoices found</div><div class="empty-state-desc">Try switching the status filter above.</div></div></td></tr>`}
+                  <tr><td colspan="9"><div class="loading-box"><div class="spinner"></div><span>Loading receivables ledger...</span></div></td></tr>
                 </tbody>
               </table>
             </div>
@@ -587,24 +602,83 @@
         </div>
       `;
 
+      const tbody = contentEl.querySelector('#rec-inv-tbody');
       const searchInp = contentEl.querySelector('#rec-search');
+      const pillsWrap = contentEl.querySelector('#rec-status-pills');
+
+      async function reloadRows() {
+        tbody.innerHTML = `<tr><td colspan="9"><div class="loading-box" style="padding:24px;"><div class="spinner"></div><span>Refreshing receivables...</span></div></td></tr>`;
+        try {
+          await loadInvoicesData();
+        } catch (err) {
+          tbody.innerHTML = `<tr><td colspan="9" style="padding:20px;color:#DC2626;text-align:center;">${kb.esc(err.message)}</td></tr>`;
+          return;
+        }
+
+        tbody.innerHTML = state.invoices.length ? state.invoices.map((inv) => {
+          const rem = Math.max(0, Number(inv.RemainingBalance || 0));
+          const credit = Number(inv.CreditMemoTotal || 0);
+          const debit = Number(inv.DebitMemoTotal || 0);
+          const netMemo = debit - credit;
+          return `
+            <tr class="${inv.PaymentStatus === 'Overdue' ? 'row-flagged' : ''}">
+              <td>
+                <button type="button" class="btn-link num font-bold btn-rec-jump-inv" data-inv-id="${inv.InvoiceID}">${kb.esc(inv.InvoiceNo)}</button>
+                <div class="text-xs text-muted">${kb.esc(inv.CustomerName)}</div>
+              </td>
+              <td class="num">
+                <div>${kb.fmtDate(inv.DueDate)}</div>
+                ${Number(inv.DaysOverdue) > 0
+                  ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 6px;">${inv.DaysOverdue}d overdue</span>`
+                  : `<span class="text-xs text-muted">Issued ${kb.fmtDate(inv.InvoiceDate)}</span>`}
+              </td>
+              <td class="num text-right">${kb.fmtPeso(inv.TotalAmount)}</td>
+              <td class="num text-right text-success">${kb.fmtPeso(inv.PaidTotal || 0)}</td>
+              <td class="num text-right">${kb.fmtPeso(inv.WithholdingTotal || 0)}</td>
+              <td class="num text-right">
+                ${netMemo === 0 ? '<span class="text-muted">₱0.00</span>'
+                  : `<span style="color:${netMemo < 0 ? '#0F766E' : '#C86D1F'};">${netMemo > 0 ? '+' : ''}${kb.fmtPeso(netMemo)}</span>`}
+              </td>
+              <td class="num text-right font-bold" style="color:${rem > 0 ? '#1B365D' : '#0F766E'};">${kb.fmtPeso(rem)}</td>
+              <td>${kb.statusBadge(inv.PaymentStatus)}</td>
+              <td class="text-right">
+                <div class="action-btns">
+                  ${isAccounting && rem > 0 ? `
+                    <button class="btn btn-sm btn-primary btn-record-pay" data-id="${inv.InvoiceID}">Record Payment</button>
+                  ` : ''}
+                  ${canSeeSoa ? `
+                    <button class="btn btn-sm btn-secondary btn-jump-soa" data-cust="${inv.CustomerID}">SOA</button>
+                  ` : ''}
+                </div>
+              </td>
+            </tr>
+          `;
+        }).join('') : `<tr><td colspan="9"><div class="empty-state"><div class="empty-state-title">No invoices found</div><div class="empty-state-desc">Try switching the status filter above.</div></div></td></tr>`;
+      }
+
       let tmr = null;
       searchInp.addEventListener('input', () => {
         clearTimeout(tmr);
         tmr = setTimeout(() => {
           state.q = searchInp.value;
-          renderInvoicesTab();
+          reloadRows();
         }, 240);
       });
 
-      contentEl.querySelector('#rec-status-pills').addEventListener('click', (e) => {
+      pillsWrap.addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-status]');
         if (!btn) return;
         state.statusFilter = btn.dataset.status;
-        renderInvoicesTab();
+        pillsWrap.querySelectorAll('.pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        reloadRows();
       });
 
-      contentEl.querySelector('#rec-inv-tbody').addEventListener('click', (e) => {
+      tbody.addEventListener('click', (e) => {
+        const invBtn = e.target.closest('.btn-rec-jump-inv');
+        if (invBtn && invBtn.dataset.invId) {
+          kb.navigateTo('invoices', { openId: Number(invBtn.dataset.invId) });
+          return;
+        }
         const payBtn = e.target.closest('.btn-record-pay');
         if (payBtn) {
           const inv = state.invoices.find((i) => Number(i.InvoiceID) === Number(payBtn.dataset.id));
@@ -619,6 +693,8 @@
           renderActiveTab();
         }
       });
+
+      await reloadRows();
     }
 
     async function renderAgingTab() {
@@ -633,7 +709,7 @@
 
       const rawRows = state.agingData.invoices || state.agingData.rows || (Array.isArray(state.agingData) ? state.agingData : []);
 
-      // Build clean per-customer aggregation (works whether backend already grouped it or returns invoice rows)
+      // Build clean per-customer aggregation
       const custMap = new Map();
       rawRows.forEach((r) => {
         const cid = r.CustomerID;
@@ -719,7 +795,7 @@
         </div>
       `;
 
-      // Render both graphs via window.KiloCharts
+      // Render both graphs via window.KiloCharts with non-clipping heights
       const kc = KC();
       if (kc) {
         kc.renderDonutChart(contentEl.querySelector('#aging-donut-chart'), {
@@ -735,8 +811,9 @@
           size: 186
         });
 
+        const topCust = customerRows.slice(0, 8);
         kc.renderBarChart(contentEl.querySelector('#aging-customers-bar'), {
-          items: customerRows.slice(0, 8).map((c) => ({
+          items: topCust.map((c) => ({
             label: c.CustomerName,
             sublabel: c.CustomerCode,
             value: c.TotalOpen,
@@ -745,7 +822,7 @@
           })),
           valuePrefix: '₱',
           horizontal: true,
-          height: 220
+          height: Math.max(220, topCust.length * 40)
         });
       }
 
@@ -782,9 +859,9 @@
                       <td class="num text-right" style="color:${c.Bucket61To90 > 0 ? '#C86D1F' : ''};">${kb.fmtPeso(c.Bucket61To90)}</td>
                       <td class="num text-right font-semibold" style="color:${c.BucketOver90 > 0 ? '#DC2626' : ''};">${kb.fmtPeso(c.BucketOver90)}</td>
                       <td class="num text-right font-bold text-navy">${kb.fmtPeso(c.TotalOpen)}</td>
-                      ${canSeeSoa ? `<td class="text-right"><button class="btn btn-xs btn-secondary btn-aging-soa" data-cust="${c.CustomerID}">View SOA</button></td>` : ''}
+                      ${canSeeSoa ? `<td class="text-right"><div class="action-btns"><button class="btn btn-xs btn-secondary btn-aging-soa" data-cust="${c.CustomerID}">View SOA</button></div></td>` : ''}
                     </tr>
-                  `).join('') : '<tr><td colspan="9"><div class="empty-state">No open receivables.</div></td></tr>'}
+                  `).join('') : `<tr><td colspan="${canSeeSoa ? 9 : 8}"><div class="empty-state">No open receivables.</div></td></tr>`}
                 </tbody>
                 ${customerRows.length ? `
                   <tfoot>
@@ -871,6 +948,7 @@
             c.Bucket61To90.toFixed(2), c.BucketOver90.toFixed(2), c.TotalOpen.toFixed(2)
           ])
         );
+        kb.toast('Receivables Aging CSV exported (Excel UTF-8 BOM ready).', 'success');
       });
     }
 
@@ -929,7 +1007,7 @@
           const soa = await kb.api('GET', `/receivables/soa/${custId}`);
           state.soaData = soa;
           const html = buildPrintableSoaHtml(soa);
-          previewWrap.innerHTML = `<div style="border:1px solid var(--border-strong);border-radius:8px;overflow:hidden;">${html}</div>`;
+          previewWrap.innerHTML = `<div style="border:1px solid var(--border-strong);border-radius:8px;overflow:hidden;background:#FFFFFF;">${html}</div>`;
           printBtn.disabled = false;
           printBtn.onclick = () => {
             const name = soa.customer?.CustomerCode || custId;
