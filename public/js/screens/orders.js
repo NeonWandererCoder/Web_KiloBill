@@ -939,7 +939,7 @@
         return '<span class="variance-badge is-match">Exact Match &#10003;</span>';
       }
       if (verVal !== '' && verVal !== null && !isFlagged) {
-        return `<span class="variance-badge is-match">Resolved (${diff > 0 ? '+' : ''}${kb.fmtNum(diff, 3)} kg) &#10003;</span>`;
+        return `<span class="variance-badge is-match">Verified: ${kb.fmtNum(verVal, 3)} kg &#10003;</span><div class="text-xs text-muted mt-1">DR vs Reported: ${diff > 0 ? '+' : ''}${kb.fmtNum(diff, 3)} kg</div>`;
       }
       return `<span class="variance-badge is-mismatch">Mismatch: ${diff > 0 ? '+' : ''}${kb.fmtNum(diff, 3)} kg &#9888;</span>`;
     }
@@ -1161,6 +1161,13 @@
             if (!(verifiedKg > 0)) {
               kb.toast('Final Verified Kg must be greater than 0.', 'warning');
               return;
+            }
+            const reported = Number(row.dataset.reported);
+            if (reported > 0 && Math.abs(verifiedKg - reported) / reported > 0.25) {
+              const proceed = window.confirm(
+                `Sanity Check: Final Verified Weight (${verifiedKg.toFixed(3)} kg) differs by more than 25% from Warehouse Reported Weight (${reported.toFixed(3)} kg).\n\nNote: Enter the FULL final billed weight in kg (e.g. ${reported.toFixed(3)}), NOT the difference.\n\nSave ${verifiedKg.toFixed(3)} kg anyway?`
+              );
+              if (!proceed) return;
             }
             itemPayload.verifiedKg = verifiedKg;
           }

@@ -155,15 +155,33 @@
       <form id="force-pwd-form" class="auth-form" novalidate>
         <div class="form-group">
           <label for="force-current-pwd" class="form-label">Current / Temporary Password</label>
-          <input id="force-current-pwd" type="password" class="form-control" required autocomplete="current-password" />
+          <div class="password-input-wrap">
+            <input id="force-current-pwd" type="password" class="form-control" required autocomplete="current-password" />
+            <button type="button" class="password-toggle-btn" data-toggle-pwd="force-current-pwd" aria-label="Show password" aria-pressed="false" title="Show password">
+              <svg class="icon-eye-open" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+              <svg class="icon-eye-closed hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+            </button>
+          </div>
         </div>
         <div class="form-group">
           <label for="force-new-pwd" class="form-label">New Password (minimum 8 characters)</label>
-          <input id="force-new-pwd" type="password" class="form-control" required minlength="8" autocomplete="new-password" />
+          <div class="password-input-wrap">
+            <input id="force-new-pwd" type="password" class="form-control" required minlength="8" autocomplete="new-password" />
+            <button type="button" class="password-toggle-btn" data-toggle-pwd="force-new-pwd" aria-label="Show password" aria-pressed="false" title="Show password">
+              <svg class="icon-eye-open" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+              <svg class="icon-eye-closed hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+            </button>
+          </div>
         </div>
         <div class="form-group">
           <label for="force-confirm-pwd" class="form-label">Confirm New Password</label>
-          <input id="force-confirm-pwd" type="password" class="form-control" required minlength="8" autocomplete="new-password" />
+          <div class="password-input-wrap">
+            <input id="force-confirm-pwd" type="password" class="form-control" required minlength="8" autocomplete="new-password" />
+            <button type="button" class="password-toggle-btn" data-toggle-pwd="force-confirm-pwd" aria-label="Show password" aria-pressed="false" title="Show password">
+              <svg class="icon-eye-open" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+              <svg class="icon-eye-closed hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+            </button>
+          </div>
         </div>
         <div class="force-pwd-actions">
           <button type="button" id="force-pwd-logout-btn" class="btn btn-secondary">Sign Out</button>

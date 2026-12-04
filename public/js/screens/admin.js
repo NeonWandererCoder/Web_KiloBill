@@ -593,7 +593,7 @@
                   <button type="button" class="btn btn-outline btn-xs" data-view-trend="${p.ItemID}" title="Open price history chart and ledger modal">
                     ${MINI_TREND_ICON} View Trend
                   </button>
-                  ${isAdmin ? `<button type="button" class="btn btn-primary btn-xs" data-update-price="${p.ItemID}">New Price</button>` : ''}
+                  ${isAdmin ? `<button type="button" class="btn btn-primary btn-xs" data-update-price="${p.ItemID}" title="Quick-update approved per-kilo rate for ${kb.esc(p.ItemCode)}">Update Rate</button>` : ''}
                 </div>
               </td>
             </tr>
@@ -1375,7 +1375,7 @@
       <div id="users-screen">
         <div class="screen-guide-bar">
           <div class="screen-guide-text">
-            <strong>Staff Accounts &amp; 4-Role Access Control:</strong> Manage Mayer Steel Pipe Corp. staff accounts across Admin, Billing, Accounting, and Warehouse roles. New accounts and password resets automatically enforce personal password setup on next sign-in.
+            <strong>Staff Accounts &amp; 4-Role Access Control:</strong> Manage Mayer Steel Pipe Corp. staff accounts across Admin, Billing, Accounting, and Warehouse roles. Accounts are <strong>deactivated—never deleted</strong>—to preserve 12-table financial &amp; audit history (REQ063).
           </div>
           <div class="screen-guide-badges">
             <span class="req-pill">REQ062–REQ066</span>
@@ -1747,11 +1747,12 @@
                     <th>Table</th>
                     <th>Record ID</th>
                     <th>Action</th>
+                    <th>Change Details</th>
                     <th class="text-right">Before / After Diff</th>
                   </tr>
                 </thead>
                 <tbody id="aud-tbody">
-                  <tr><td colspan="7" class="text-center text-muted" style="padding:28px;">Loading audit ledger...</td></tr>
+                  <tr><td colspan="8" class="text-center text-muted" style="padding:28px;">Loading audit ledger...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1827,8 +1828,48 @@
       });
     }
 
+    function summarizeAuditRow(row) {
+      const tryParse = (v) => {
+        if (!v) return null;
+        if (typeof v === 'object') return v;
+        try { return JSON.parse(String(v)); } catch (_) { return null; }
+      };
+      const oldObj = tryParse(row.OldValue);
+      const newObj = tryParse(row.NewValue);
+      const act = String(row.ActionType || '').toLowerCase();
+
+      if (act === 'update' && oldObj && newObj) {
+        const changes = [];
+        const keys = Array.from(new Set([...Object.keys(oldObj), ...Object.keys(newObj)]));
+        for (const k of keys) {
+          if (['PasswordHash', 'CreatedAt', 'LastLoginAt'].includes(k)) continue;
+          const ov = oldObj[k];
+          const nv = newObj[k];
+          if (JSON.stringify(ov) !== JSON.stringify(nv)) {
+            changes.push(`${k}: ${ov ?? '—'} → ${nv ?? '—'}`);
+          }
+          if (changes.length >= 3) break;
+        }
+        if (changes.length) return changes.join(' · ');
+      }
+      const src = newObj || oldObj;
+      if (src && typeof src === 'object') {
+        const parts = [];
+        const pickKeys = ['OrderNo', 'InvoiceNo', 'MemoNo', 'ReceiptNo', 'BatchNo', 'CustomerName', 'Username', 'ItemCode', 'PricePerKg', 'TotalAmount', 'Amount', 'AmountReceived', 'WithholdingTax', 'QuantityKg', 'Status', 'Action', 'Reason', 'IsActive', 'MustChangePassword'];
+        for (const k of pickKeys) {
+          if (src[k] !== undefined && src[k] !== null && src[k] !== '') {
+            const val = typeof src[k] === 'object' ? JSON.stringify(src[k]) : String(src[k]);
+            parts.push(`${k}: ${val.length > 42 ? val.slice(0, 42) + '…' : val}`);
+            if (parts.length >= 3) break;
+          }
+        }
+        if (parts.length) return parts.join(' · ');
+      }
+      return `${row.ActionType} on ${row.TableName} #${row.RecordID}`;
+    }
+
     async function loadLogs() {
-      tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted" style="padding:24px;">Loading...</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="text-center text-muted" style="padding:24px;">Loading...</td></tr>`;
       const qs = new URLSearchParams();
       if (state.tableName) qs.set('tableName', state.tableName);
       if (state.actionType) qs.set('actionType', state.actionType);
@@ -1840,7 +1881,7 @@
       state.logs = Array.isArray(res) ? res : (res.logs || []);
 
       if (!state.logs.length) {
-        tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted" style="padding:28px;">No audit records match your filters.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="text-center text-muted" style="padding:28px;">No audit records match your filters.</td></tr>`;
         return;
       }
 
@@ -1855,6 +1896,7 @@
           <td class="mono font-semibold text-navy">${kb.esc(row.TableName)}</td>
           <td class="mono num">#${row.RecordID}</td>
           <td>${kb.statusBadge(row.ActionType)}</td>
+          <td class="text-xs" style="max-width:300px;color:#334155;">${kb.esc(summarizeAuditRow(row))}</td>
           <td class="text-right">
             <div class="action-btns">
               <button type="button" class="btn btn-outline btn-xs" data-view-diff="${row.AuditID}">View JSON Diff</button>

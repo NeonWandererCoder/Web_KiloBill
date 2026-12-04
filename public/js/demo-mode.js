@@ -2397,7 +2397,7 @@
       sql = 'SELECT ItemID, ItemCode, ItemName, PricePerKg, EffectiveDate, ApprovedByName FROM dbo.vw_CurrentPriceList ORDER BY ItemCode ASC;';
       summary = 'Showing ' + rows.length + ' active approved per-kilo steel price(s) from vw_CurrentPriceList.';
       linkTarget = { type: 'item', idField: 'ItemID' };
-    } else if (/(mismatch|discrepancy|flagged|release|verify)/i.test(ql)) {
+    } else if (/(mismatch|discrepancy|flagged|variance|magkaiba|hindi\s+tugma|timbang)/i.test(ql)) {
       if (!canSee.orders) {
         return resp(200, { wasExecuted: false, summary: 'Order and release verification views are restricted to Billing Clerk and Admin / Management.', sql: null, columns: [], rows: [], linkTarget: null });
       }
@@ -3146,6 +3146,10 @@
         if (!cust) return resp(400, { error: 'Active customer is required.' });
         const orderDate = String(pick(b, 'OrderDate', 'orderDate') || todayIso()).slice(0, 10);
         const fulfillmentType = pick(b, 'FulfillmentType', 'fulfillmentType') || 'Delivery';
+        const orderCheck = st.CustomerOrder.find((o) => o.OrderID === wr.OrderID);
+        if (orderCheck && orderCheck.Status === 'Invoiced') {
+          return resp(403, { error: 'Cannot modify verification weights after an invoice has been issued (REQ032).' });
+        }
         const itemsIn = Array.isArray(b.items) ? b.items : [];
         if (!itemsIn.length) return resp(400, { error: 'At least one steel item is required.' });
 
@@ -3312,6 +3316,10 @@
         if (deny) return deny;
         const orderId = Number(pick(b, 'OrderID', 'orderId'));
         const drNo = String(pick(b, 'DeliveryReceiptNo', 'deliveryReceiptNo') || '').trim() || null;
+        const orderCheck = st.CustomerOrder.find((o) => o.OrderID === wr.OrderID);
+        if (orderCheck && orderCheck.Status === 'Invoiced') {
+          return resp(403, { error: 'Cannot modify verification weights after an invoice has been issued (REQ032).' });
+        }
         const itemsIn = Array.isArray(b.items) ? b.items : [];
         const order = st.CustomerOrder.find((o) => o.OrderID === orderId);
         if (!order || order.Status !== 'Pending') return resp(400, { error: 'Only Pending orders can be released.' });
@@ -3360,6 +3368,10 @@
         const releaseId = Number(match[1]);
         const wr = st.WarehouseRelease.find((x) => x.ReleaseID === releaseId);
         if (!wr) return resp(404, { error: 'Warehouse release not found.' });
+        const orderCheck = st.CustomerOrder.find((o) => o.OrderID === wr.OrderID);
+        if (orderCheck && orderCheck.Status === 'Invoiced') {
+          return resp(403, { error: 'Cannot modify verification weights after an invoice has been issued (REQ032).' });
+        }
         const itemsIn = Array.isArray(b.items) ? b.items : [];
         let mismatches = 0;
         const billingRole = st.Role.find((r) => r.RoleName === ROLES.BILLING);
@@ -3962,6 +3974,10 @@
         const cid = pick(b, 'CustomerID', 'customerId') ? Number(pick(b, 'CustomerID', 'customerId')) : null;
         const cust = cid ? st.Customer.find((c) => c.CustomerID === cid && c.IsActive) : null;
         if (paymentMethod === 'Credit' && !cust) return resp(400, { error: 'A registered active customer is required for Credit POS sales.' });
+        const orderCheck = st.CustomerOrder.find((o) => o.OrderID === wr.OrderID);
+        if (orderCheck && orderCheck.Status === 'Invoiced') {
+          return resp(403, { error: 'Cannot modify verification weights after an invoice has been issued (REQ032).' });
+        }
         const itemsIn = Array.isArray(b.items) ? b.items : [];
         if (!itemsIn.length) return resp(400, { error: 'At least one item is required.' });
 
@@ -4408,39 +4424,84 @@
         const items = st.SteelItem.filter((s) => s.IsActive).map((s) => {
           const cat = st.ItemCategory.find((c) => c.CategoryID === s.CategoryID) || {};
           const pr = getActivePriceForDate(st, s.ItemID, today);
-          const activeB = st.StockBatch.filter((x) => x.ItemID === s.ItemID && Number(x.RemainingKg) > 0);
+          const activeB = st.StockBatch.filter((x) => x.ItemID === s.ItemID && Number(x.RemainingKg) > 0)
+            .sort((a, b) => String(a.DateRecorded).localeCompare(String(b.DateRecorded)));
           const rate = pr ? Number(pr.PricePerKg) : 0;
+          const isLow = Number(s.StockKg) <= Number(s.ReorderLevelKg);
           return {
             ...s,
             CategoryName: cat.CategoryName || '',
-            StockStatus: Number(s.StockKg) <= Number(s.ReorderLevelKg) ? 'Low Stock' : 'In Stock',
+            StockStatus: isLow ? 'Low Stock' : 'In Stock',
+            IsLowStock: isLow,
             ActiveBatchCount: activeB.length,
+            OldestActiveBatchDate: activeB[0] ? activeB[0].DateRecorded : null,
             TotalBatchRemainingKg: round3(activeB.reduce((sum, x) => sum + Number(x.RemainingKg), 0)),
             CurrentPricePerKg: rate,
             EstimatedStockValue: round2(Number(s.StockKg) * rate)
           };
-        });
-        const recentMovements = st.InventoryMovement.slice(-20).reverse().map((mv) => {
+        }).sort((a, b) => (a.IsLowStock === b.IsLowStock ? a.ItemCode.localeCompare(b.ItemCode) : (a.IsLowStock ? -1 : 1)));
+
+        const lowStockAlerts = items.filter((i) => i.StockStatus === 'Low Stock');
+        const totalStockKg = round3(items.reduce((s, i) => s + Number(i.StockKg), 0));
+        const activeBatchCount = items.reduce((s, i) => s + i.ActiveBatchCount, 0);
+        const estimatedInventoryValue = round2(items.reduce((s, i) => s + i.EstimatedStockValue, 0));
+
+        const movMap = new Map();
+        for (const mv of st.InventoryMovement) {
+          if (!movMap.has(mv.MovementType)) {
+            movMap.set(mv.MovementType, { MovementType: mv.MovementType, MovementCount: 0, NetQuantityKg: 0, AbsQuantityKg: 0 });
+          }
+          const e = movMap.get(mv.MovementType);
+          e.MovementCount += 1;
+          e.NetQuantityKg = round3(e.NetQuantityKg + Number(mv.QuantityKg || 0));
+          e.AbsQuantityKg = round3(e.AbsQuantityKg + Math.abs(Number(mv.QuantityKg || 0)));
+        }
+        const movementSummary = Array.from(movMap.values()).sort((a, b) => b.MovementCount - a.MovementCount);
+
+        const recentMovements = st.InventoryMovement.slice(-50).reverse().map((mv) => {
           const s = st.SteelItem.find((i) => i.ItemID === mv.ItemID) || {};
           const sb = mv.BatchID ? st.StockBatch.find((x) => x.BatchID === mv.BatchID) : null;
           return { ...mv, ItemCode: s.ItemCode || '', ItemName: s.ItemName || '', BatchNo: sb ? sb.BatchNo : null, MovedByName: getUserName(st, mv.MovedBy) };
         });
+
         return resp(200, {
           summary: {
+            totalActiveItems: items.length,
             totalItems: items.length,
-            lowStockCount: items.filter((i) => i.StockStatus === 'Low Stock').length,
-            totalStockKg: round3(items.reduce((s, i) => s + Number(i.StockKg), 0)),
-            totalStockValue: round2(items.reduce((s, i) => s + i.EstimatedStockValue, 0)),
-            activeBatchCount: items.reduce((s, i) => s + i.ActiveBatchCount, 0)
+            lowStockCount: lowStockAlerts.length,
+            totalStockKg,
+            activeBatchCount,
+            estimatedInventoryValue,
+            totalStockValue: estimatedInventoryValue
           },
           items,
+          lowStockAlerts,
+          stockChart: items.map((i) => ({
+            itemId: i.ItemID,
+            code: i.ItemCode,
+            name: i.ItemName,
+            stockKg: Number(i.StockKg || 0),
+            reorderLevelKg: Number(i.ReorderLevelKg || 0),
+            isLowStock: i.StockStatus === 'Low Stock'
+          })),
+          movementSummary,
           recentMovements
         });
       }
 
       /* ---------- AI ASSISTANT ---------- */
       if (m === 'GET' && path === '/api/ai/starters') {
-        return resp(200, { role: user.roleName, starters: AI_STARTERS[user.roleName] || AI_STARTERS[ROLES.ADMIN] });
+        const ROLE_VIEWS = {
+          [ROLES.ADMIN]: ['vw_AI_Admin', 'vw_AI_Invoices', 'vw_AI_Orders', 'vw_AI_Sales', 'vw_AI_Payments', 'vw_AI_Disputes', 'vw_AI_Inventory', 'vw_AI_StockBatches', 'vw_CurrentPriceList', 'vw_ReceivablesAging'],
+          [ROLES.BILLING]: ['vw_AI_Billing', 'vw_AI_Orders', 'vw_AI_Invoices', 'vw_AI_Sales', 'vw_AI_Inventory', 'vw_CurrentPriceList'],
+          [ROLES.ACCOUNTING]: ['vw_AI_Accounting', 'vw_AI_Invoices', 'vw_AI_Payments', 'vw_AI_Disputes', 'vw_ReceivablesAging'],
+          [ROLES.WAREHOUSE]: ['vw_AI_Warehouse', 'vw_AI_Inventory', 'vw_AI_StockBatches']
+        };
+        return resp(200, {
+          role: user.roleName,
+          allowedViews: ROLE_VIEWS[user.roleName] || [],
+          starters: AI_STARTERS[user.roleName] || AI_STARTERS[ROLES.ADMIN]
+        });
       }
 
       if (m === 'GET' && path === '/api/ai/history') {

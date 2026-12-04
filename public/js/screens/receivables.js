@@ -559,7 +559,14 @@
     }
 
     async function renderInvoicesTab() {
-      const statuses = ['Open', 'Overdue', 'Partially Paid', 'Unpaid', 'Paid', 'All'];
+      const statuses = [
+        { value: 'Open', label: 'All Unpaid', tip: 'Shows Overdue, Partially Paid & Unpaid invoices (excludes fully Paid)' },
+        { value: 'Overdue', label: 'Overdue', tip: 'Past due date with remaining balance > ₱0' },
+        { value: 'Partially Paid', label: 'Partially Paid', tip: 'Partial payments or credits applied, balance still remaining' },
+        { value: 'Unpaid', label: 'Unpaid', tip: 'Not yet past due with zero payments applied' },
+        { value: 'Paid', label: 'Paid', tip: 'Fully settled invoices (₱0.00 remaining)' },
+        { value: 'All', label: 'All Invoices', tip: 'Includes every invoice (Paid + Unpaid history)' }
+      ];
       contentEl.innerHTML = `
         <div class="card">
           <div class="card-header">
@@ -567,7 +574,7 @@
               <input type="text" id="rec-search" class="search-input" value="${kb.esc(state.q)}" placeholder="Search invoice no, customer..." />
               <div class="filter-pills" id="rec-status-pills">
                 ${statuses.map((st) => `
-                  <button class="pill-btn ${state.statusFilter === st ? 'active' : ''}" data-status="${st}">${st}</button>
+                  <button class="pill-btn ${state.statusFilter === st.value ? 'active' : ''}" data-status="${st.value}" title="${kb.esc(st.tip)}">${st.label}</button>
                 `).join('')}
               </div>
             </div>

@@ -526,15 +526,33 @@
           <div id="self-pwd-err" class="alert alert-danger hidden"></div>
           <div class="form-group">
             <label class="form-label" for="self-cur-pwd">Current Password <span class="req">*</span></label>
-            <input id="self-cur-pwd" type="password" class="form-control" required autocomplete="current-password" />
+            <div class="password-input-wrap">
+              <input id="self-cur-pwd" type="password" class="form-control" required autocomplete="current-password" />
+              <button type="button" class="password-toggle-btn" data-toggle-pwd="self-cur-pwd" aria-label="Show password" aria-pressed="false" title="Show password">
+                <svg class="icon-eye-open" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                <svg class="icon-eye-closed hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+              </button>
+            </div>
           </div>
           <div class="form-group">
             <label class="form-label" for="self-new-pwd">New Password (min 8 chars) <span class="req">*</span></label>
-            <input id="self-new-pwd" type="password" class="form-control" required minlength="8" autocomplete="new-password" />
+            <div class="password-input-wrap">
+              <input id="self-new-pwd" type="password" class="form-control" required minlength="8" autocomplete="new-password" />
+              <button type="button" class="password-toggle-btn" data-toggle-pwd="self-new-pwd" aria-label="Show password" aria-pressed="false" title="Show password">
+                <svg class="icon-eye-open" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                <svg class="icon-eye-closed hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+              </button>
+            </div>
           </div>
           <div class="form-group">
             <label class="form-label" for="self-cnf-pwd">Confirm New Password <span class="req">*</span></label>
-            <input id="self-cnf-pwd" type="password" class="form-control" required minlength="8" autocomplete="new-password" />
+            <div class="password-input-wrap">
+              <input id="self-cnf-pwd" type="password" class="form-control" required minlength="8" autocomplete="new-password" />
+              <button type="button" class="password-toggle-btn" data-toggle-pwd="self-cnf-pwd" aria-label="Show password" aria-pressed="false" title="Show password">
+                <svg class="icon-eye-open" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                <svg class="icon-eye-closed hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+              </button>
+            </div>
           </div>
         </form>
       `,
@@ -1354,22 +1372,31 @@
       });
     }
 
-    // Show / Hide password toggle
+    // Show / Hide password toggle (Login + Force Password Change + Change Password modal)
+    function bindPasswordToggleButton(btn, inputEl) {
+      if (!btn || !inputEl) return;
+      const showPlain = inputEl.type === 'password';
+      inputEl.type = showPlain ? 'text' : 'password';
+      btn.setAttribute('aria-label', showPlain ? 'Hide password' : 'Show password');
+      btn.setAttribute('title', showPlain ? 'Hide password' : 'Show password');
+      btn.setAttribute('aria-pressed', String(showPlain));
+      const eyeOpen = btn.querySelector('.icon-eye-open');
+      const eyeClosed = btn.querySelector('.icon-eye-closed');
+      if (eyeOpen) eyeOpen.classList.toggle('hidden', showPlain);
+      if (eyeClosed) eyeClosed.classList.toggle('hidden', !showPlain);
+    }
+
     const togglePwdBtn = document.getElementById('toggle-login-pwd');
     const loginPwdInput = document.getElementById('login-password');
     if (togglePwdBtn && loginPwdInput) {
-      togglePwdBtn.addEventListener('click', () => {
-        const showPlain = loginPwdInput.type === 'password';
-        loginPwdInput.type = showPlain ? 'text' : 'password';
-        togglePwdBtn.setAttribute('aria-label', showPlain ? 'Hide password' : 'Show password');
-        togglePwdBtn.setAttribute('title', showPlain ? 'Hide password' : 'Show password');
-        togglePwdBtn.setAttribute('aria-pressed', String(showPlain));
-        const eyeOpen = togglePwdBtn.querySelector('.icon-eye-open');
-        const eyeClosed = togglePwdBtn.querySelector('.icon-eye-closed');
-        if (eyeOpen) eyeOpen.classList.toggle('hidden', showPlain);
-        if (eyeClosed) eyeClosed.classList.toggle('hidden', !showPlain);
-      });
+      togglePwdBtn.addEventListener('click', () => bindPasswordToggleButton(togglePwdBtn, loginPwdInput));
     }
+    document.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-toggle-pwd]');
+      if (!btn) return;
+      const targetInput = document.getElementById(btn.getAttribute('data-toggle-pwd'));
+      bindPasswordToggleButton(btn, targetInput);
+    });
 
     // Force Password Change Form
     const forceForm = document.getElementById('force-pwd-form');

@@ -3165,3 +3165,9 @@ textarea.form-control {
     grid-template-columns: 1fr;
   }
 }
+
+/* Suppress Microsoft Edge / IE native password reveal & clear icons to prevent duplicate eye toggles */
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear {
+  display: none !important;
+}
