@@ -25,6 +25,42 @@ function round2(n) {
   return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 }
 
+function parseBool(val, defaultVal = false) {
+  if (val === undefined || val === null || val === '') return defaultVal;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  const s = String(val).trim().toLowerCase();
+  if (['1', 'true', 'yes', 'y'].includes(s)) return true;
+  if (['0', 'false', 'no', 'n'].includes(s)) return false;
+  return defaultVal;
+}
+
+/**
+ * Compute 12% VAT-Inclusive breakdown (V8, V10):
+ * Gross = LineTotalSum + ChargesTotal.
+ * If VAT-exempt: VATRate = 0, Subtotal = Gross, VATAmount = 0, TotalAmount = Gross.
+ * Else: VATRate = 12, Subtotal (VatableSales) = ROUND(Gross / 1.12, 2), VATAmount = ROUND(Gross - Subtotal, 2), TotalAmount = Gross.
+ */
+function computeVatInclusive(grossAmount, isVatExempt) {
+  const gross = round2(grossAmount);
+  if (isVatExempt) {
+    return {
+      vatRate: 0.0,
+      subtotal: gross,
+      vatAmount: 0.0,
+      totalAmount: gross,
+    };
+  }
+  const subtotal = round2(gross / 1.12);
+  const vatAmount = round2(gross - subtotal);
+  return {
+    vatRate: 12.0,
+    subtotal,
+    vatAmount,
+    totalAmount: gross,
+  };
+}
+
 function todayIsoDate() {
   const d = new Date();
   const y = d.getFullYear();
@@ -45,7 +81,7 @@ function getSqlErrorNumber(err) {
 function handleError(res, err, fallbackMsg) {
   const num = getSqlErrorNumber(err);
   if (num === 2627 || num === 2601) {
-    return res.status(409).json({ error: 'This order or sale has already been invoiced.' });
+    return res.status(409).json({ error: 'This delivery receipt or sale has already been invoiced.' });
   }
   if (num === 50010 || num === 50011) {
     return res.status(403).json({
@@ -125,13 +161,17 @@ router.get(
           b.CustomerName,
           b.TIN,
           c.CreditTermDays,
+          c.CreditLimit,
           c.IsVATExempt,
           b.OrderID,
           o.OrderNo,
+          b.ReleaseID,
+          b.DeliveryReceiptNo,
+          b.DRDate,
           b.SaleID,
           s.ReceiptNo,
           CASE WHEN b.OrderID IS NOT NULL THEN N'CustomerOrder' ELSE N'POS Credit Sale' END AS SourceType,
-          COALESCE(o.OrderNo, s.ReceiptNo) AS SourceReferenceNo,
+          COALESCE(b.DeliveryReceiptNo, o.OrderNo, s.ReceiptNo) AS SourceReferenceNo,
           b.InvoiceDate,
           b.DueDate,
           b.Subtotal,
@@ -139,6 +179,8 @@ router.get(
           b.VATRate,
           b.VATAmount,
           b.TotalAmount,
+          b.InvoiceWithholdingTax,
+          b.PaymentWithholdingTotal,
           b.PaidTotal,
           b.WithholdingTotal,
           b.CreditMemoTotal,
@@ -161,6 +203,7 @@ router.get(
             OR b.InvoiceNo LIKE N'%' + @Query + N'%'
             OR b.CustomerName LIKE N'%' + @Query + N'%'
             OR b.CustomerCode LIKE N'%' + @Query + N'%'
+            OR b.DeliveryReceiptNo LIKE N'%' + @Query + N'%'
             OR o.OrderNo LIKE N'%' + @Query + N'%'
             OR s.ReceiptNo LIKE N'%' + @Query + N'%'
           )
@@ -181,6 +224,12 @@ router.get(
         overdueCount: invoices.filter((i) => i.PaymentStatus === 'Overdue').length,
         totalInvoiced: round2(invoices.reduce((s, i) => s + Number(i.TotalAmount || 0), 0)),
         totalPaid: round2(invoices.reduce((s, i) => s + Number(i.PaidTotal || 0), 0)),
+        totalInvoiceWithholding: round2(
+          invoices.reduce((s, i) => s + Number(i.InvoiceWithholdingTax || 0), 0)
+        ),
+        totalPaymentWithholding: round2(
+          invoices.reduce((s, i) => s + Number(i.PaymentWithholdingTotal || 0), 0)
+        ),
         totalWithholding: round2(invoices.reduce((s, i) => s + Number(i.WithholdingTotal || 0), 0)),
         totalCreditMemos: round2(invoices.reduce((s, i) => s + Number(i.CreditMemoTotal || 0), 0)),
         totalDebitMemos: round2(invoices.reduce((s, i) => s + Number(i.DebitMemoTotal || 0), 0)),
@@ -201,125 +250,169 @@ router.get(
   }
 );
 
-// GET /api/invoices/ready-orders (Billing Clerk ONLY)
+// Shared handler for GET /api/invoices/ready-to-invoice (and legacy alias /ready-orders)
+// V15: Returns verified, uninvoiced WarehouseReleases (1 Sales Invoice per DR)
+async function handleReadyToInvoice(req, res) {
+  try {
+    const releasesRes = await db.query(`
+      WITH ReleaseVerification AS (
+        SELECT
+          wr.ReleaseID,
+          COUNT(ri.ReleaseItemID) AS ReleaseItemCount,
+          SUM(CASE WHEN ri.VerifiedKg IS NOT NULL AND ri.VerifiedKg > 0 AND ri.IsFlagged = 0 THEN 1 ELSE 0 END) AS VerifiedCount,
+          SUM(CASE WHEN ri.IsFlagged = 1 THEN 1 ELSE 0 END) AS FlaggedCount
+        FROM dbo.WarehouseRelease AS wr
+        INNER JOIN dbo.ReleaseItem AS ri ON ri.ReleaseID = wr.ReleaseID
+        GROUP BY wr.ReleaseID
+      ),
+      OrderReleaseTotals AS (
+        SELECT
+          OrderID,
+          COUNT(*) AS TotalReleasesOnOrder
+        FROM dbo.WarehouseRelease
+        GROUP BY OrderID
+      )
+      SELECT
+        wr.ReleaseID,
+        wr.DeliveryReceiptNo,
+        wr.ReleaseDate,
+        CONVERT(VARCHAR(10), CAST(wr.ReleaseDate AS DATE), 23) AS DRDate,
+        CONVERT(VARCHAR(10), DATEADD(DAY, c.CreditTermDays, CAST(wr.ReleaseDate AS DATE)), 23) AS SuggestedDueDate,
+        wr.ReleasedBy,
+        ru.FullName AS ReleasedByName,
+        o.OrderID,
+        o.OrderNo,
+        o.OrderDate,
+        o.FulfillmentType,
+        o.[Status],
+        o.[Status] AS OrderStatus,
+        o.ConfirmedAt,
+        o.CustomerID,
+        c.CustomerCode,
+        c.CustomerName,
+        c.[Address] AS CustomerAddress,
+        c.TIN AS CustomerTIN,
+        c.CreditTermDays,
+        c.CreditLimit,
+        c.IsVATExempt,
+        ISNULL(ort.TotalReleasesOnOrder, 1) AS TotalReleasesOnOrder
+      FROM dbo.WarehouseRelease AS wr
+      INNER JOIN dbo.CustomerOrder AS o ON o.OrderID = wr.OrderID
+      INNER JOIN dbo.Customer AS c ON c.CustomerID = o.CustomerID
+      INNER JOIN dbo.UserAccount AS ru ON ru.UserID = wr.ReleasedBy
+      INNER JOIN ReleaseVerification AS rv ON rv.ReleaseID = wr.ReleaseID
+      LEFT JOIN OrderReleaseTotals AS ort ON ort.OrderID = o.OrderID
+      LEFT JOIN dbo.Invoice AS inv ON inv.ReleaseID = wr.ReleaseID
+      WHERE o.[Status] <> N'Cancelled'
+        AND inv.InvoiceID IS NULL
+        AND rv.ReleaseItemCount > 0
+        AND rv.VerifiedCount = rv.ReleaseItemCount
+        AND rv.FlaggedCount = 0
+      ORDER BY CAST(wr.ReleaseDate AS DATE) ASC, wr.ReleaseID ASC
+    `);
+
+    const releases = releasesRes.recordset;
+    if (!releases.length) {
+      return res.json({ releases: [], orders: [] });
+    }
+
+    const linesRes = await db.query(`
+      SELECT
+        wr.ReleaseID,
+        wr.OrderID,
+        ri.ReleaseItemID,
+        ri.OrderItemID,
+        oi.ItemID,
+        s.ItemCode,
+        s.ItemName,
+        cat.CategoryName,
+        s.BillingUnit,
+        s.NominalSize,
+        s.ScheduleGauge,
+        s.EndType,
+        s.LengthM,
+        s.StandardWeightKg,
+        ri.BatchID,
+        sb.BatchNo,
+        oi.OrderedQty,
+        oi.DiscountPct,
+        ri.ReportedKg,
+        ri.DeliveryReceiptKg,
+        ri.VerifiedKg,
+        ri.VerifiedKg AS Quantity,
+        oi.PriceID,
+        p.UnitPrice AS ListUnitPrice,
+        CAST(ROUND(p.UnitPrice * (1.0 - (oi.DiscountPct / 100.0)), 2) AS DECIMAL(10,2)) AS UnitPrice,
+        p.EffectiveDate AS PriceEffectiveDate,
+        CAST(
+          ROUND(ri.VerifiedKg * ROUND(p.UnitPrice * (1.0 - (oi.DiscountPct / 100.0)), 2), 2)
+          AS DECIMAL(14,2)
+        ) AS LineTotal
+      FROM dbo.ReleaseItem AS ri
+      INNER JOIN dbo.WarehouseRelease AS wr ON wr.ReleaseID = ri.ReleaseID
+      INNER JOIN dbo.CustomerOrder AS o ON o.OrderID = wr.OrderID
+      INNER JOIN dbo.OrderItem AS oi ON oi.OrderItemID = ri.OrderItemID
+      INNER JOIN dbo.SteelItem AS s ON s.ItemID = oi.ItemID
+      INNER JOIN dbo.ItemCategory AS cat ON cat.CategoryID = s.CategoryID
+      INNER JOIN dbo.PriceList AS p ON p.PriceID = oi.PriceID
+      LEFT JOIN dbo.StockBatch AS sb ON sb.BatchID = ri.BatchID
+      LEFT JOIN dbo.Invoice AS inv ON inv.ReleaseID = wr.ReleaseID
+      WHERE o.[Status] <> N'Cancelled'
+        AND inv.InvoiceID IS NULL
+        AND ri.VerifiedKg IS NOT NULL
+        AND ri.VerifiedKg > 0
+        AND ri.IsFlagged = 0
+      ORDER BY wr.ReleaseID ASC, ri.ReleaseItemID ASC
+    `);
+
+    const linesByRelease = new Map();
+    for (const l of linesRes.recordset) {
+      if (!linesByRelease.has(l.ReleaseID)) linesByRelease.set(l.ReleaseID, []);
+      linesByRelease.get(l.ReleaseID).push(l);
+    }
+
+    const readyReleases = releases.map((r) => {
+      const lines = linesByRelease.get(r.ReleaseID) || [];
+      const grossTotal = round2(lines.reduce((s, l) => s + Number(l.LineTotal || 0), 0));
+      const vat = computeVatInclusive(grossTotal, Boolean(r.IsVATExempt));
+      const suggestedEwt1Pct = round2(vat.subtotal * 0.01);
+      const netCollectibleWithEwt = round2(vat.totalAmount - suggestedEwt1Pct);
+
+      return {
+        ...r,
+        lines,
+        items: lines,
+        GrossTotal: grossTotal,
+        Subtotal: vat.subtotal,
+        VatableSales: vat.subtotal,
+        VATRate: vat.vatRate,
+        VATAmount: vat.vatAmount,
+        TotalAmount: vat.totalAmount,
+        SuggestedEWT1Pct: suggestedEwt1Pct,
+        NetCollectibleWithEWT: netCollectibleWithEwt,
+      };
+    });
+
+    return res.json({ releases: readyReleases, orders: readyReleases });
+  } catch (err) {
+    return handleError(res, err, 'Failed to load verified delivery receipts ready for invoicing.');
+  }
+}
+
+// GET /api/invoices/ready-to-invoice (Billing Clerk, Admin / Management)
+router.get(
+  '/ready-to-invoice',
+  requireAuth,
+  requireRole('Billing Clerk', 'Admin / Management'),
+  handleReadyToInvoice
+);
+
+// GET /api/invoices/ready-orders (backward-compatible alias)
 router.get(
   '/ready-orders',
   requireAuth,
-  requireRole('Billing Clerk'),
-  async (req, res) => {
-    try {
-      const ordersRes = await db.query(`
-        WITH ReleaseVerification AS (
-          SELECT
-            wr.OrderID,
-            MAX(wr.DeliveryReceiptNo) AS DeliveryReceiptNo,
-            MAX(wr.ReleaseDate) AS ReleaseDate,
-            COUNT(ri.ReleaseItemID) AS ReleaseItemCount,
-            SUM(CASE WHEN ri.VerifiedKg IS NOT NULL AND ri.IsFlagged = 0 THEN 1 ELSE 0 END) AS VerifiedCount,
-            SUM(CASE WHEN ri.IsFlagged = 1 THEN 1 ELSE 0 END) AS FlaggedCount
-          FROM dbo.WarehouseRelease AS wr
-          INNER JOIN dbo.ReleaseItem AS ri ON ri.ReleaseID = wr.ReleaseID
-          GROUP BY wr.OrderID
-        )
-        SELECT
-          o.OrderID,
-          o.OrderNo,
-          o.OrderDate,
-          o.FulfillmentType,
-          o.[Status],
-          o.ConfirmedAt,
-          o.CustomerID,
-          c.CustomerCode,
-          c.CustomerName,
-          c.[Address] AS CustomerAddress,
-          c.TIN AS CustomerTIN,
-          c.CreditTermDays,
-          c.CreditLimit,
-          c.IsVATExempt,
-          rv.DeliveryReceiptNo,
-          rv.ReleaseDate
-        FROM dbo.CustomerOrder AS o
-        INNER JOIN dbo.Customer AS c ON c.CustomerID = o.CustomerID
-        INNER JOIN ReleaseVerification AS rv ON rv.OrderID = o.OrderID
-        LEFT JOIN dbo.Invoice AS inv ON inv.OrderID = o.OrderID
-        WHERE o.[Status] IN (N'Verified', N'Confirmed')
-          AND inv.InvoiceID IS NULL
-          AND rv.ReleaseItemCount > 0
-          AND rv.VerifiedCount = rv.ReleaseItemCount
-          AND rv.FlaggedCount = 0
-        ORDER BY o.OrderDate ASC, o.OrderID ASC
-      `);
-
-      const orders = ordersRes.recordset;
-      if (!orders.length) {
-        return res.json({ orders: [] });
-      }
-
-      const linesRes = await db.query(`
-        SELECT
-          wr.OrderID,
-          ri.ReleaseItemID,
-          ri.OrderItemID,
-          oi.ItemID,
-          s.ItemCode,
-          s.ItemName,
-          cat.CategoryName,
-          s.OuterDiameterMm,
-          s.WallThicknessMm,
-          s.LengthM,
-          ri.BatchID,
-          sb.BatchNo,
-          oi.OrderedKg,
-          ri.ReportedKg,
-          ri.DeliveryReceiptKg,
-          ri.VerifiedKg,
-          oi.PriceID,
-          p.PricePerKg,
-          p.EffectiveDate AS PriceEffectiveDate,
-          CAST(ROUND(ri.VerifiedKg * p.PricePerKg, 2) AS DECIMAL(14,2)) AS LineTotal
-        FROM dbo.ReleaseItem AS ri
-        INNER JOIN dbo.WarehouseRelease AS wr ON wr.ReleaseID = ri.ReleaseID
-        INNER JOIN dbo.CustomerOrder AS o ON o.OrderID = wr.OrderID
-        INNER JOIN dbo.OrderItem AS oi ON oi.OrderItemID = ri.OrderItemID
-        INNER JOIN dbo.SteelItem AS s ON s.ItemID = oi.ItemID
-        INNER JOIN dbo.ItemCategory AS cat ON cat.CategoryID = s.CategoryID
-        INNER JOIN dbo.PriceList AS p ON p.PriceID = oi.PriceID
-        LEFT JOIN dbo.StockBatch AS sb ON sb.BatchID = ri.BatchID
-        LEFT JOIN dbo.Invoice AS inv ON inv.OrderID = o.OrderID
-        WHERE o.[Status] IN (N'Verified', N'Confirmed')
-          AND inv.InvoiceID IS NULL
-          AND ri.VerifiedKg IS NOT NULL
-          AND ri.IsFlagged = 0
-        ORDER BY wr.OrderID ASC, ri.ReleaseItemID ASC
-      `);
-
-      const linesByOrder = new Map();
-      for (const l of linesRes.recordset) {
-        if (!linesByOrder.has(l.OrderID)) linesByOrder.set(l.OrderID, []);
-        linesByOrder.get(l.OrderID).push(l);
-      }
-
-      const readyOrders = orders.map((o) => {
-        const lines = linesByOrder.get(o.OrderID) || [];
-        const subtotal = round2(lines.reduce((s, l) => s + Number(l.LineTotal || 0), 0));
-        const vatRate = o.IsVATExempt ? 0 : 12;
-        const vatAmount = round2((subtotal * vatRate) / 100);
-        const totalAmount = round2(subtotal + vatAmount);
-        return {
-          ...o,
-          lines,
-          Subtotal: subtotal,
-          VATRate: vatRate,
-          VATAmount: vatAmount,
-          TotalAmount: totalAmount,
-        };
-      });
-
-      return res.json({ orders: readyOrders });
-    } catch (err) {
-      return handleError(res, err, 'Failed to load orders ready for invoicing.');
-    }
-  }
+  requireRole('Billing Clerk', 'Admin / Management'),
+  handleReadyToInvoice
 );
 
 // GET /api/invoices/:id
@@ -348,17 +441,18 @@ router.get(
           o.OrderNo,
           o.OrderDate,
           o.FulfillmentType,
+          wr.ReleaseDate,
           s.ReceiptNo,
           s.SaleDate,
           s.PaymentMethod AS SalePaymentMethod,
           CASE WHEN b.OrderID IS NOT NULL THEN N'CustomerOrder' ELSE N'POS Credit Sale' END AS SourceType,
-          COALESCE(o.OrderNo, s.ReceiptNo) AS SourceReferenceNo,
-          (SELECT TOP (1) wr.DeliveryReceiptNo FROM dbo.WarehouseRelease AS wr WHERE wr.OrderID = b.OrderID ORDER BY wr.ReleaseID DESC) AS DeliveryReceiptNo,
+          COALESCE(b.DeliveryReceiptNo, o.OrderNo, s.ReceiptNo) AS SourceReferenceNo,
           u.FullName AS IssuedByName
         FROM dbo.vw_InvoiceBalance AS b
         INNER JOIN dbo.Customer AS c ON c.CustomerID = b.CustomerID
         INNER JOIN dbo.UserAccount AS u ON u.UserID = b.IssuedBy
         LEFT JOIN dbo.CustomerOrder AS o ON o.OrderID = b.OrderID
+        LEFT JOIN dbo.WarehouseRelease AS wr ON wr.ReleaseID = b.ReleaseID
         LEFT JOIN dbo.Sale AS s ON s.SaleID = b.SaleID
         WHERE b.InvoiceID = @InvoiceID
         `,
@@ -379,25 +473,31 @@ router.get(
             s.ItemCode,
             s.ItemName,
             cat.CategoryName,
-            s.OuterDiameterMm,
-            s.WallThicknessMm,
+            s.BillingUnit,
+            s.NominalSize,
+            s.ScheduleGauge,
+            s.EndType,
             s.LengthM,
+            s.StandardWeightKg,
             il.ReleaseItemID,
             ri.BatchID,
             sb.BatchNo,
             ri.ReportedKg,
             ri.DeliveryReceiptKg,
             ri.VerifiedKg,
+            ISNULL(oi.DiscountPct, CAST(0.00 AS DECIMAL(5,2))) AS DiscountPct,
             il.PriceID,
+            p.UnitPrice AS ListUnitPrice,
             p.EffectiveDate AS PriceEffectiveDate,
-            il.QuantityKg,
-            il.PricePerKg,
+            il.Quantity,
+            il.UnitPrice,
             il.LineTotal
           FROM dbo.InvoiceLine AS il
           INNER JOIN dbo.SteelItem AS s ON s.ItemID = il.ItemID
           INNER JOIN dbo.ItemCategory AS cat ON cat.CategoryID = s.CategoryID
           INNER JOIN dbo.PriceList AS p ON p.PriceID = il.PriceID
           LEFT JOIN dbo.ReleaseItem AS ri ON ri.ReleaseItemID = il.ReleaseItemID
+          LEFT JOIN dbo.OrderItem AS oi ON oi.OrderItemID = ri.OrderItemID
           LEFT JOIN dbo.StockBatch AS sb ON sb.BatchID = ri.BatchID
           WHERE il.InvoiceID = @InvoiceID
           ORDER BY il.InvoiceLineID ASC
@@ -488,26 +588,50 @@ router.get(
   }
 );
 
-// POST /api/invoices (Billing Clerk ONLY — REQ019, REQ025–REQ032, REQ092)
+// POST /api/invoices (Billing Clerk ONLY — V8 VAT-Inclusive, V11 1% EWT, V15 1 Invoice per DR, V16 DueDate from DRDate)
 router.post(
   '/',
   requireAuth,
   requireRole('Billing Clerk'),
   async (req, res) => {
     try {
-      const orderId = Number(pick(req.body, 'orderId', 'OrderID'));
+      const rawReleaseId = pick(req.body, 'releaseId', 'ReleaseID');
+      const rawOrderId = pick(req.body, 'orderId', 'OrderID');
+      const requestedReleaseId =
+        rawReleaseId !== undefined && rawReleaseId !== null && String(rawReleaseId).trim() !== ''
+          ? Number(rawReleaseId)
+          : null;
+      const requestedOrderId =
+        rawOrderId !== undefined && rawOrderId !== null && String(rawOrderId).trim() !== ''
+          ? Number(rawOrderId)
+          : null;
+
       const invoiceDate =
         cleanStr(pick(req.body, 'invoiceDate', 'InvoiceDate'), 10) || todayIsoDate();
       const rawCharges = pick(req.body, 'charges', 'Charges') || [];
+      const applyEwt = parseBool(pick(req.body, 'applyEwt', 'applyEWT', 'ApplyEWT'), false);
+      const rawWht = pick(req.body, 'withholdingTax', 'WithholdingTax');
+      const hasExplicitWht =
+        rawWht !== undefined && rawWht !== null && String(rawWht).trim() !== '';
+      const explicitWht = hasExplicitWht ? round2(Number(rawWht)) : null;
 
-      if (!Number.isInteger(orderId) || orderId <= 0) {
-        return res.status(400).json({ error: 'Valid orderId is required.' });
+      if (requestedReleaseId === null && requestedOrderId === null) {
+        return res.status(400).json({ error: 'Either releaseId or orderId is required.' });
+      }
+      if (requestedReleaseId !== null && (!Number.isInteger(requestedReleaseId) || requestedReleaseId <= 0)) {
+        return res.status(400).json({ error: 'Invalid releaseId.' });
+      }
+      if (requestedOrderId !== null && (!Number.isInteger(requestedOrderId) || requestedOrderId <= 0)) {
+        return res.status(400).json({ error: 'Invalid orderId.' });
       }
       if (!/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate)) {
         return res.status(400).json({ error: 'InvoiceDate must be in YYYY-MM-DD format.' });
       }
       if (!Array.isArray(rawCharges)) {
         return res.status(400).json({ error: 'charges must be an array.' });
+      }
+      if (hasExplicitWht && (!Number.isFinite(explicitWht) || explicitWht < 0)) {
+        return res.status(400).json({ error: 'WithholdingTax must be a non-negative number.' });
       }
 
       const charges = rawCharges
@@ -532,55 +656,146 @@ router.post(
         });
 
       const created = await db.withTransaction(async (tx) => {
-        const orderRes = await tx.query(
+        // Resolve target ReleaseID (directly via releaseId, or single verified uninvoiced DR for orderId)
+        let targetReleaseId = requestedReleaseId;
+
+        if (targetReleaseId === null) {
+          const orderCheck = await tx.query(
+            `SELECT OrderID, OrderNo, [Status] FROM dbo.CustomerOrder WITH (UPDLOCK, ROWLOCK) WHERE OrderID = @OrderID`,
+            { OrderID: requestedOrderId }
+          );
+          if (!orderCheck.recordset.length) {
+            const err = new Error('Order not found.');
+            err.statusCode = 404;
+            throw err;
+          }
+          const ordRow = orderCheck.recordset[0];
+          if (ordRow.Status === 'Cancelled') {
+            const err = new Error(`Order ${ordRow.OrderNo} is cancelled and cannot be invoiced.`);
+            err.statusCode = 400;
+            throw err;
+          }
+          if (ordRow.Status === 'Pending') {
+            const err = new Error(`Order ${ordRow.OrderNo} has not been released by Warehouse Staff yet.`);
+            err.statusCode = 400;
+            throw err;
+          }
+
+          const relCandidates = await tx.query(
+            `
+            SELECT
+              wr.ReleaseID,
+              wr.DeliveryReceiptNo,
+              inv.InvoiceID AS ExistingInvoiceID,
+              COUNT(ri.ReleaseItemID) AS ItemCount,
+              SUM(CASE WHEN ri.VerifiedKg IS NOT NULL AND ri.VerifiedKg > 0 AND ri.IsFlagged = 0 THEN 1 ELSE 0 END) AS VerifiedCount,
+              SUM(CASE WHEN ri.IsFlagged = 1 THEN 1 ELSE 0 END) AS FlaggedCount
+            FROM dbo.WarehouseRelease AS wr
+            LEFT JOIN dbo.ReleaseItem AS ri ON ri.ReleaseID = wr.ReleaseID
+            LEFT JOIN dbo.Invoice AS inv ON inv.ReleaseID = wr.ReleaseID
+            WHERE wr.OrderID = @OrderID
+            GROUP BY wr.ReleaseID, wr.DeliveryReceiptNo, inv.InvoiceID
+            ORDER BY wr.ReleaseID ASC
+            `,
+            { OrderID: requestedOrderId }
+          );
+          const allRels = relCandidates.recordset;
+          if (!allRels.length) {
+            const err = new Error(
+              'Cannot issue invoice: no warehouse release exists for this order (REQ019).'
+            );
+            err.statusCode = 400;
+            throw err;
+          }
+
+          const uninvoicedRels = allRels.filter((r) => !r.ExistingInvoiceID);
+          if (!uninvoicedRels.length) {
+            const err = new Error(`All delivery receipts for Order ${ordRow.OrderNo} have already been invoiced.`);
+            err.statusCode = 409;
+            throw err;
+          }
+
+          const verifiedUninvoiced = uninvoicedRels.filter(
+            (r) =>
+              Number(r.ItemCount) > 0 &&
+              Number(r.VerifiedCount) === Number(r.ItemCount) &&
+              Number(r.FlaggedCount) === 0
+          );
+
+          if (verifiedUninvoiced.length > 1) {
+            const err = new Error(
+              `Order ${ordRow.OrderNo} has ${verifiedUninvoiced.length} verified uninvoiced delivery receipts. Specify releaseId to invoice one DR at a time (V15).`
+            );
+            err.statusCode = 400;
+            throw err;
+          }
+          if (verifiedUninvoiced.length === 0) {
+            const anyFlagged = uninvoicedRels.some((r) => Number(r.FlaggedCount) > 0);
+            const err = new Error(
+              anyFlagged
+                ? 'Cannot issue invoice: unresolved quantity/weight mismatches exist on this order (REQ019).'
+                : 'Cannot issue invoice: warehouse release still requires quantity/weight verification (REQ019).'
+            );
+            err.statusCode = 400;
+            throw err;
+          }
+
+          targetReleaseId = Number(verifiedUninvoiced[0].ReleaseID);
+        }
+
+        // Lock target WarehouseRelease & parent CustomerOrder
+        const relHeaderRes = await tx.query(
           `
           SELECT
-            o.OrderID,
+            wr.ReleaseID,
+            wr.OrderID,
+            wr.DeliveryReceiptNo,
+            wr.ReleaseDate,
+            CONVERT(VARCHAR(10), CAST(wr.ReleaseDate AS DATE), 23) AS DRDateStr,
             o.OrderNo,
             o.CustomerID,
-            o.[Status],
+            o.[Status] AS OrderStatus,
             c.CustomerCode,
             c.CustomerName,
             c.CreditTermDays,
             c.IsVATExempt,
             inv.InvoiceID AS ExistingInvoiceID
-          FROM dbo.CustomerOrder AS o WITH (UPDLOCK, ROWLOCK)
+          FROM dbo.WarehouseRelease AS wr WITH (UPDLOCK, ROWLOCK)
+          INNER JOIN dbo.CustomerOrder AS o WITH (UPDLOCK, ROWLOCK) ON o.OrderID = wr.OrderID
           INNER JOIN dbo.Customer AS c ON c.CustomerID = o.CustomerID
-          LEFT JOIN dbo.Invoice AS inv ON inv.OrderID = o.OrderID
-          WHERE o.OrderID = @OrderID
+          LEFT JOIN dbo.Invoice AS inv ON inv.ReleaseID = wr.ReleaseID
+          WHERE wr.ReleaseID = @ReleaseID
           `,
-          { OrderID: orderId }
+          { ReleaseID: targetReleaseId }
         );
 
-        if (!orderRes.recordset.length) {
-          const err = new Error('Order not found.');
+        if (!relHeaderRes.recordset.length) {
+          const err = new Error('Warehouse release (Delivery Receipt) not found.');
           err.statusCode = 404;
           throw err;
         }
-        const order = orderRes.recordset[0];
-        if (order.ExistingInvoiceID || order.Status === 'Invoiced') {
-          const err = new Error(`Order ${order.OrderNo} has already been invoiced.`);
+        const relHeader = relHeaderRes.recordset[0];
+        const orderId = Number(relHeader.OrderID);
+
+        if (requestedOrderId !== null && requestedOrderId !== orderId) {
+          const err = new Error(`ReleaseID ${targetReleaseId} does not belong to OrderID ${requestedOrderId}.`);
+          err.statusCode = 400;
+          throw err;
+        }
+        if (relHeader.ExistingInvoiceID) {
+          const err = new Error(
+            `Delivery Receipt ${relHeader.DeliveryReceiptNo || '#' + targetReleaseId} has already been invoiced.`
+          );
           err.statusCode = 409;
           throw err;
         }
-        if (order.Status === 'Cancelled') {
-          const err = new Error(`Order ${order.OrderNo} is cancelled and cannot be invoiced.`);
-          err.statusCode = 400;
-          throw err;
-        }
-        if (order.Status === 'Pending') {
-          const err = new Error(`Order ${order.OrderNo} has not been released by Warehouse Staff yet.`);
+        if (relHeader.OrderStatus === 'Cancelled') {
+          const err = new Error(`Order ${relHeader.OrderNo} is cancelled and cannot be invoiced.`);
           err.statusCode = 400;
           throw err;
         }
 
-        // Strict verification gate (REQ019): every OrderItem must have a verified, unflagged ReleaseItem
-        const orderItemsCountRes = await tx.query(
-          `SELECT COUNT(*) AS TotalOrderItems FROM dbo.OrderItem WHERE OrderID = @OrderID`,
-          { OrderID: orderId }
-        );
-        const totalOrderItems = Number(orderItemsCountRes.recordset[0]?.TotalOrderItems || 0);
-
+        // Strict verification gate (REQ019): every ReleaseItem on THIS DR must be verified and unflagged
         const releaseItemsRes = await tx.query(
           `
           SELECT
@@ -589,25 +804,31 @@ router.post(
             oi.ItemID,
             s.ItemCode,
             s.ItemName,
+            s.BillingUnit,
+            s.NominalSize,
+            s.ScheduleGauge,
+            s.EndType,
+            s.LengthM,
+            s.StandardWeightKg,
+            oi.DiscountPct,
             ri.VerifiedKg,
             ri.IsFlagged,
             oi.PriceID,
-            p.PricePerKg
+            p.UnitPrice AS ListUnitPrice
           FROM dbo.ReleaseItem AS ri
-          INNER JOIN dbo.WarehouseRelease AS wr ON wr.ReleaseID = ri.ReleaseID
           INNER JOIN dbo.OrderItem AS oi ON oi.OrderItemID = ri.OrderItemID
           INNER JOIN dbo.SteelItem AS s ON s.ItemID = oi.ItemID
           INNER JOIN dbo.PriceList AS p ON p.PriceID = oi.PriceID
-          WHERE wr.OrderID = @OrderID
+          WHERE ri.ReleaseID = @ReleaseID
           ORDER BY ri.ReleaseItemID ASC
           `,
-          { OrderID: orderId }
+          { ReleaseID: targetReleaseId }
         );
         const releaseItems = releaseItemsRes.recordset;
 
         if (!releaseItems.length) {
           const err = new Error(
-            'Cannot issue invoice: no warehouse release items exist for this order (REQ019).'
+            'Cannot issue invoice: no release items exist for this delivery receipt (REQ019).'
           );
           err.statusCode = 400;
           throw err;
@@ -616,7 +837,7 @@ router.post(
         const flagged = releaseItems.filter((ri) => Boolean(ri.IsFlagged));
         if (flagged.length) {
           const err = new Error(
-            `Cannot issue invoice: ${flagged.length} item(s) have unresolved weight mismatches (REQ019).`
+            `Cannot issue invoice: ${flagged.length} item(s) have unresolved quantity/weight mismatches (REQ019).`
           );
           err.statusCode = 400;
           throw err;
@@ -625,78 +846,104 @@ router.post(
         const unverified = releaseItems.filter((ri) => ri.VerifiedKg === null || Number(ri.VerifiedKg) <= 0);
         if (unverified.length) {
           const err = new Error(
-            `Cannot issue invoice: ${unverified.length} item(s) still need weight verification (REQ019).`
-          );
-          err.statusCode = 400;
-          throw err;
-        }
-
-        const coveredOrderItems = new Set(releaseItems.map((ri) => Number(ri.OrderItemID)));
-        if (coveredOrderItems.size < totalOrderItems) {
-          const err = new Error(
-            'Cannot issue invoice: not all order items have verified warehouse release records.'
+            `Cannot issue invoice: ${unverified.length} item(s) still need quantity/weight verification (REQ019).`
           );
           err.statusCode = 400;
           throw err;
         }
 
         const linePayloads = releaseItems.map((ri) => {
-          const qtyKg = Number(ri.VerifiedKg);
-          const pricePerKg = Number(ri.PricePerKg);
-          const lineTotal = round2(qtyKg * pricePerKg);
+          const quantity = Number(ri.VerifiedKg);
+          const discountPct = Number(ri.DiscountPct || 0);
+          const listUnitPrice = Number(ri.ListUnitPrice);
+          const unitPrice = round2(listUnitPrice * (1 - discountPct / 100));
+          const lineTotal = round2(quantity * unitPrice);
           return {
             itemId: ri.ItemID,
             itemCode: ri.ItemCode,
             itemName: ri.ItemName,
+            billingUnit: ri.BillingUnit,
+            nominalSize: ri.NominalSize,
+            scheduleGauge: ri.ScheduleGauge,
+            endType: ri.EndType,
+            lengthM: ri.LengthM,
+            standardWeightKg: ri.StandardWeightKg,
+            discountPct,
+            listUnitPrice,
             releaseItemId: ri.ReleaseItemID,
             priceId: ri.PriceID,
-            quantityKg: qtyKg,
-            pricePerKg,
+            quantity,
+            unitPrice,
             lineTotal,
           };
         });
 
-        const subtotal = round2(linePayloads.reduce((s, l) => s + l.lineTotal, 0));
+        const linesGross = round2(linePayloads.reduce((s, l) => s + l.lineTotal, 0));
         const chargesTotal = round2(charges.reduce((s, c) => s + c.amount, 0));
-        const vatRate = order.IsVATExempt ? 0.0 : 12.0;
-        const vatAmount = round2(((subtotal + chargesTotal) * vatRate) / 100);
-        const totalAmount = round2(subtotal + chargesTotal + vatAmount);
+        const grossTotal = round2(linesGross + chargesTotal);
 
+        // V8 / V10: 12% VAT-Inclusive extraction (or 0% for VAT-Exempt)
+        const vat = computeVatInclusive(grossTotal, Boolean(relHeader.IsVATExempt));
+
+        // V11: Optional 1% EWT (Goods) computed on VatableSales (Subtotal) per BIR rules
+        const withholdingTax = hasExplicitWht
+          ? explicitWht
+          : applyEwt
+          ? round2(vat.subtotal * 0.01)
+          : 0.0;
+
+        if (withholdingTax > vat.totalAmount) {
+          const err = new Error(
+            `WithholdingTax (PHP ${withholdingTax.toFixed(2)}) cannot exceed Invoice TotalAmount (PHP ${vat.totalAmount.toFixed(2)}).`
+          );
+          err.statusCode = 400;
+          throw err;
+        }
+
+        const drDateStr = relHeader.DRDateStr;
         const invoiceNo = await generateInvoiceNo(tx, invoiceDate);
 
+        // V16: DueDate = DATEADD(DAY, CreditTermDays, DRDate)
         const invInsert = await tx.query(
           `
           INSERT INTO dbo.Invoice (
-            InvoiceNo, CustomerID, OrderID, SaleID, InvoiceDate, DueDate,
-            Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, IssuedBy
+            InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID,
+            DRDate, InvoiceDate, DueDate,
+            Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy
           )
           OUTPUT INSERTED.*
           VALUES (
             @InvoiceNo,
             @CustomerID,
             @OrderID,
+            @ReleaseID,
             NULL,
+            CAST(@DRDate AS DATE),
             CAST(@InvoiceDate AS DATE),
-            DATEADD(DAY, @CreditTermDays, CAST(@InvoiceDate AS DATE)),
+            DATEADD(DAY, @CreditTermDays, CAST(@DRDate AS DATE)),
             CAST(@Subtotal AS DECIMAL(14,2)),
             CAST(@ChargesTotal AS DECIMAL(14,2)),
             CAST(@VATRate AS DECIMAL(5,2)),
             CAST(@VATAmount AS DECIMAL(14,2)),
             CAST(@TotalAmount AS DECIMAL(14,2)),
+            CAST(@WithholdingTax AS DECIMAL(14,2)),
             @IssuedBy
           )
           `,
           {
             InvoiceNo: invoiceNo,
-            CustomerID: order.CustomerID,
+            CustomerID: relHeader.CustomerID,
             OrderID: orderId,
+            ReleaseID: targetReleaseId,
+            DRDate: drDateStr,
             InvoiceDate: invoiceDate,
-            CreditTermDays: Number(order.CreditTermDays || 0),
-            Subtotal: subtotal,
+            CreditTermDays: Number(relHeader.CreditTermDays || 0),
+            Subtotal: vat.subtotal,
             ChargesTotal: chargesTotal,
-            VATRate: vatRate,
-            VATAmount: vatAmount,
-            TotalAmount: totalAmount,
+            VATRate: vat.vatRate,
+            VATAmount: vat.vatAmount,
+            TotalAmount: vat.totalAmount,
+            WithholdingTax: withholdingTax,
             IssuedBy: req.user.userId,
           }
         );
@@ -707,13 +954,13 @@ router.post(
           const lineRes = await tx.query(
             `
             INSERT INTO dbo.InvoiceLine (
-              InvoiceID, ItemID, ReleaseItemID, PriceID, QuantityKg, PricePerKg, LineTotal
+              InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal
             )
             OUTPUT INSERTED.*
             VALUES (
               @InvoiceID, @ItemID, @ReleaseItemID, @PriceID,
-              CAST(@QuantityKg AS DECIMAL(12,3)),
-              CAST(@PricePerKg AS DECIMAL(10,2)),
+              CAST(@Quantity AS DECIMAL(12,3)),
+              CAST(@UnitPrice AS DECIMAL(10,2)),
               CAST(@LineTotal AS DECIMAL(14,2))
             )
             `,
@@ -722,8 +969,8 @@ router.post(
               ItemID: l.itemId,
               ReleaseItemID: l.releaseItemId,
               PriceID: l.priceId,
-              QuantityKg: l.quantityKg,
-              PricePerKg: l.pricePerKg,
+              Quantity: l.quantity,
+              UnitPrice: l.unitPrice,
               LineTotal: l.lineTotal,
             }
           );
@@ -731,6 +978,11 @@ router.post(
             ...lineRes.recordset[0],
             ItemCode: l.itemCode,
             ItemName: l.itemName,
+            BillingUnit: l.billingUnit,
+            NominalSize: l.nominalSize,
+            ScheduleGauge: l.scheduleGauge,
+            DiscountPct: l.discountPct,
+            ListUnitPrice: l.listUnitPrice,
           });
         }
 
@@ -752,10 +1004,51 @@ router.post(
           insertedCharges.push(chRes.recordset[0]);
         }
 
-        await tx.query(
-          `UPDATE dbo.CustomerOrder SET [Status] = N'Invoiced' WHERE OrderID = @OrderID`,
+        // V15: Update Order status to 'Invoiced' ONLY when all releases are invoiced AND full order qty is covered
+        const completionRes = await tx.query(
+          `
+          WITH RelPerItem AS (
+            SELECT
+              ri.OrderItemID,
+              CAST(ISNULL(SUM(ri.ReportedKg), 0) AS DECIMAL(12,3)) AS ReleasedQty
+            FROM dbo.ReleaseItem AS ri
+            INNER JOIN dbo.WarehouseRelease AS wr ON wr.ReleaseID = ri.ReleaseID
+            WHERE wr.OrderID = @OrderID
+            GROUP BY ri.OrderItemID
+          )
+          SELECT
+            (
+              SELECT COUNT(*)
+              FROM dbo.WarehouseRelease AS wr
+              LEFT JOIN dbo.Invoice AS i ON i.ReleaseID = wr.ReleaseID
+              WHERE wr.OrderID = @OrderID AND i.InvoiceID IS NULL
+            ) AS UninvoicedReleaseCount,
+            (
+              SELECT COUNT(*)
+              FROM dbo.OrderItem AS oi
+              INNER JOIN dbo.SteelItem AS s ON s.ItemID = oi.ItemID
+              LEFT JOIN RelPerItem AS r ON r.OrderItemID = oi.OrderItemID
+              WHERE oi.OrderID = @OrderID
+                AND (
+                  (s.BillingUnit = N'Piece' AND ISNULL(r.ReleasedQty, 0) + 0.001 < oi.OrderedQty)
+                  OR (s.BillingUnit = N'Kg' AND ISNULL(r.ReleasedQty, 0) < oi.OrderedQty * 0.95)
+                )
+            ) AS UncoveredItemCount
+          `,
           { OrderID: orderId }
         );
+        const comp = completionRes.recordset[0] || {};
+        const isOrderFullyInvoiced =
+          Number(comp.UninvoicedReleaseCount || 0) === 0 &&
+          Number(comp.UncoveredItemCount || 0) === 0;
+
+        const nextOrderStatus = isOrderFullyInvoiced ? 'Invoiced' : relHeader.OrderStatus;
+        if (isOrderFullyInvoiced) {
+          await tx.query(
+            `UPDATE dbo.CustomerOrder SET [Status] = N'Invoiced' WHERE OrderID = @OrderID`,
+            { OrderID: orderId }
+          );
+        }
 
         await db.logAudit(
           {
@@ -763,18 +1056,22 @@ router.post(
             tableName: 'Invoice',
             recordId: insertedInv.InvoiceID,
             actionType: 'Insert',
-            oldValue: { OrderID: orderId, OrderStatus: order.Status },
+            oldValue: { OrderID: orderId, ReleaseID: targetReleaseId, OrderStatus: relHeader.OrderStatus },
             newValue: {
               InvoiceID: insertedInv.InvoiceID,
               InvoiceNo: insertedInv.InvoiceNo,
-              OrderNo: order.OrderNo,
-              CustomerCode: order.CustomerCode,
-              Subtotal: subtotal,
+              OrderNo: relHeader.OrderNo,
+              ReleaseID: targetReleaseId,
+              DeliveryReceiptNo: relHeader.DeliveryReceiptNo,
+              DRDate: drDateStr,
+              CustomerCode: relHeader.CustomerCode,
+              Subtotal: vat.subtotal,
               ChargesTotal: chargesTotal,
-              VATRate: vatRate,
-              VATAmount: vatAmount,
-              TotalAmount: totalAmount,
-              OrderStatus: 'Invoiced',
+              VATRate: vat.vatRate,
+              VATAmount: vat.vatAmount,
+              TotalAmount: vat.totalAmount,
+              WithholdingTax: withholdingTax,
+              OrderStatus: nextOrderStatus,
             },
           },
           tx
@@ -788,11 +1085,13 @@ router.post(
         return {
           invoice: {
             ...(viewRes.recordset[0] || insertedInv),
-            OrderNo: order.OrderNo,
+            OrderNo: relHeader.OrderNo,
             IssuedByName: req.user.fullName,
           },
           lines: insertedLines,
           charges: insertedCharges,
+          orderStatus: nextOrderStatus,
+          isOrderFullyInvoiced,
         };
       });
 

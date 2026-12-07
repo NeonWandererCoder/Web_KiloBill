@@ -82,16 +82,26 @@ function validateCustomerInput(body, isUpdate = false) {
   const customerCode = cleanStr(pick(body, 'customerCode', 'CustomerCode'), 20);
   const customerName = cleanStr(pick(body, 'customerName', 'CustomerName'), 150);
   const contactPerson = cleanStr(pick(body, 'contactPerson', 'ContactPerson'), 100);
-  const contactNumber = cleanStr(pick(body, 'contactNumber', 'ContactNumber'), 20);
+  const contactNumber = cleanStr(pick(body, 'contactNumber', 'ContactNumber'), 30);
   const email = cleanStr(pick(body, 'email', 'Email'), 100);
   const address = cleanStr(pick(body, 'address', 'Address'), 255);
-  const tin = cleanStr(pick(body, 'tin', 'TIN'), 20);
+  const tin = cleanStr(pick(body, 'tin', 'TIN'), 30);
 
   const rawTerms = pick(body, 'creditTermDays', 'CreditTermDays');
   const creditTermDays = rawTerms === undefined || rawTerms === null || rawTerms === '' ? 0 : Number(rawTerms);
 
+  // V18: CreditLimit is optional / nullable (NULL or '' -> NULL in SQL; no forced 0 limit)
   const rawLimit = pick(body, 'creditLimit', 'CreditLimit');
-  const creditLimit = rawLimit === undefined || rawLimit === null || rawLimit === '' ? 0 : Number(rawLimit);
+  let creditLimit = null;
+  if (rawLimit !== undefined && rawLimit !== null && String(rawLimit).trim() !== '') {
+    const parsedLimit = Number(rawLimit);
+    if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
+      const err = new Error('CreditLimit must be a non-negative number or left blank for no fixed limit.');
+      err.statusCode = 400;
+      throw err;
+    }
+    creditLimit = Math.round(parsedLimit * 100) / 100;
+  }
 
   const rawVat = pick(body, 'isVATExempt', 'isVatExempt', 'IsVATExempt');
   const isVATExempt = parseBool(rawVat, false);
@@ -106,11 +116,6 @@ function validateCustomerInput(body, isUpdate = false) {
   }
   if (!Number.isInteger(creditTermDays) || !ALLOWED_TERMS.has(creditTermDays)) {
     const err = new Error('CreditTermDays must be 0, 15, 30, or 60.');
-    err.statusCode = 400;
-    throw err;
-  }
-  if (!Number.isFinite(creditLimit) || creditLimit < 0) {
-    const err = new Error('CreditLimit must be a non-negative number.');
     err.statusCode = 400;
     throw err;
   }
@@ -129,7 +134,7 @@ function validateCustomerInput(body, isUpdate = false) {
     address,
     tin,
     creditTermDays,
-    creditLimit: Math.round(creditLimit * 100) / 100,
+    creditLimit,
     isVATExempt: isVATExempt ? 1 : 0,
     isActive: isActive === undefined ? undefined : (isActive ? 1 : 0),
   };
@@ -206,6 +211,7 @@ router.get(
         activeCount: customers.filter((c) => c.IsActive).length,
         inactiveCount: customers.filter((c) => !c.IsActive).length,
         vatExemptCount: customers.filter((c) => c.IsVATExempt).length,
+        noFixedLimitCount: customers.filter((c) => c.CreditLimit === null || c.CreditLimit === undefined).length,
         totalUnpaidBalance: Number(
           customers.reduce((acc, c) => acc + Number(c.CurrentUnpaidBalance || 0), 0).toFixed(2)
         ),
@@ -277,6 +283,32 @@ router.get(
       const [ordersRes, invoicesRes] = await Promise.all([
         db.query(
           `
+          WITH OrderItemsAgg AS (
+            SELECT
+              oi.OrderID,
+              COUNT(*) AS ItemCount,
+              CAST(ISNULL(SUM(oi.OrderedQty), 0) AS DECIMAL(12,3)) AS TotalOrderedQty,
+              CAST(
+                ISNULL(
+                  SUM(ROUND(oi.OrderedQty * ROUND(p.UnitPrice * (1.0 - (oi.DiscountPct / 100.0)), 2), 2)),
+                  0
+                )
+                AS DECIMAL(14,2)
+              ) AS EstimatedTotal
+            FROM dbo.OrderItem AS oi
+            INNER JOIN dbo.PriceList AS p ON p.PriceID = oi.PriceID
+            GROUP BY oi.OrderID
+          ),
+          OrderInvAgg AS (
+            SELECT
+              OrderID,
+              COUNT(*) AS InvoiceCount,
+              STRING_AGG(CAST(InvoiceNo AS NVARCHAR(MAX)), N', ') WITHIN GROUP (ORDER BY InvoiceID ASC) AS InvoiceNos,
+              MAX(InvoiceID) AS LatestInvoiceID
+            FROM dbo.Invoice
+            WHERE OrderID IS NOT NULL
+            GROUP BY OrderID
+          )
           SELECT TOP (20)
             o.OrderID,
             o.OrderNo,
@@ -284,17 +316,16 @@ router.get(
             o.FulfillmentType,
             o.[Status],
             o.ConfirmedAt,
-            COUNT(oi.OrderItemID) AS ItemCount,
-            CAST(ISNULL(SUM(oi.OrderedKg), 0) AS DECIMAL(12,3)) AS TotalOrderedKg,
-            CAST(ISNULL(SUM(oi.OrderedKg * p.PricePerKg), 0) AS DECIMAL(14,2)) AS EstimatedSubtotal,
-            inv.InvoiceID,
-            inv.InvoiceNo
+            ISNULL(oia.ItemCount, 0) AS ItemCount,
+            ISNULL(oia.TotalOrderedQty, CAST(0.000 AS DECIMAL(12,3))) AS TotalOrderedQty,
+            ISNULL(oia.EstimatedTotal, CAST(0.00 AS DECIMAL(14,2))) AS EstimatedTotal,
+            ISNULL(inv.InvoiceCount, 0) AS InvoiceCount,
+            inv.LatestInvoiceID AS InvoiceID,
+            inv.InvoiceNos AS InvoiceNo
           FROM dbo.CustomerOrder AS o
-          LEFT JOIN dbo.OrderItem AS oi ON oi.OrderID = o.OrderID
-          LEFT JOIN dbo.PriceList AS p ON p.PriceID = oi.PriceID
-          LEFT JOIN dbo.Invoice AS inv ON inv.OrderID = o.OrderID
+          LEFT JOIN OrderItemsAgg AS oia ON oia.OrderID = o.OrderID
+          LEFT JOIN OrderInvAgg AS inv ON inv.OrderID = o.OrderID
           WHERE o.CustomerID = @CustomerID
-          GROUP BY o.OrderID, o.OrderNo, o.OrderDate, o.FulfillmentType, o.[Status], o.ConfirmedAt, inv.InvoiceID, inv.InvoiceNo
           ORDER BY o.OrderDate DESC, o.OrderID DESC
           `,
           { CustomerID: customerId }
@@ -305,7 +336,10 @@ router.get(
             InvoiceID,
             InvoiceNo,
             OrderID,
+            ReleaseID,
+            DeliveryReceiptNo,
             SaleID,
+            DRDate,
             InvoiceDate,
             DueDate,
             Subtotal,
@@ -313,6 +347,8 @@ router.get(
             VATRate,
             VATAmount,
             TotalAmount,
+            InvoiceWithholdingTax,
+            PaymentWithholdingTotal,
             PaidTotal,
             WithholdingTotal,
             CreditMemoTotal,
@@ -373,7 +409,7 @@ router.post(
             Address: data.address,
             TIN: data.tin,
             CreditTermDays: data.creditTermDays,
-            CreditLimit: data.creditLimit,
+            CreditLimit: { type: db.sql.Decimal(14, 2), value: data.creditLimit },
             IsVATExempt: data.isVATExempt,
           }
         );
@@ -465,7 +501,7 @@ router.put(
             Address: data.address,
             TIN: data.tin,
             CreditTermDays: data.creditTermDays,
-            CreditLimit: data.creditLimit,
+            CreditLimit: { type: db.sql.Decimal(14, 2), value: data.creditLimit },
             IsVATExempt: data.isVATExempt,
             IsActive: nextActive,
           }

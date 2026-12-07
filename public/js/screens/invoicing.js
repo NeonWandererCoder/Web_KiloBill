@@ -21,23 +21,20 @@
   }
 
   function formatSpecs(line) {
-    if (!line) return 'Standard Spec';
-    const parts = [];
-    const od = line.OuterDiameterMm != null ? Number(line.OuterDiameterMm) : null;
-    const wall = line.WallThicknessMm != null ? Number(line.WallThicknessMm) : null;
-    const len = line.LengthM != null ? Number(line.LengthM) : null;
-    if (od != null && od > 0) parts.push(`OD ${od}mm`);
-    if (wall != null && wall > 0) parts.push(`${od != null && od > 0 ? 'W' : 'Thickness'} ${wall}mm`);
-    if (len != null && len > 0) parts.push(`L ${len}m`);
-    return parts.length ? parts.join(' × ') : 'Standard Spec';
+    const kb = KB();
+    return kb && typeof kb.fmtSteelSpecs === 'function' ? kb.fmtSteelSpecs(line) : 'Standard Steel Spec';
+  }
+
+  function round2(n) {
+    return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
   }
 
   function renderWorkflowStepper(activeStep) {
     const steps = [
       { num: 1, label: 'Customer Order' },
-      { num: 2, label: 'Warehouse Release (FIFO)' },
-      { num: 3, label: 'Verify Weight' },
-      { num: 4, label: 'Immutable Invoice' },
+      { num: 2, label: 'Warehouse Release (DR)' },
+      { num: 3, label: 'Verify DR Qty' },
+      { num: 4, label: 'VAT-Inc Invoice (Per DR)' },
       { num: 5, label: 'Payment & Aging' }
     ];
     return `
@@ -56,6 +53,21 @@
     `;
   }
 
+  function summarizeLineUnits(lines) {
+    const kb = KB();
+    let pcs = 0;
+    let kg = 0;
+    (lines || []).forEach((ln) => {
+      const q = Number(ln.Quantity ?? ln.VerifiedKg ?? ln.QuantityKg ?? 0);
+      if (kb.isPieceUnit(ln)) pcs += q;
+      else kg += q;
+    });
+    const parts = [];
+    if (pcs > 0) parts.push(kb.fmtQty(pcs, 'Piece'));
+    if (kg > 0) parts.push(kb.fmtQty(kg, 'Kg'));
+    return parts.length ? parts.join(' + ') : '0';
+  }
+
   function buildPrintableBirInvoiceHtml(detail) {
     const kb = KB();
     const inv = detail.invoice || detail;
@@ -63,12 +75,14 @@
     const charges = detail.charges || inv.charges || [];
     const vatRate = Number(inv.VATRate ?? 12);
     const isExempt = vatRate === 0;
-    const subtotal = Number(inv.Subtotal || 0);
+    const vatableSales = Number(inv.Subtotal || 0);
     const chargesTotal = Number(inv.ChargesTotal || 0);
-    const taxableBase = subtotal + chargesTotal;
     const vatAmt = Number(inv.VATAmount || 0);
     const grandTotal = Number(inv.TotalAmount || 0);
-    const totalKg = lines.reduce((s, ln) => s + Number(ln.QuantityKg || 0), 0);
+    const invoiceEwt = Number(inv.InvoiceWithholdingTax ?? inv.WithholdingTax ?? 0);
+    const netCollectible = Math.max(0, round2(grandTotal - invoiceEwt));
+    const itemsGross = round2(lines.reduce((s, ln) => s + Number(ln.LineTotal || 0), 0));
+    const qtySummary = summarizeLineUnits(lines);
     const sourceText = inv.OrderNo
       ? `Customer Order ${inv.OrderNo}`
       : inv.ReceiptNo
@@ -88,8 +102,9 @@
           <div style="text-align:right;">
             <div style="display:inline-block;background:#1B365D;color:#FFF;padding:4px 12px;border-radius:4px;font-size:12px;font-weight:700;letter-spacing:1px;">SALES INVOICE</div>
             <div style="font-size:18px;font-weight:800;color:#C86D1F;margin-top:6px;font-variant-numeric:tabular-nums;">${kb.esc(inv.InvoiceNo)}</div>
-            <div style="font-size:11px;color:#475569;">Date Issued: <strong>${kb.fmtDate(inv.InvoiceDate)}</strong></div>
-            <div style="font-size:11px;color:#475569;">Due Date: <strong>${kb.fmtDate(inv.DueDate)}</strong></div>
+            <div style="font-size:11px;color:#475569;">Invoice Date: <strong>${kb.fmtDate(inv.InvoiceDate)}</strong></div>
+            ${inv.DRDate ? `<div style="font-size:11px;color:#475569;">DR Date: <strong>${kb.fmtDate(inv.DRDate)}</strong></div>` : ''}
+            <div style="font-size:11px;color:#475569;">Due Date: <strong style="color:#1B365D;">${kb.fmtDate(inv.DueDate)}</strong></div>
           </div>
         </div>
 
@@ -103,40 +118,48 @@
           <div style="border-left:1px solid #CBD5E1;padding-left:12px;">
             <div style="font-size:10px;text-transform:uppercase;color:#64748B;font-weight:700;">Billing Reference</div>
             <div style="margin-top:3px;">Source: <strong>${kb.esc(sourceText)}</strong></div>
-            ${inv.DeliveryReceiptNo ? `<div style="margin-top:2px;">Delivery Receipt: <strong style="font-variant-numeric:tabular-nums;">${kb.esc(inv.DeliveryReceiptNo)}</strong></div>` : ''}
-            <div style="margin-top:2px;">VAT Class: <strong>${isExempt ? '0% VAT-Exempt' : '12% BIR VAT (VATable)'}</strong></div>
+            ${inv.DeliveryReceiptNo ? `<div style="margin-top:2px;">DR No: <strong style="font-variant-numeric:tabular-nums;">${kb.esc(inv.DeliveryReceiptNo)}</strong>${inv.DRDate ? ` (${kb.fmtDate(inv.DRDate)})` : ''}</div>` : ''}
+            <div style="margin-top:2px;">VAT Class: <strong>${isExempt ? '0% VAT-Exempt (Govt / Exempt)' : '12% VAT-Inclusive (BIR)'}</strong></div>
             <div style="margin-top:2px;">Issued By: <strong>${kb.esc(inv.IssuedByName || 'Billing Department')}</strong></div>
           </div>
         </div>
 
-        <table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:14px;">
+        <table style="width:100%;border-collapse:collapse;font-size:11.5px;margin-bottom:14px;">
           <thead>
             <tr style="background:#1B365D;color:#FFF;">
               <th style="padding:8px;text-align:left;">Item Description</th>
-              <th style="padding:8px;text-align:left;">Specifications</th>
-              <th style="padding:8px;text-align:right;">Verified Qty (kg)</th>
-              <th style="padding:8px;text-align:right;">Unit Price / kg</th>
+              <th style="padding:8px;text-align:left;">Mayer Steel Specs</th>
+              <th style="padding:8px;text-align:right;">Verified Qty</th>
+              <th style="padding:8px;text-align:right;">Disc %</th>
+              <th style="padding:8px;text-align:right;">Unit Price</th>
               <th style="padding:8px;text-align:right;">Amount (₱)</th>
             </tr>
           </thead>
           <tbody>
-            ${lines.map((ln) => `
-              <tr style="border-bottom:1px solid #E2E8F0;">
-                <td style="padding:8px;">
-                  <strong>${kb.esc(ln.ItemCode || '')}</strong> ${kb.esc(ln.ItemName || '')}
-                </td>
-                <td style="padding:8px;color:#475569;">${kb.esc(formatSpecs(ln))}</td>
-                <td style="padding:8px;text-align:right;font-variant-numeric:tabular-nums;">${kb.fmtNum(ln.QuantityKg, 3)}</td>
-                <td style="padding:8px;text-align:right;font-variant-numeric:tabular-nums;">${kb.fmtPeso(ln.PricePerKg)}</td>
-                <td style="padding:8px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums;">${kb.fmtPeso(ln.LineTotal)}</td>
-              </tr>
-            `).join('')}
+            ${lines.map((ln) => {
+              const qty = Number(ln.Quantity ?? ln.QuantityKg ?? 0);
+              const unitPrice = Number(ln.UnitPrice ?? ln.PricePerKg ?? 0);
+              const discPct = Number(ln.DiscountPct || 0);
+              return `
+                <tr style="border-bottom:1px solid #E2E8F0;">
+                  <td style="padding:8px;">
+                    <strong>${kb.esc(ln.ItemCode || '')}</strong> ${kb.esc(ln.ItemName || '')}
+                    <div style="font-size:10px;color:#64748B;">Unit: ${kb.getBillingUnit(ln)}${ln.BatchNo ? ' · Batch ' + kb.esc(ln.BatchNo) : ''}</div>
+                  </td>
+                  <td style="padding:8px;color:#475569;">${kb.esc(formatSpecs(ln))}</td>
+                  <td style="padding:8px;text-align:right;font-variant-numeric:tabular-nums;">${kb.fmtQty(qty, ln)}</td>
+                  <td style="padding:8px;text-align:right;font-variant-numeric:tabular-nums;">${discPct > 0 ? discPct.toFixed(1) + '%' : '—'}</td>
+                  <td style="padding:8px;text-align:right;font-variant-numeric:tabular-nums;">${kb.fmtUnitPrice(unitPrice, ln)}</td>
+                  <td style="padding:8px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums;">${kb.fmtPeso(ln.LineTotal)}</td>
+                </tr>
+              `;
+            }).join('')}
           </tbody>
         </table>
 
         ${charges.length ? `
           <div style="margin-bottom:14px;">
-            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#1B365D;margin-bottom:6px;">Additional Charges</div>
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#1B365D;margin-bottom:6px;">Optional Additional Charges</div>
             <table style="width:100%;border-collapse:collapse;font-size:12px;">
               <tbody>
                 ${charges.map((ch) => `
@@ -154,32 +177,43 @@
         <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-top:16px;">
           <div style="flex:1;font-size:11px;color:#475569;padding:10px;border:1px dashed #94A3B8;border-radius:6px;background:#FFFDF9;">
             <div style="font-weight:700;color:#1B365D;margin-bottom:3px;">IMMUTABILITY &amp; BIR COMPLIANCE NOTICE</div>
-            This Sales Invoice is an immutable official record of Mayer Steel Pipe Corporation (protected by database trigger <code>trg_Invoice_PreventUpdate</code>).
-            Once issued, amounts and line items cannot be altered or deleted.
-            Authorized billing corrections are processed exclusively via official Credit or Debit Memos.
+            This Sales Invoice is an immutable official record of Mayer Steel Pipe Corporation (protected by SQL trigger <code>trg_Invoice_PreventUpdate</code>).
+            Prices are 12% VAT-inclusive (unless VAT-Exempt). Once issued, line items cannot be altered or deleted; post-invoice Credit/Debit Memos require Accounting / Management approval (V14).
           </div>
-          <div style="min-width:270px;border:1px solid #CBD5E1;border-radius:6px;padding:10px 14px;font-size:12px;background:#F8FAFC;">
+          <div style="min-width:295px;border:1px solid #CBD5E1;border-radius:6px;padding:10px 14px;font-size:12px;background:#F8FAFC;">
             <div style="display:flex;justify-content:space-between;margin-bottom:4px;color:#475569;">
-              <span>Total Verified Weight:</span><strong style="font-variant-numeric:tabular-nums;">${kb.fmtKg(totalKg)}</strong>
+              <span>Total Verified Qty:</span><strong style="font-variant-numeric:tabular-nums;">${kb.esc(qtySummary)}</strong>
             </div>
-            <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
-              <span>Items Subtotal:</span><span style="font-variant-numeric:tabular-nums;">${kb.fmtPeso(subtotal)}</span>
-            </div>
-            <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
-              <span>Additional Charges:</span><span style="font-variant-numeric:tabular-nums;">${kb.fmtPeso(chargesTotal)}</span>
-            </div>
+            ${chargesTotal > 0 ? `
+              <div style="display:flex;justify-content:space-between;margin-bottom:3px;color:#475569;">
+                <span>Lines Gross:</span><span style="font-variant-numeric:tabular-nums;">${kb.fmtPeso(itemsGross)}</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;margin-bottom:4px;color:#475569;">
+                <span>Optional Charges:</span><span style="font-variant-numeric:tabular-nums;">${kb.fmtPeso(chargesTotal)}</span>
+              </div>
+            ` : ''}
             <div style="display:flex;justify-content:space-between;margin-bottom:4px;border-top:1px solid #E2E8F0;padding-top:4px;">
-              <span>${isExempt ? 'VAT-Exempt Sales:' : 'VATable Sales:'}</span>
-              <span style="font-variant-numeric:tabular-nums;">${kb.fmtPeso(taxableBase)}</span>
+              <span>${isExempt ? 'VAT-Exempt Sales:' : 'Vatable Sales (Net of 12% VAT):'}</span>
+              <span style="font-variant-numeric:tabular-nums;">${kb.fmtPeso(vatableSales)}</span>
             </div>
             <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
-              <span>BIR VAT (${vatRate.toFixed(0)}%):</span>
+              <span>${isExempt ? 'BIR VAT (0% — VAT-Exempt):' : '12% VAT Included:'}</span>
               <span style="font-variant-numeric:tabular-nums;">${kb.fmtPeso(vatAmt)}</span>
             </div>
-            <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:800;color:#1B365D;border-top:2px solid #1B365D;padding-top:6px;">
-              <span>TOTAL AMOUNT DUE:</span>
+            <div style="display:flex;justify-content:space-between;font-size:14.5px;font-weight:800;color:#1B365D;border-top:2px solid #1B365D;padding-top:6px;">
+              <span>INVOICE TOTAL (${isExempt ? 'VAT-Exempt' : 'VAT-Inc'}):</span>
               <span style="font-variant-numeric:tabular-nums;color:#C86D1F;">${kb.fmtPeso(grandTotal)}</span>
             </div>
+            ${invoiceEwt > 0 ? `
+              <div style="display:flex;justify-content:space-between;margin-top:5px;color:#0F766E;font-weight:600;">
+                <span>Less: 1% EWT (BIR Form 2307):</span>
+                <span style="font-variant-numeric:tabular-nums;">-${kb.fmtPeso(invoiceEwt)}</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:800;color:#0F766E;border-top:1px dashed #94A3B8;margin-top:4px;padding-top:5px;">
+                <span>NET COLLECTIBLE AMOUNT:</span>
+                <span style="font-variant-numeric:tabular-nums;">${kb.fmtPeso(netCollectible)}</span>
+              </div>
+            ` : ''}
           </div>
         </div>
 
@@ -201,6 +235,118 @@
     `;
   }
 
+  async function openInvoiceDetailModalShared(invoiceId) {
+    const kb = KB();
+    const canViewDisputes = kb.hasRole('Billing Clerk', 'Accounting Staff', 'Admin / Management');
+    kb.openModal({
+      title: 'Sales Invoice (Immutable)',
+      size: 'xl',
+      bodyHtml: '<div class="loading-box"><div class="spinner"></div><span>Loading BIR Sales Invoice...</span></div>'
+    });
+    try {
+      const detail = await kb.api('GET', `/invoices/${invoiceId}`);
+      const inv = detail.invoice || detail;
+      const payments = detail.payments || [];
+      const memos = detail.memos || [];
+      const printableHtml = buildPrintableBirInvoiceHtml(detail);
+      const invEwt = Number(inv.InvoiceWithholdingTax ?? inv.WithholdingTax ?? 0);
+      const payEwt = Number(inv.PaymentWithholdingTotal || 0);
+      const totalEwt = Number(inv.WithholdingTotal ?? (invEwt + payEwt));
+
+      const ledgerBanner = `
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;padding:11px 14px;background:#F1F5F9;border:1px solid #CBD5E1;border-radius:8px;margin-bottom:14px;font-size:13px;">
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+            ${kb.statusBadge(inv.PaymentStatus)}
+            <span>Paid: <strong class="num">${kb.fmtPeso(inv.PaidTotal || 0)}</strong></span>
+            <span>Total EWT: <strong class="num">${kb.fmtPeso(totalEwt)}</strong>${(invEwt > 0 || payEwt > 0) ? ` <span class="text-xs text-muted">(Inv ${kb.fmtPeso(invEwt)} + Pay ${kb.fmtPeso(payEwt)})</span>` : ''}</span>
+            ${Number(inv.CreditMemoTotal || 0) > 0 ? `<span style="color:#0F766E;">Credit Memos: <strong class="num">-${kb.fmtPeso(inv.CreditMemoTotal)}</strong></span>` : ''}
+            ${Number(inv.DebitMemoTotal || 0) > 0 ? `<span style="color:#B45309;">Debit Memos: <strong class="num">+${kb.fmtPeso(inv.DebitMemoTotal)}</strong></span>` : ''}
+          </div>
+          <div>
+            Remaining Balance: <strong class="num" style="font-size:15px;color:#1B365D;">${kb.fmtPeso(Math.max(0, Number(inv.RemainingBalance || 0)))}</strong>
+          </div>
+        </div>
+      `;
+
+      const extraHistory = (payments.length || memos.length) ? `
+        <div style="margin-top:16px;padding-top:12px;border-top:1px solid #E2E8F0;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;">
+          <div>
+            <h4 style="margin:0 0 6px;font-size:13px;color:#1B365D;">Recorded Payments (${payments.length})</h4>
+            ${payments.length ? `
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Date</th><th>Method</th><th class="text-right">Received</th><th class="text-right">Pay EWT</th></tr></thead>
+                  <tbody>
+                    ${payments.map((p) => `
+                      <tr>
+                        <td class="num">${kb.fmtDate(p.PaymentDate)}</td>
+                        <td>${kb.esc(p.PaymentMethod)}</td>
+                        <td class="num text-right">${kb.fmtPeso(p.AmountReceived)}</td>
+                        <td class="num text-right">${kb.fmtPeso(p.WithholdingTax)}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            ` : '<div class="text-xs text-muted">No payments recorded yet.</div>'}
+          </div>
+          <div>
+            <h4 style="margin:0 0 6px;font-size:13px;color:#1B365D;">Adjustment Memos (${memos.length})</h4>
+            ${memos.length ? `
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Memo No</th><th>Type</th><th class="text-right">Amount</th><th>Reason</th></tr></thead>
+                  <tbody>
+                    ${memos.map((m) => `
+                      <tr>
+                        <td class="num">${kb.esc(m.MemoNo)}</td>
+                        <td><span class="badge ${m.MemoType === 'Credit' ? 'badge-success' : 'badge-copper'}">${kb.esc(m.MemoType)}</span></td>
+                        <td class="num text-right">${m.MemoType === 'Credit' ? '-' : '+'}${kb.fmtPeso(m.Amount)}</td>
+                        <td class="text-xs">${kb.esc(m.Reason)}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            ` : '<div class="text-xs text-muted">No credit or debit memos issued.</div>'}
+          </div>
+        </div>
+      ` : '';
+
+      kb.openModal({
+        title: `BIR Sales Invoice — ${inv.InvoiceNo}`,
+        size: 'xl',
+        bodyHtml: `
+          ${ledgerBanner}
+          <div style="border:1px solid #CBD5E1;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.06);">
+            ${printableHtml}
+          </div>
+          ${extraHistory}
+        `,
+        footerHtml: `
+          ${canViewDisputes ? `<button class="btn btn-outline" id="btn-inv-goto-disputes">Disputes &amp; Memos</button>` : ''}
+          <button class="btn btn-primary" id="btn-print-bir-inv">Print BIR Sales Invoice (A4)</button>
+          <button class="btn btn-secondary" onclick="window.KiloBill.closeModal()">Close</button>
+        `,
+        onMount: (modalEl) => {
+          const dispJump = modalEl.querySelector('#btn-inv-goto-disputes');
+          if (dispJump) {
+            dispJump.addEventListener('click', () => {
+              kb.closeModal();
+              kb.navigateTo('disputes');
+            });
+          }
+          modalEl.querySelector('#btn-print-bir-inv').addEventListener('click', () => {
+            kb.printHtml(`Sales Invoice ${inv.InvoiceNo}`, printableHtml, 'a4');
+          });
+        }
+      });
+    } catch (err) {
+      kb.closeModal();
+      kb.toast(err.message, 'error');
+    }
+  }
+
   /* ==========================================================================
      SCREEN 7: ISSUE & PRINT INVOICE ('invoices')
      ========================================================================== */
@@ -211,22 +357,22 @@
       tab: isBilling ? 'ready' : 'issued',
       statusFilter: 'All',
       q: '',
-      readyOrders: [],
+      readyReleases: [],
       invoices: []
     };
 
     if (params?.openId) state.tab = 'issued';
-    if (params?.prepareOrderId && isBilling) state.tab = 'ready';
+    if ((params?.prepareReleaseId || params?.prepareOrderId) && isBilling) state.tab = 'ready';
 
     container.innerHTML = `
       <div class="screen-section" id="invoices-screen">
         <div class="screen-guide-bar">
           <div class="screen-guide-text">
-            <strong>BIR Sales Invoicing (Immutable Ledger):</strong>
-            Issue official invoices strictly from weight-verified orders (<code>VerifiedKg &times; Approved Price</code>), attach optional delivery or handling charges, compute BIR 12% / 0% VAT and Due Date automatically, and print A4 invoices.
+            <strong>BIR Sales Invoicing (1 Invoice per Verified DR · 12% VAT-Inclusive · 1% EWT):</strong>
+            Issue immutable sales invoices per verified Delivery Receipt (partial-delivery billing per V15), auto-computing <strong>Due Date = DR Date + Credit Terms</strong> (V16), extracting <strong>12% VAT-Inclusive</strong> (V8), and recording optional <strong>1% EWT Goods (BIR Form 2307)</strong> (V11).
           </div>
           <div class="screen-guide-badges">
-            <span class="req-pill">REQ025–REQ032</span>
+            <span class="req-pill">V8 · V11 · V15 · V16</span>
             <span class="req-pill copper">Step 4 of 5</span>
           </div>
         </div>
@@ -236,14 +382,14 @@
         <div class="kpi-grid" id="inv-kpis"></div>
 
         <div class="tabs" id="inv-tabs">
-          ${isBilling ? `<button class="tab-btn ${state.tab === 'ready' ? 'active' : ''}" data-tab="ready" id="tab-inv-ready">Ready to Invoice (Verified Orders)</button>` : ''}
+          ${isBilling ? `<button class="tab-btn ${state.tab === 'ready' ? 'active' : ''}" data-tab="ready" id="tab-inv-ready">Ready to Invoice (Verified DRs)</button>` : ''}
           <button class="tab-btn ${state.tab === 'issued' ? 'active' : ''}" data-tab="issued">Issued Invoices (Immutable)</button>
         </div>
 
         <div class="card">
           <div class="card-header" id="inv-issued-controls" style="display:${state.tab === 'issued' ? 'flex' : 'none'};">
             <div class="toolbar-group">
-              <input type="text" id="inv-search" class="search-input" placeholder="Search invoice no, customer, order..." style="min-width:240px;" />
+              <input type="text" id="inv-search" class="search-input" placeholder="Search invoice no, DR no, customer, order..." style="min-width:250px;" />
               <select id="inv-status-filter" class="form-control" style="width:auto;">
                 <option value="All">All Statuses</option>
                 <option value="Open">Open (Unpaid/Partial/Overdue)</option>
@@ -253,7 +399,7 @@
                 <option value="Paid">Paid</option>
               </select>
             </div>
-            <span class="badge badge-navy">BIR-Compliant Immutable Ledger</span>
+            <span class="badge badge-navy">BIR 12% VAT-Inclusive · Immutable Ledger</span>
           </div>
 
           <div class="card-body no-pad" id="inv-tab-body">
@@ -277,17 +423,17 @@
         if (state.q.trim()) qs.set('q', state.q.trim());
 
         const reqs = [kb.api('GET', `/invoices?${qs.toString()}`)];
-        if (isBilling) reqs.push(kb.api('GET', '/invoices/ready-orders'));
+        if (isBilling) reqs.push(kb.api('GET', '/invoices/ready-to-invoice'));
         const [invRes, readyRes] = await Promise.all(reqs);
 
         state.invoices = Array.isArray(invRes) ? invRes : (invRes.invoices || invRes.data || []);
-        state.readyOrders = readyRes ? (Array.isArray(readyRes) ? readyRes : (readyRes.orders || readyRes.data || [])) : [];
+        state.readyReleases = readyRes ? (Array.isArray(readyRes) ? readyRes : (readyRes.releases || readyRes.orders || readyRes.data || [])) : [];
 
         const readyTabBtn = container.querySelector('#tab-inv-ready');
         if (readyTabBtn) {
-          readyTabBtn.innerHTML = state.readyOrders.length > 0
-            ? `Ready to Invoice <span class="badge badge-copper" style="margin-left:6px;padding:1px 7px;font-size:10.5px;">${state.readyOrders.length}</span>`
-            : 'Ready to Invoice (Verified Orders)';
+          readyTabBtn.innerHTML = state.readyReleases.length > 0
+            ? `Ready to Invoice (DRs) <span class="badge badge-copper" style="margin-left:6px;padding:1px 7px;font-size:10.5px;">${state.readyReleases.length}</span>`
+            : 'Ready to Invoice (Verified DRs)';
         }
 
         renderKpis();
@@ -307,9 +453,9 @@
       kpiEl.innerHTML = `
         ${isBilling ? `
           <div class="kpi-card accent-copper">
-            <div class="kpi-label">Ready to Invoice</div>
-            <div class="kpi-value num">${state.readyOrders.length}</div>
-            <div class="kpi-sub">Verified orders awaiting billing</div>
+            <div class="kpi-label">Verified DRs Ready</div>
+            <div class="kpi-value num">${state.readyReleases.length}</div>
+            <div class="kpi-sub">1 Sales Invoice per DR (V15)</div>
           </div>
         ` : ''}
         <div class="kpi-card">
@@ -318,9 +464,9 @@
           <div class="kpi-sub">Immutable BIR records</div>
         </div>
         <div class="kpi-card accent-success">
-          <div class="kpi-label">Total Billed Amount</div>
+          <div class="kpi-label">Total Billed (VAT-Inc)</div>
           <div class="kpi-value num">${kb.fmtPeso(totalBilled)}</div>
-          <div class="kpi-sub">Inclusive of charges &amp; VAT</div>
+          <div class="kpi-sub">12% VAT-inclusive gross sales</div>
         </div>
         <div class="kpi-card ${overdueCount > 0 ? 'accent-danger' : ''}">
           <div class="kpi-label">Outstanding Balance</div>
@@ -337,11 +483,11 @@
       });
 
       if (state.tab === 'ready' && isBilling) {
-        if (!state.readyOrders.length) {
+        if (!state.readyReleases.length) {
           tabBody.innerHTML = `
             <div class="empty-state">
-              <div class="empty-state-title">No verified orders waiting for invoicing</div>
-              <div class="empty-state-desc">Orders appear here once Warehouse Release weights are verified without flagged mismatches (REQ019).</div>
+              <div class="empty-state-title">No verified Delivery Receipts waiting for invoicing</div>
+              <div class="empty-state-desc">Delivery Receipts appear here once Warehouse Releases are verified without flagged mismatches (REQ019 · V15).</div>
             </div>`;
           return;
         }
@@ -351,37 +497,48 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Order No</th>
-                  <th>Customer</th>
-                  <th>Terms &amp; VAT</th>
-                  <th>Status</th>
-                  <th class="text-right">Verified Kg</th>
-                  <th class="text-right">Verified Subtotal</th>
+                  <th>Delivery Receipt (DR)</th>
+                  <th>Order &amp; Customer</th>
+                  <th>DR Date &rarr; Due Date</th>
+                  <th>VAT Class</th>
+                  <th class="text-right">Verified Qty</th>
+                  <th class="text-right">Gross Total (VAT-Inc)</th>
                   <th class="text-right">Action</th>
                 </tr>
               </thead>
               <tbody>
-                ${state.readyOrders.map((ord) => {
-                  const lines = ord.lines || ord.items || [];
-                  const totalKg = lines.reduce((s, l) => s + Number(l.VerifiedKg || 0), 0);
-                  const sub = lines.reduce((s, l) => s + (Number(l.VerifiedKg || 0) * Number(l.PricePerKg || 0)), 0);
+                ${state.readyReleases.map((rel) => {
+                  const lines = rel.lines || rel.items || [];
+                  const gross = rel.GrossTotal != null
+                    ? Number(rel.GrossTotal)
+                    : round2(lines.reduce((s, l) => s + Number(l.LineTotal || (Number(l.Quantity ?? l.VerifiedKg ?? 0) * Number(l.UnitPrice ?? l.PricePerKg ?? 0))), 0));
+                  const drDateStr = String(rel.DRDate || rel.ReleaseDate || todayIso()).slice(0, 10);
+                  const dueDateStr = rel.SuggestedDueDate || addDaysIso(drDateStr, rel.CreditTermDays);
+                  const isPartialOrder = Number(rel.TotalReleasesOnOrder || 1) > 1;
                   return `
                     <tr>
-                      <td class="num font-bold text-navy">${kb.esc(ord.OrderNo)}</td>
                       <td>
-                        <div class="font-semibold">${kb.esc(ord.CustomerName)}</div>
-                        <div class="text-xs text-muted num">${kb.esc(ord.CustomerCode || '')} &bull; Order ${kb.fmtDate(ord.OrderDate)}</div>
+                        <div class="num font-bold text-navy">${kb.esc(rel.DeliveryReceiptNo || 'DR #' + rel.ReleaseID)}</div>
+                        ${isPartialOrder ? `<span class="badge badge-copper" style="font-size:10px;padding:1px 6px;">Partial DR (${rel.TotalReleasesOnOrder} DRs on Order)</span>` : `<span class="text-xs text-muted">Full DR</span>`}
                       </td>
                       <td>
-                        <span class="badge badge-info">${Number(ord.CreditTermDays || 0) === 0 ? 'Cash (0d)' : `${ord.CreditTermDays}d`}</span>
-                        ${ord.IsVATExempt ? '<span class="badge badge-warning">0% VAT-Exempt</span>' : '<span class="badge badge-navy">12% BIR VAT</span>'}
+                        <div class="font-semibold">${kb.esc(rel.CustomerName)}</div>
+                        <div class="text-xs text-muted num">${kb.esc(rel.OrderNo)} &bull; ${kb.esc(rel.CustomerCode || '')}</div>
                       </td>
-                      <td>${kb.statusBadge(ord.Status)}</td>
-                      <td class="num text-right font-semibold">${kb.fmtKg(totalKg)}</td>
-                      <td class="num text-right font-semibold">${kb.fmtPeso(sub)}</td>
+                      <td class="num text-xs">
+                        <div>DR: <strong>${kb.fmtDate(drDateStr)}</strong></div>
+                        <div class="text-copper font-semibold">Due: ${kb.fmtDate(dueDateStr)} (${Number(rel.CreditTermDays || 0) === 0 ? 'Cash' : `${rel.CreditTermDays}d`})</div>
+                      </td>
+                      <td>
+                        ${rel.IsVATExempt
+                          ? '<span class="badge badge-warning">VAT-Exempt (Govt / Exempt)</span>'
+                          : '<span class="badge badge-info">12% VAT-Inclusive</span>'}
+                      </td>
+                      <td class="num text-right font-semibold">${kb.esc(summarizeLineUnits(lines))}</td>
+                      <td class="num text-right font-bold text-navy">${kb.fmtPeso(gross)}</td>
                       <td class="text-right">
                         <div class="action-btns">
-                          <button class="btn btn-sm btn-primary btn-prepare-inv" data-order-id="${ord.OrderID}">
+                          <button class="btn btn-sm btn-primary btn-prepare-inv" data-release-id="${rel.ReleaseID}">
                             Prepare &amp; Issue Invoice
                           </button>
                         </div>
@@ -405,52 +562,59 @@
                 <tr>
                   <th>Invoice No</th>
                   <th>Customer</th>
-                  <th>Source</th>
-                  <th>Issued / Due</th>
-                  <th class="text-right">Total Amount</th>
+                  <th>Source / DR No</th>
+                  <th>DR / Issued / Due</th>
+                  <th class="text-right">Total (VAT-Inc)</th>
                   <th class="text-right">Remaining</th>
                   <th>Status</th>
                   <th class="text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                ${state.invoices.map((inv) => `
-                  <tr class="${inv.PaymentStatus === 'Overdue' ? 'row-flagged' : ''}">
-                    <td>
-                      <span class="num inv-open-link" data-id="${inv.InvoiceID}" style="font-weight:700;color:#1B365D;cursor:pointer;">
-                        ${kb.esc(inv.InvoiceNo)}
-                      </span>
-                    </td>
-                    <td>
-                      <div class="font-semibold">${kb.esc(inv.CustomerName)}</div>
-                      <div class="text-xs text-muted num">${kb.esc(inv.CustomerCode || '')}</div>
-                    </td>
-                    <td>
-                      ${inv.OrderID
-                        ? '<span class="badge badge-info">Customer Order</span>'
-                        : '<span class="badge badge-copper">POS Credit</span>'}
-                      ${(inv.OrderNo || inv.ReceiptNo || inv.SourceReferenceNo)
-                        ? `<div class="text-xs text-muted num mt-1">${kb.esc(inv.OrderNo || inv.ReceiptNo || inv.SourceReferenceNo)}</div>`
-                        : ''}
-                    </td>
-                    <td class="num text-xs">
-                      <div>Issued: ${kb.fmtDate(inv.InvoiceDate)}</div>
-                      <div style="color:${Number(inv.DaysOverdue) > 0 ? '#DC2626' : '#475569'};font-weight:${Number(inv.DaysOverdue) > 0 ? '600' : '400'};">
-                        Due: ${kb.fmtDate(inv.DueDate)}${Number(inv.DaysOverdue) > 0 ? ` (${inv.DaysOverdue}d late)` : ''}
-                      </div>
-                    </td>
-                    <td class="num text-right font-semibold">${kb.fmtPeso(inv.TotalAmount)}</td>
-                    <td class="num text-right font-bold" style="color:${Number(inv.RemainingBalance) > 0 ? '#1B365D' : '#0F766E'};">
-                      ${kb.fmtPeso(Math.max(0, Number(inv.RemainingBalance || 0)))}
-                    </td>
-                    <td>${kb.statusBadge(inv.PaymentStatus)}</td>
-                    <td class="text-right">
-                      <div class="action-btns">
-                        <button class="btn btn-sm btn-secondary btn-view-inv" data-id="${inv.InvoiceID}">View / Print</button>
-                      </div>
-                    </td>
-                  </tr>
-                `).join('')}
+                ${state.invoices.map((inv) => {
+                  const invEwt = Number(inv.InvoiceWithholdingTax || 0);
+                  return `
+                    <tr class="${inv.PaymentStatus === 'Overdue' ? 'row-flagged' : ''}">
+                      <td>
+                        <span class="num inv-open-link" data-id="${inv.InvoiceID}" style="font-weight:700;color:#1B365D;cursor:pointer;">
+                          ${kb.esc(inv.InvoiceNo)}
+                        </span>
+                      </td>
+                      <td>
+                        <div class="font-semibold">${kb.esc(inv.CustomerName)}</div>
+                        <div class="text-xs text-muted num">${kb.esc(inv.CustomerCode || '')}</div>
+                      </td>
+                      <td>
+                        ${inv.OrderID
+                          ? '<span class="badge badge-info">Order DR</span>'
+                          : '<span class="badge badge-copper">POS Credit</span>'}
+                        <div class="text-xs text-muted num mt-1">
+                          ${inv.DeliveryReceiptNo ? `<strong>${kb.esc(inv.DeliveryReceiptNo)}</strong> · ` : ''}${kb.esc(inv.OrderNo || inv.ReceiptNo || '')}
+                        </div>
+                      </td>
+                      <td class="num text-xs">
+                        ${inv.DRDate ? `<div>DR: ${kb.fmtDate(inv.DRDate)}</div>` : ''}
+                        <div>Inv: ${kb.fmtDate(inv.InvoiceDate)}</div>
+                        <div style="color:${Number(inv.DaysOverdue) > 0 ? '#DC2626' : '#475569'};font-weight:${Number(inv.DaysOverdue) > 0 ? '600' : '400'};">
+                          Due: ${kb.fmtDate(inv.DueDate)}${Number(inv.DaysOverdue) > 0 ? ` (${inv.DaysOverdue}d late)` : ''}
+                        </div>
+                      </td>
+                      <td class="num text-right">
+                        <div class="font-semibold">${kb.fmtPeso(inv.TotalAmount)}</div>
+                        ${invEwt > 0 ? `<div class="text-xs text-success">EWT: -${kb.fmtPeso(invEwt)}</div>` : ''}
+                      </td>
+                      <td class="num text-right font-bold" style="color:${Number(inv.RemainingBalance) > 0 ? '#1B365D' : '#0F766E'};">
+                        ${kb.fmtPeso(Math.max(0, Number(inv.RemainingBalance || 0)))}
+                      </td>
+                      <td>${kb.statusBadge(inv.PaymentStatus)}</td>
+                      <td class="text-right">
+                        <div class="action-btns">
+                          <button class="btn btn-sm btn-secondary btn-view-inv" data-id="${inv.InvoiceID}">View / Print</button>
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
               </tbody>
             </table>
           </div>
@@ -458,171 +622,81 @@
       }
     }
 
-    async function openInvoicePrintModal(invoiceId) {
-      kb.openModal({
-        title: 'Sales Invoice (Immutable)',
-        size: 'xl',
-        bodyHtml: '<div class="loading-box"><div class="spinner"></div><span>Loading BIR Sales Invoice...</span></div>'
-      });
-      try {
-        const detail = await kb.api('GET', `/invoices/${invoiceId}`);
-        const inv = detail.invoice || detail;
-        const payments = detail.payments || [];
-        const memos = detail.memos || [];
-        const printableHtml = buildPrintableBirInvoiceHtml(detail);
-
-        const ledgerBanner = `
-          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;padding:11px 14px;background:#F1F5F9;border:1px solid #CBD5E1;border-radius:8px;margin-bottom:14px;font-size:13px;">
-            <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
-              ${kb.statusBadge(inv.PaymentStatus)}
-              <span>Paid: <strong class="num">${kb.fmtPeso(inv.PaidTotal || 0)}</strong></span>
-              <span>EWT: <strong class="num">${kb.fmtPeso(inv.WithholdingTotal || 0)}</strong></span>
-              ${Number(inv.CreditMemoTotal || 0) > 0 ? `<span style="color:#0F766E;">Credit Memos: <strong class="num">-${kb.fmtPeso(inv.CreditMemoTotal)}</strong></span>` : ''}
-              ${Number(inv.DebitMemoTotal || 0) > 0 ? `<span style="color:#B45309;">Debit Memos: <strong class="num">+${kb.fmtPeso(inv.DebitMemoTotal)}</strong></span>` : ''}
-            </div>
-            <div>
-              Remaining Balance: <strong class="num" style="font-size:15px;color:#1B365D;">${kb.fmtPeso(Math.max(0, Number(inv.RemainingBalance || 0)))}</strong>
-            </div>
-          </div>
-        `;
-
-        const extraHistory = (payments.length || memos.length) ? `
-          <div style="margin-top:16px;padding-top:12px;border-top:1px solid #E2E8F0;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;">
-            <div>
-              <h4 style="margin:0 0 6px;font-size:13px;color:#1B365D;">Recorded Payments (${payments.length})</h4>
-              ${payments.length ? `
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead><tr><th>Date</th><th>Method</th><th class="text-right">Cash/Bank</th><th class="text-right">EWT</th></tr></thead>
-                    <tbody>
-                      ${payments.map((p) => `
-                        <tr>
-                          <td class="num">${kb.fmtDate(p.PaymentDate)}</td>
-                          <td>${kb.esc(p.PaymentMethod)}</td>
-                          <td class="num text-right">${kb.fmtPeso(p.AmountReceived)}</td>
-                          <td class="num text-right">${kb.fmtPeso(p.WithholdingTax)}</td>
-                        </tr>
-                      `).join('')}
-                    </tbody>
-                  </table>
-                </div>
-              ` : '<div class="text-xs text-muted">No payments recorded yet.</div>'}
-            </div>
-            <div>
-              <h4 style="margin:0 0 6px;font-size:13px;color:#1B365D;">Adjustment Memos (${memos.length})</h4>
-              ${memos.length ? `
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead><tr><th>Memo No</th><th>Type</th><th class="text-right">Amount</th><th>Reason</th></tr></thead>
-                    <tbody>
-                      ${memos.map((m) => `
-                        <tr>
-                          <td class="num">${kb.esc(m.MemoNo)}</td>
-                          <td><span class="badge ${m.MemoType === 'Credit' ? 'badge-success' : 'badge-copper'}">${kb.esc(m.MemoType)}</span></td>
-                          <td class="num text-right">${m.MemoType === 'Credit' ? '-' : '+'}${kb.fmtPeso(m.Amount)}</td>
-                          <td class="text-xs">${kb.esc(m.Reason)}</td>
-                        </tr>
-                      `).join('')}
-                    </tbody>
-                  </table>
-                </div>
-              ` : '<div class="text-xs text-muted">No credit or debit memos issued.</div>'}
-            </div>
-          </div>
-        ` : '';
-
-        kb.openModal({
-          title: `BIR Sales Invoice — ${inv.InvoiceNo}`,
-          size: 'xl',
-          bodyHtml: `
-            ${ledgerBanner}
-            <div style="border:1px solid #CBD5E1;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.06);">
-              ${printableHtml}
-            </div>
-            ${extraHistory}
-          `,
-          footerHtml: `
-            ${isBilling ? `<button class="btn btn-outline" id="btn-inv-goto-disputes">Disputes &amp; Memos</button>` : ''}
-            <button class="btn btn-primary" id="btn-print-bir-inv">Print BIR Sales Invoice (A4)</button>
-            <button class="btn btn-secondary" onclick="window.KiloBill.closeModal()">Close</button>
-          `,
-          onMount: (modalEl) => {
-            const dispJump = modalEl.querySelector('#btn-inv-goto-disputes');
-            if (dispJump) {
-              dispJump.addEventListener('click', () => {
-                kb.closeModal();
-                kb.navigateTo('disputes');
-              });
-            }
-            modalEl.querySelector('#btn-print-bir-inv').addEventListener('click', () => {
-              kb.printHtml(`Sales Invoice ${inv.InvoiceNo}`, printableHtml, 'a4');
-            });
-          }
-        });
-      } catch (err) {
-        kb.closeModal();
-        kb.toast(err.message, 'error');
-      }
-    }
-
-    function openPrepareInvoiceModal(order) {
-      const lines = order.lines || order.items || [];
+    function openPrepareInvoiceModal(rel) {
+      const lines = rel.lines || rel.items || [];
       const charges = [];
-      const vatRate = order.IsVATExempt ? 0 : 12;
-      const creditDays = Number(order.CreditTermDays || 0);
-
-      const subtotal = lines.reduce((s, l) => {
-        const lt = Math.round(Number(l.VerifiedKg) * Number(l.PricePerKg) * 100) / 100;
+      const isVatExempt = Boolean(rel.IsVATExempt);
+      const creditDays = Number(rel.CreditTermDays || 0);
+      const drDateStr = String(rel.DRDate || rel.ReleaseDate || todayIso()).slice(0, 10);
+      const dueDateStr = rel.SuggestedDueDate || addDaysIso(drDateStr, creditDays);
+      const linesGross = round2(lines.reduce((s, l) => {
+        const lt = l.LineTotal != null
+          ? Number(l.LineTotal)
+          : round2(Number(l.Quantity ?? l.VerifiedKg ?? 0) * Number(l.UnitPrice ?? l.PricePerKg ?? 0));
         return s + lt;
-      }, 0);
+      }, 0));
 
       const bodyHtml = `
         <div class="info-callout callout-amber" style="margin-bottom:14px;">
           <div class="info-callout-icon">&#9888;</div>
           <div class="info-callout-body">
-            <div class="info-callout-title">Immutable Document Warning (REQ032)</div>
-            Once issued, this BIR Sales Invoice and its line items cannot be edited or deleted (enforced by SQL trigger <code>trg_Invoice_PreventUpdate</code>). Post-issuance adjustments require an official Credit or Debit Memo.
+            <div class="info-callout-title">Immutable Sales Invoice per Delivery Receipt (V15 · REQ032)</div>
+            This issues 1 immutable Sales Invoice for <strong>${kb.esc(rel.DeliveryReceiptNo || 'DR #' + rel.ReleaseID)}</strong> (Order ${kb.esc(rel.OrderNo)}). Once issued, line items cannot be altered or deleted; post-invoice Credit/Debit Memos require Accounting / Management approval (V14).
           </div>
         </div>
 
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:16px;">
           <div class="card" style="padding:12px;background:#F8FAFC;margin:0;">
-            <div class="text-xs text-muted">Verified Order</div>
-            <div class="num" style="font-weight:700;font-size:15px;color:#1B365D;margin-top:3px;">${kb.esc(order.OrderNo)}</div>
-            <div class="text-xs">${kb.esc(order.CustomerName)} (${kb.esc(order.CustomerCode || '')})</div>
-          </div>
-          <div class="form-group" style="margin:0;">
-            <label for="prep-inv-date">Invoice Date <span class="req">*</span></label>
-            <input type="date" id="prep-inv-date" class="form-control num" value="${todayIso()}" />
+            <div class="text-xs text-muted">Verified Delivery Receipt</div>
+            <div class="num" style="font-weight:700;font-size:15px;color:#1B365D;margin-top:3px;">${kb.esc(rel.DeliveryReceiptNo || 'DR #' + rel.ReleaseID)}</div>
+            <div class="text-xs">${kb.esc(rel.OrderNo)} &bull; ${kb.esc(rel.CustomerName)}</div>
           </div>
           <div class="card" style="padding:12px;background:#F8FAFC;margin:0;">
-            <div class="text-xs text-muted">Auto-Computed Due Date (${creditDays === 0 ? 'Cash' : `${creditDays}d`})</div>
-            <div id="prep-due-date" class="num" style="font-weight:700;font-size:15px;color:#C86D1F;margin-top:3px;">${kb.fmtDate(addDaysIso(todayIso(), creditDays))}</div>
-            <div class="text-xs">${vatRate === 0 ? '0% VAT-Exempt' : 'Standard 12% BIR VAT'}</div>
+            <div class="text-xs text-muted">DR Date &rarr; Auto Due Date (${creditDays === 0 ? 'Cash' : `${creditDays}d`} · V16)</div>
+            <div class="num" style="font-weight:700;font-size:14.5px;color:#C86D1F;margin-top:3px;">
+              ${kb.fmtDate(drDateStr)} &rarr; ${kb.fmtDate(dueDateStr)}
+            </div>
+            <div class="text-xs">${isVatExempt ? 'VAT-Exempt (Government / Exempt)' : '12% VAT-Inclusive Pricing (V8)'}</div>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label for="prep-inv-date">Invoice Issue Date <span class="req">*</span></label>
+            <input type="date" id="prep-inv-date" class="form-control num" value="${todayIso()}" />
+            <div class="form-hint">Due Date is locked to DR Date + Terms (V16).</div>
           </div>
         </div>
 
-        <h4 style="margin:0 0 8px;color:#1B365D;font-size:14px;">Locked Verified Lines (VerifiedKg &times; Approved PricePerKg)</h4>
+        <h4 style="margin:0 0 8px;color:#1B365D;font-size:14px;">Locked Verified DR Lines (Verified Qty &times; Net Discounted Unit Price)</h4>
         <div class="table-wrap" style="margin-bottom:16px;">
           <table class="data-table">
             <thead>
               <tr>
-                <th>Steel Item</th>
-                <th>Specs</th>
-                <th class="text-right">Verified Kg</th>
-                <th class="text-right">Approved Price/kg</th>
+                <th>Steel Item &amp; Mayer Steel Specs</th>
+                <th>Unit</th>
+                <th class="text-right">Verified Qty</th>
+                <th class="text-right">List Price</th>
+                <th class="text-right">Disc %</th>
+                <th class="text-right">Net Price</th>
                 <th class="text-right">Line Total</th>
               </tr>
             </thead>
             <tbody>
               ${lines.map((l) => {
-                const lt = Math.round(Number(l.VerifiedKg) * Number(l.PricePerKg) * 100) / 100;
+                const qty = Number(l.Quantity ?? l.VerifiedKg ?? 0);
+                const listRate = Number(l.ListUnitPrice ?? l.UnitPrice ?? l.PricePerKg ?? 0);
+                const netRate = Number(l.UnitPrice ?? l.PricePerKg ?? 0);
+                const disc = Number(l.DiscountPct || 0);
+                const lt = l.LineTotal != null ? Number(l.LineTotal) : round2(qty * netRate);
                 return `
                   <tr>
-                    <td><strong>${kb.esc(l.ItemCode)}</strong> — ${kb.esc(l.ItemName)}</td>
-                    <td class="text-xs text-muted">${kb.esc(formatSpecs(l))}</td>
-                    <td class="num text-right font-semibold">${kb.fmtKg(l.VerifiedKg)}</td>
-                    <td class="num text-right">${kb.fmtPeso(l.PricePerKg)}</td>
+                    <td>
+                      <div class="font-semibold"><strong>${kb.esc(l.ItemCode)}</strong> — ${kb.esc(l.ItemName)}</div>
+                      <div class="text-xs text-muted">${kb.esc(formatSpecs(l))}</div>
+                    </td>
+                    <td>${kb.unitBadge(l)}</td>
+                    <td class="num text-right font-semibold">${kb.fmtQty(qty, l)}</td>
+                    <td class="num text-right text-muted">${kb.fmtUnitPrice(listRate, l)}</td>
+                    <td class="num text-right">${disc > 0 ? `<span class="badge badge-copper" style="font-size:10.5px;">-${disc.toFixed(1)}%</span>` : '—'}</td>
+                    <td class="num text-right font-semibold">${kb.fmtUnitPrice(netRate, l)}</td>
                     <td class="num text-right font-bold">${kb.fmtPeso(lt)}</td>
                   </tr>
                 `;
@@ -631,17 +705,38 @@
           </table>
         </div>
 
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-          <h4 style="margin:0;color:#1B365D;font-size:14px;">Additional Charges (Optional — REQ026)</h4>
-          <button type="button" class="btn btn-sm btn-secondary" id="btn-add-charge">+ Add Charge</button>
-        </div>
-        <div id="prep-charges-wrap" style="margin-bottom:16px;"></div>
+        <details style="margin-bottom:16px;padding:10px 14px;background:#F8FAFC;border:1px dashed #CBD5E1;border-radius:8px;">
+          <summary style="cursor:pointer;font-weight:700;color:#1B365D;font-size:13px;">
+            Optional Additional Charges <span class="text-muted font-normal" style="font-weight:400;">(Usually included in Mayer Steel VAT-inclusive price per V9)</span>
+          </summary>
+          <div style="margin-top:10px;">
+            <div style="display:flex;justify-content:flex-end;margin-bottom:8px;">
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-add-charge">+ Add Optional Charge</button>
+            </div>
+            <div id="prep-charges-wrap"></div>
+          </div>
+        </details>
 
-        <div id="prep-totals-wrap" style="display:flex;justify-content:flex-end;"></div>
+        <div style="display:grid;grid-template-columns:1fr minmax(320px,380px);gap:16px;align-items:start;">
+          <div class="card" style="padding:14px;background:#F8FAFC;margin:0;border:1px solid #CBD8EB;">
+            <div class="font-bold text-navy mb-2" style="font-size:13.5px;">Withholding Tax / 1% EWT (Goods — BIR Form 2307 · V11)</div>
+            <label class="checkbox-row mb-2" style="font-size:13px;">
+              <input type="checkbox" id="prep-apply-ewt" />
+              <span><strong>Apply 1% EWT (Goods)</strong> computed on Vatable Sales</span>
+            </label>
+            <div class="form-group" style="margin-bottom:6px;">
+              <label for="prep-ewt-amt" class="text-xs">1% EWT Amount (₱ PHP — editable when applied)</label>
+              <input type="number" id="prep-ewt-amt" class="form-control num" step="0.01" min="0" value="0.00" disabled />
+            </div>
+            <div class="form-hint">Per BIR rules, 1% EWT for goods is computed on Vatable Sales (Net of 12% VAT) and deducted from the Invoice Total to show Net Collectible Amount.</div>
+          </div>
+
+          <div id="prep-totals-wrap"></div>
+        </div>
       `;
 
       kb.openModal({
-        title: `Prepare & Issue Invoice — ${order.OrderNo}`,
+        title: `Prepare & Issue BIR Sales Invoice — ${rel.DeliveryReceiptNo || rel.OrderNo}`,
         size: 'xl',
         bodyHtml,
         footerHtml: `
@@ -650,34 +745,60 @@
         `,
         onMount: (modalEl) => {
           const dateInp = modalEl.querySelector('#prep-inv-date');
-          const dueEl = modalEl.querySelector('#prep-due-date');
           const chargesWrap = modalEl.querySelector('#prep-charges-wrap');
+          const ewtChk = modalEl.querySelector('#prep-apply-ewt');
+          const ewtInp = modalEl.querySelector('#prep-ewt-amt');
           const totalsWrap = modalEl.querySelector('#prep-totals-wrap');
           const issueBtn = modalEl.querySelector('#btn-confirm-issue-inv');
+          let ewtCustomEdited = false;
+
+          function getCurrentCalc() {
+            const chargesTotal = round2(charges.reduce((s, c) => s + (Number(c.amount) || 0), 0));
+            const grossTotal = round2(linesGross + chargesTotal);
+            const vat = kb.computeVatInclusive(grossTotal, isVatExempt);
+            const autoEwt1Pct = round2(vat.vatableSales * 0.01);
+            if (ewtChk.checked && !ewtCustomEdited) {
+              ewtInp.value = autoEwt1Pct.toFixed(2);
+            }
+            const ewtAmt = ewtChk.checked ? Math.max(0, round2(parseFloat(ewtInp.value) || 0)) : 0;
+            const netCollectible = Math.max(0, round2(vat.totalAmount - ewtAmt));
+            return { chargesTotal, grossTotal, vat, autoEwt1Pct, ewtAmt, netCollectible };
+          }
 
           function renderTotals() {
-            const chargesTotal = charges.reduce((s, c) => s + (Number(c.amount) || 0), 0);
-            const taxable = subtotal + chargesTotal;
-            const vatAmt = Math.round(taxable * vatRate) / 100;
-            const grandTotal = taxable + vatAmt;
+            const { chargesTotal, vat, ewtAmt, netCollectible } = getCurrentCalc();
 
             totalsWrap.innerHTML = `
-              <div class="pos-summary-box" style="min-width:320px;">
+              <div class="pos-summary-box">
+                ${chargesTotal > 0 ? `
+                  <div class="pos-total-row">
+                    <span class="text-muted">Verified Lines Gross</span>
+                    <span class="num">${kb.fmtPeso(linesGross)}</span>
+                  </div>
+                  <div class="pos-total-row">
+                    <span class="text-muted">Optional Charges</span>
+                    <span class="num">${kb.fmtPeso(chargesTotal)}</span>
+                  </div>
+                ` : ''}
                 <div class="pos-total-row">
-                  <span class="text-muted">Verified Items Subtotal</span>
-                  <span class="num">${kb.fmtPeso(subtotal)}</span>
+                  <span class="text-muted">${isVatExempt ? 'VAT-Exempt Sales' : 'Vatable Sales (Total / 1.12)'}</span>
+                  <span class="num">${kb.fmtPeso(vat.vatableSales)}</span>
                 </div>
                 <div class="pos-total-row">
-                  <span class="text-muted">Additional Charges</span>
-                  <span class="num">${kb.fmtPeso(chargesTotal)}</span>
+                  <span class="text-muted">${isVatExempt ? 'BIR VAT (0% — VAT-Exempt)' : '12% VAT Included'}</span>
+                  <span class="num">${kb.fmtPeso(vat.vatAmount)}</span>
                 </div>
-                <div class="pos-total-row">
-                  <span class="text-muted">BIR VAT (${vatRate}%)</span>
-                  <span class="num">${kb.fmtPeso(vatAmt)}</span>
+                <div class="pos-total-row grand" style="font-size:16px;">
+                  <span>Invoice Total (${isVatExempt ? 'VAT-Exempt' : 'VAT-Inc'})</span>
+                  <span class="num text-navy">${kb.fmtPeso(vat.totalAmount)}</span>
                 </div>
-                <div class="pos-total-row grand" style="font-size:17px;">
-                  <span>Grand Total</span>
-                  <span class="num text-copper">${kb.fmtPeso(grandTotal)}</span>
+                <div class="pos-total-row" style="color:${ewtAmt > 0 ? '#0F766E' : 'var(--muted)'};">
+                  <span>Less: 1% EWT (BIR Form 2307)</span>
+                  <span class="num font-semibold">${ewtAmt > 0 ? '-' + kb.fmtPeso(ewtAmt) : '₱0.00'}</span>
+                </div>
+                <div class="pos-total-row" style="border-top:1px dashed #94A3B8;margin-top:4px;padding-top:7px;font-size:16px;font-weight:800;">
+                  <span class="text-navy">Net Collectible Amount</span>
+                  <span class="num text-copper">${kb.fmtPeso(netCollectible)}</span>
                 </div>
               </div>
             `;
@@ -685,7 +806,7 @@
 
           function renderCharges() {
             if (!charges.length) {
-              chargesWrap.innerHTML = `<div class="text-xs text-muted" style="padding:10px;background:#F8FAFC;border:1px dashed #CBD5E1;border-radius:6px;">No additional charges. Click "+ Add Charge" for delivery, handling, or service fees.</div>`;
+              chargesWrap.innerHTML = `<div class="text-xs text-muted">No extra charges added (standard Mayer Steel VAT-inclusive pricing applies).</div>`;
               renderTotals();
               return;
             }
@@ -694,10 +815,10 @@
                 <table class="data-table">
                   <thead>
                     <tr>
-                      <th style="width:160px;">Charge Type</th>
+                      <th style="width:150px;">Charge Type</th>
                       <th>Description</th>
-                      <th class="text-right" style="width:160px;">Amount (₱)</th>
-                      <th style="width:46px;"></th>
+                      <th class="text-right" style="width:140px;">Amount (₱)</th>
+                      <th style="width:42px;"></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -712,7 +833,7 @@
                         </td>
                         <td>
                           <input type="text" class="form-control ch-desc" data-idx="${idx}" maxlength="150"
-                            value="${kb.esc(ch.description)}" placeholder="e.g. Truck delivery to Bulacan site" />
+                            value="${kb.esc(ch.description)}" placeholder="e.g. Special crane unloading fee" />
                         </td>
                         <td>
                           <input type="number" class="form-control num ch-amt" data-idx="${idx}" step="0.01" min="0.01"
@@ -730,8 +851,18 @@
             renderTotals();
           }
 
-          dateInp.addEventListener('change', () => {
-            dueEl.textContent = kb.fmtDate(addDaysIso(dateInp.value, creditDays));
+          ewtChk.addEventListener('change', () => {
+            ewtCustomEdited = false;
+            ewtInp.disabled = !ewtChk.checked;
+            if (!ewtChk.checked) {
+              ewtInp.value = '0.00';
+            }
+            renderTotals();
+          });
+
+          ewtInp.addEventListener('input', () => {
+            ewtCustomEdited = true;
+            renderTotals();
           });
 
           modalEl.querySelector('#btn-add-charge').addEventListener('click', () => {
@@ -774,19 +905,28 @@
               kb.toast('All additional charges must have an amount greater than 0.', 'warning');
               return;
             }
+            const calc = getCurrentCalc();
+            if (calc.ewtAmt > calc.vat.totalAmount) {
+              kb.toast('Withholding Tax (EWT) cannot exceed Invoice Total.', 'warning');
+              return;
+            }
+
             issueBtn.disabled = true;
             try {
               const res = await kb.api('POST', '/invoices', {
-                orderId: order.OrderID,
+                releaseId: rel.ReleaseID,
+                orderId: rel.OrderID,
                 invoiceDate: dateInp.value || todayIso(),
-                charges: cleanCharges
+                charges: cleanCharges,
+                applyEwt: ewtChk.checked,
+                withholdingTax: ewtChk.checked ? calc.ewtAmt : 0
               });
               const newId = res.invoice?.InvoiceID || res.InvoiceID;
               const newNo = res.invoice?.InvoiceNo || res.InvoiceNo || 'Invoice';
-              kb.toast(`Immutable invoice ${newNo} issued successfully!`, 'success');
+              kb.toast(`Immutable invoice ${newNo} issued for ${rel.DeliveryReceiptNo || 'DR'}!`, 'success');
               state.tab = 'issued';
               await loadAll();
-              if (newId) openInvoicePrintModal(newId);
+              if (newId) openInvoiceDetailModalShared(newId);
               else kb.closeModal();
             } catch (err) {
               kb.toast(err.message, 'error');
@@ -824,22 +964,25 @@
     tabBody.addEventListener('click', (e) => {
       const prepBtn = e.target.closest('.btn-prepare-inv');
       if (prepBtn) {
-        const ord = state.readyOrders.find((o) => Number(o.OrderID) === Number(prepBtn.dataset.orderId));
-        if (ord) openPrepareInvoiceModal(ord);
+        const rel = state.readyReleases.find((r) => Number(r.ReleaseID) === Number(prepBtn.dataset.releaseId));
+        if (rel) openPrepareInvoiceModal(rel);
         return;
       }
       const viewBtn = e.target.closest('.btn-view-inv, .inv-open-link');
       if (viewBtn) {
-        openInvoicePrintModal(Number(viewBtn.dataset.id));
+        openInvoiceDetailModalShared(Number(viewBtn.dataset.id));
       }
     });
 
     loadAll().then(() => {
       if (params?.openId) {
-        openInvoicePrintModal(Number(params.openId));
+        openInvoiceDetailModalShared(Number(params.openId));
+      } else if (params?.prepareReleaseId && isBilling) {
+        const rel = state.readyReleases.find((r) => Number(r.ReleaseID) === Number(params.prepareReleaseId));
+        if (rel) openPrepareInvoiceModal(rel);
       } else if (params?.prepareOrderId && isBilling) {
-        const ord = state.readyOrders.find((o) => Number(o.OrderID) === Number(params.prepareOrderId));
-        if (ord) openPrepareInvoiceModal(ord);
+        const rel = state.readyReleases.find((r) => Number(r.OrderID) === Number(params.prepareOrderId));
+        if (rel) openPrepareInvoiceModal(rel);
       }
     });
   }
@@ -849,7 +992,9 @@
      ========================================================================== */
   function renderDisputesScreen(container, params) {
     const kb = KB();
-    const isBilling = kb.hasRole('Billing Clerk');
+    const canFileDispute = kb.hasRole('Billing Clerk', 'Accounting Staff', 'Admin / Management');
+    const canResolveAndMemo = kb.hasRole('Accounting Staff', 'Admin / Management');
+    const isBillingOnly = kb.hasRole('Billing Clerk') && !canResolveAndMemo;
     const state = {
       tab: params?.tab === 'memos' ? 'memos' : 'disputes',
       statusFilter: 'All',
@@ -862,20 +1007,22 @@
       <div class="screen-section" id="disputes-screen">
         <div class="screen-guide-bar guide-copper">
           <div class="screen-guide-text">
-            <strong>Billing Disputes &amp; Credit/Debit Adjustment Memos:</strong>
-            Log customer Quantity or Price disputes against issued invoices and issue auditable Credit (&minus;₱) or Debit (+₱) Memos that adjust live balances without ever altering the original invoice.
+            <strong>Billing Disputes &amp; Credit/Debit Adjustment Memos (V14 RBAC):</strong>
+            Log customer Quantity or Price disputes against immutable invoices. Per Mayer Steel policy (V14), <strong>Billing Clerks log dispute intake</strong> while <strong>Accounting Staff &amp; Admin / Management</strong> resolve disputes and issue auditable Credit (&minus;₱) or Debit (+₱) Memos.
           </div>
           <div class="screen-guide-badges">
-            <span class="req-pill">REQ032 Immutable</span>
-            <span class="req-pill copper">REQ040–REQ043</span>
+            <span class="req-pill">V14 · Accounting / Admin Approval</span>
+            <span class="req-pill copper">REQ032 · REQ040–REQ043</span>
           </div>
         </div>
 
-        <div class="info-callout callout-copper">
+        <div class="info-callout ${isBillingOnly ? 'callout-amber' : 'callout-copper'}">
           <div class="info-callout-icon">&#9878;</div>
           <div class="info-callout-body">
-            <div class="info-callout-title">Why Memos Instead of Editing Invoices?</div>
-            Issued invoices are <strong>immutable</strong> (blocked by SQL trigger <code>trg_Invoice_PreventUpdate</code> — REQ032). When a customer reports a Quantity or Price dispute, Billing logs the dispute here and issues a <strong>Credit Memo (&minus;₱, lowers balance)</strong> or <strong>Debit Memo (+₱, raises balance)</strong> which updates <code>vw_InvoiceBalance</code> automatically.
+            <div class="info-callout-title">${isBillingOnly ? 'Mayer Steel Segregation of Duties Policy (V14)' : 'Why Memos Instead of Editing Invoices?'}</div>
+            ${isBillingOnly
+              ? 'Post-invoice Credit/Debit Memos are approved &amp; issued by <strong>Accounting / Management</strong> per Mayer Steel policy (V14). As Billing Clerk, you may view disputes/memos and log new customer dispute intake via <strong>+ File Dispute</strong>.'
+              : 'Issued invoices are <strong>immutable</strong> (blocked by SQL trigger <code>trg_Invoice_PreventUpdate</code> — REQ032). Accounting Staff &amp; Admin / Management resolve Open disputes and issue <strong>Credit Memos (&minus;₱)</strong> or <strong>Debit Memos (+₱)</strong> which update <code>vw_InvoiceBalance</code> automatically.'}
           </div>
         </div>
 
@@ -899,10 +1046,10 @@
               </div>
             </div>
             <div class="toolbar-group">
-              ${isBilling ? `
-                <button class="btn btn-secondary" id="btn-file-dispute">+ File Dispute</button>
-                <button class="btn btn-primary" id="btn-issue-memo">+ Issue Credit / Debit Memo</button>
-              ` : `<span class="badge badge-info">Read-Only View</span>`}
+              ${canFileDispute ? `<button class="btn btn-secondary" id="btn-file-dispute">+ File Dispute</button>` : ''}
+              ${canResolveAndMemo
+                ? `<button class="btn btn-primary" id="btn-issue-memo">+ Issue Credit / Debit Memo</button>`
+                : `<span class="badge badge-warning">Memo Approval: Accounting / Admin Only (V14)</span>`}
             </div>
           </div>
 
@@ -1023,14 +1170,14 @@
                       <td>${kb.statusBadge(d.Status)}</td>
                       <td class="text-right">
                         <div class="action-btns">
-                          ${isBilling && d.Status === 'Open' ? `
+                          ${canResolveAndMemo && d.Status === 'Open' ? `
                             <button class="btn btn-sm btn-success btn-resolve-disp" data-id="${d.DisputeID}" data-filed="${kb.esc(String(d.DateFiled || '').slice(0, 10))}">Resolve</button>
                           ` : ''}
-                          ${isBilling ? `
+                          ${canResolveAndMemo ? `
                             <button class="btn btn-sm btn-primary btn-memo-from-disp" data-disp-id="${d.DisputeID}" data-inv-id="${d.InvoiceID}">
                               Issue Memo
                             </button>
-                          ` : '<span class="text-xs text-muted">—</span>'}
+                          ` : `<span class="text-xs text-muted">${d.Status === 'Open' ? 'Accounting / Admin Action' : 'Closed'}</span>`}
                         </div>
                       </td>
                     </tr>
@@ -1079,7 +1226,7 @@
                       ${m.MemoType === 'Credit' ? '-' : '+'}${kb.fmtPeso(m.Amount)}
                     </td>
                     <td style="max-width:260px;font-size:13px;">${kb.esc(m.Reason)}</td>
-                    <td class="text-xs">${kb.esc(m.IssuedByName || 'Billing Clerk')}</td>
+                    <td class="text-xs">${kb.esc(m.IssuedByName || 'Accounting / Admin')}</td>
                   </tr>
                 `).join('')}
               </tbody>
@@ -1381,7 +1528,12 @@
     tabBody.addEventListener('click', async (e) => {
       const jumpInvBtn = e.target.closest('.btn-jump-disp-inv');
       if (jumpInvBtn && jumpInvBtn.dataset.invId) {
-        kb.navigateTo('invoices', { openId: Number(jumpInvBtn.dataset.invId) });
+        const invId = Number(jumpInvBtn.dataset.invId);
+        if (kb.hasRole('Billing Clerk')) {
+          kb.navigateTo('invoices', { openId: invId });
+        } else {
+          openInvoiceDetailModalShared(invId);
+        }
         return;
       }
       const resBtn = e.target.closest('.btn-resolve-disp');

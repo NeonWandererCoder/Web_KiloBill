@@ -65,42 +65,42 @@
         {
           id: 'customers',
           label: 'Customers',
-          subtitle: 'Customer directory, credit limits, VAT status & CSV import',
+          subtitle: 'Customer directory, optional credit limits, VAT-exempt status & CSV import',
           icon: ICONS.customers,
           roles: [ROLES.BILLING, ROLES.ACCOUNTING]
         },
         {
           id: 'orders',
           label: 'Customer Orders',
-          subtitle: 'Per-kilo orders, stock availability & delivery confirmation',
+          subtitle: 'Dual-unit orders (Piece/Kg), negotiated discounts & partial deliveries',
           icon: ICONS.orders,
           roles: [ROLES.BILLING]
         },
         {
           id: 'verify-quantity',
           label: 'Verify Releases',
-          subtitle: 'Reconcile warehouse weights against delivery receipts',
+          subtitle: 'Reconcile warehouse quantities against Delivery Receipts (DR)',
           icon: ICONS.verify,
           roles: [ROLES.BILLING]
         },
         {
           id: 'invoices',
           label: 'Issue & Print Invoices',
-          subtitle: 'BIR-compliant immutable per-kilo billing & charges',
+          subtitle: 'BIR 12% VAT-inclusive invoicing per DR, Due Date & 1% EWT',
           icon: ICONS.invoices,
           roles: [ROLES.BILLING]
         },
         {
           id: 'pos',
           label: 'Point of Sale (POS)',
-          subtitle: 'Walk-in counter sales, digital scale & official receipts',
+          subtitle: 'Walk-in counter sales (pipes & scrap), scale & official receipts',
           icon: ICONS.pos,
           roles: [ROLES.BILLING]
         },
         {
           id: 'price-list',
           label: 'Dynamic Price List',
-          subtitle: 'Approved per-kilo steel rates, history trend & order overrides',
+          subtitle: 'Weekly 12% VAT-inclusive price list (per pc / kg), trends & overrides',
           icon: ICONS.prices,
           roles: [ROLES.ADMIN, ROLES.BILLING]
         }
@@ -112,16 +112,16 @@
         {
           id: 'receivables',
           label: 'Receivables & Aging',
-          subtitle: 'Payments, EWT recording, aging report & statements of account',
+          subtitle: '6 payment methods, BIR Form 2307 EWT, aging report & SOA',
           icon: ICONS.receivables,
           roles: [ROLES.ACCOUNTING, ROLES.BILLING]
         },
         {
           id: 'disputes',
           label: 'Disputes & Memos',
-          subtitle: 'Quantity/price disputes and credit or debit adjustment memos',
+          subtitle: 'Dispute intake & Accounting/Admin Credit or Debit Memos (V14)',
           icon: ICONS.disputes,
-          roles: [ROLES.BILLING, ROLES.ACCOUNTING]
+          roles: [ROLES.BILLING, ROLES.ACCOUNTING, ROLES.ADMIN]
         }
       ]
     },
@@ -131,7 +131,7 @@
         {
           id: 'inventory',
           label: 'Inventory & FIFO',
-          subtitle: 'Steel pipe catalog, FIFO batches, releases & adjustments',
+          subtitle: 'Mayer Steel catalog (Piece/Kg), FIFO batches, partial releases & adjustments',
           icon: ICONS.inventory,
           roles: [ROLES.WAREHOUSE, ROLES.ADMIN]
         },
@@ -713,28 +713,28 @@
     let quickButtons = [];
 
     if (role === ROLES.ADMIN) {
-      roleSummary = 'Executive oversight of steel pricing approvals, FIFO inventory health, daily sales reports, and immutable audit controls.';
+      roleSummary = 'Executive oversight of weekly VAT-inclusive pricing, dual-unit FIFO inventory, Disputes & Memos approval (V14), and immutable audit controls.';
       quickButtons = [
         { label: 'Dynamic Price List', screen: 'price-list', primary: true },
-        { label: 'Executive Reports', screen: 'reports', primary: false },
-        { label: 'Ask AI Assistant', screen: 'ai-assistant', primary: false }
+        { label: 'Disputes & Memos', screen: 'disputes', primary: false },
+        { label: 'Executive Reports', screen: 'reports', primary: false }
       ];
     } else if (role === ROLES.BILLING) {
-      roleSummary = 'Manage per-kilo customer orders, reconcile warehouse weights, issue immutable BIR invoices, and process walk-in POS sales.';
+      roleSummary = 'Manage dual-unit customer orders (per-piece pipes & per-kg scrap), negotiated discounts, partial DR verification, 12% VAT-inclusive invoicing & POS.';
       quickButtons = [
         { label: '+ New Customer Order', screen: 'orders', primary: true },
         { label: 'Open POS Counter', screen: 'pos', primary: false },
-        { label: 'Verify Releases', screen: 'verify-quantity', primary: false }
+        { label: 'Issue BIR Invoice', screen: 'invoices', primary: false }
       ];
     } else if (role === ROLES.ACCOUNTING) {
-      roleSummary = 'Track receivables aging, post customer payments with BIR Form 2307 EWT, resolve billing disputes, and print Statements of Account.';
+      roleSummary = 'Track receivables aging, post payments across 6 channels with BIR Form 2307 1% EWT, resolve disputes & issue Credit/Debit Memos, and print SOAs.';
       quickButtons = [
         { label: 'Record Payment & EWT', screen: 'receivables', primary: true },
         { label: 'Disputes & Memos', screen: 'disputes', primary: false },
         { label: 'Ask AI Assistant', screen: 'ai-assistant', primary: false }
       ];
     } else {
-      roleSummary = 'Control steel pipe catalog, receive/produce FIFO stock batches, dispatch pending customer orders, and monitor reorder levels.';
+      roleSummary = 'Control Mayer Steel dual-unit catalog (Piece & Kg), receive/produce FIFO batches, dispatch partial DR releases, and monitor unit-aware reorder levels.';
       quickButtons = [
         { label: 'Stock In / FIFO Batches', screen: 'inventory', primary: true },
         { label: 'Ask Warehouse AI', screen: 'ai-assistant', primary: false }
@@ -782,8 +782,10 @@
         let displayVal = k.value;
         if (k.format === 'peso' || k.type === 'peso' || k.currency) {
           displayVal = kb.fmtPeso(k.value);
+        } else if (k.format === 'pcs' || k.type === 'pcs') {
+          displayVal = kb.fmtQty(k.value, 'Piece');
         } else if (k.format === 'kg' || k.type === 'kg') {
-          displayVal = kb.fmtKg(k.value);
+          displayVal = kb.fmtQty(k.value, 'Kg');
         } else if (typeof k.value === 'number') {
           displayVal = kb.fmtNum(k.value, 0);
         }
@@ -808,7 +810,7 @@
         { key: 'sales', label: "Today's Revenue", value: kb.fmtPeso(obj.todaySales ?? obj.todaysSales ?? obj.totalSales ?? 0), sub: 'Invoiced + POS counter sales', accent: 'copper', targetScreen: 'reports' },
         { key: 'receivables', label: 'Total Receivables', value: kb.fmtPeso(obj.totalReceivables ?? obj.openReceivables ?? 0), sub: `${obj.unpaidInvoicesCount ?? obj.openInvoices ?? 0} open invoice(s)`, accent: 'navy', targetScreen: 'receivables' },
         { key: 'overdue', label: 'Overdue Invoices', value: kb.fmtPeso(obj.overdueAmount ?? obj.overdueReceivables ?? 0), sub: `${obj.overdueInvoices ?? obj.overdueCount ?? 0} overdue account(s)`, accent: 'danger', targetScreen: 'receivables' },
-        { key: 'stock', label: 'Total Steel Stock', value: kb.fmtKg(obj.totalStockKg ?? 0), sub: `${obj.lowStockItems ?? obj.lowStockCount ?? 0} item(s) at/below reorder`, accent: (obj.lowStockItems || obj.lowStockCount) ? 'warning' : 'success', targetScreen: 'inventory' }
+        { key: 'stock', label: 'Pipes in Stock', value: obj.totalStockPieces !== undefined ? kb.fmtQty(obj.totalStockPieces, 'Piece') : kb.fmtQty(obj.totalStockKg ?? 0, 'Kg'), sub: `${obj.lowStockItems ?? obj.lowStockCount ?? 0} item(s) at/below reorder`, accent: (obj.lowStockItems || obj.lowStockCount) ? 'warning' : 'success', targetScreen: 'inventory' }
       );
       if (obj.pendingOrders !== undefined) {
         cards.push({ key: 'orders', label: 'Pending Orders', value: kb.fmtNum(obj.pendingOrders, 0), sub: `${obj.flaggedMismatches ?? 0} weight mismatch(es)`, accent: 'info', targetScreen: 'reports' });
@@ -829,7 +831,7 @@
       );
     } else {
       cards.push(
-        { key: 'stock', label: 'Total Steel Stock', value: kb.fmtKg(obj.totalStockKg ?? 0), sub: `${obj.activeItems ?? obj.totalItems ?? 0} active steel pipe SKUs`, accent: 'navy', targetScreen: 'inventory' },
+        { key: 'stock', label: 'Pipes in Stock', value: obj.totalStockPieces !== undefined ? kb.fmtQty(obj.totalStockPieces, 'Piece') : kb.fmtQty(obj.totalStockKg ?? 0, 'Kg'), sub: `${obj.activeItems ?? obj.totalItems ?? 0} active steel pipe & scrap SKUs`, accent: 'navy', targetScreen: 'inventory' },
         { key: 'lowstock', label: 'Low-Stock Alerts', value: kb.fmtNum(obj.lowStockItems ?? obj.lowStockCount ?? 0, 0), sub: 'At or below reorder level', accent: (obj.lowStockItems || obj.lowStockCount) ? 'danger' : 'success', targetScreen: 'inventory' },
         { key: 'batches', label: 'Active FIFO Batches', value: kb.fmtNum(obj.activeBatches ?? 0, 0), sub: 'Oldest-first stock lots', accent: 'copper', targetScreen: 'inventory' },
         { key: 'orders', label: 'Pending Releases', value: kb.fmtNum(obj.pendingOrders ?? obj.pendingReleases ?? 0, 0), sub: 'Orders awaiting dispatch', accent: 'info', targetScreen: 'inventory' }
@@ -886,7 +888,7 @@
             <div class="card-header">
               <div>
                 <div class="card-title">Steel Stock vs. Reorder Level</div>
-                <div class="card-subtitle">Active steel items in kilograms (dashed line = reorder threshold)</div>
+                <div class="card-subtitle">Active Mayer Steel items (pipes in pcs, scrap in kg · dashed line = reorder threshold)</div>
               </div>
               <button type="button" class="btn btn-outline btn-xs" data-nav="inventory">Inspect FIFO</button>
             </div>
@@ -941,19 +943,19 @@
               <div class="quick-actions-grid">
                 <button type="button" class="quick-action-tile" data-nav="orders">
                   <span class="quick-action-title">+ New Customer Order</span>
-                  <span class="quick-action-desc">Create per-kilo order with live stock check</span>
+                  <span class="quick-action-desc">Dual-unit order (Piece/Kg) with negotiated discount</span>
                 </button>
                 <button type="button" class="quick-action-tile" data-nav="pos">
                   <span class="quick-action-title">Open POS Counter</span>
-                  <span class="quick-action-desc">Walk-in steel sale &amp; instant Official Receipt</span>
+                  <span class="quick-action-desc">Walk-in pipe &amp; scrap sale with Official Receipt</span>
                 </button>
                 <button type="button" class="quick-action-tile" data-nav="verify-quantity">
                   <span class="quick-action-title">Verify Warehouse Release</span>
-                  <span class="quick-action-desc">Reconcile DR weights &amp; resolve mismatches</span>
+                  <span class="quick-action-desc">Reconcile DR quantities &amp; resolve mismatches</span>
                 </button>
                 <button type="button" class="quick-action-tile" data-nav="invoices">
-                  <span class="quick-action-title">Issue BIR Invoice</span>
-                  <span class="quick-action-desc">Bill verified orders with 12% / 0% VAT</span>
+                  <span class="quick-action-title">Issue BIR Invoice (Per DR)</span>
+                  <span class="quick-action-desc">12% VAT-inclusive billing with optional 1% EWT</span>
                 </button>
               </div>
             </div>
@@ -988,7 +990,7 @@
             <div class="card-header">
               <div>
                 <div class="card-title">Collections by Payment Method</div>
-                <div class="card-subtitle">Cash, Check, Bank Transfer &amp; Credit breakdown</div>
+                <div class="card-subtitle">Cash, Dated Check, PDC, Bank Transfer, GCash/Maya, Credit &amp; Other</div>
               </div>
             </div>
             <div class="card-body"><div id="dash-chart-methods"></div></div>
@@ -1025,8 +1027,8 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <div class="card-title">Steel Stock vs. Reorder Level (kg)</div>
-                <div class="card-subtitle">Items at or below reorder threshold highlighted in red</div>
+                <div class="card-title">Steel Stock vs. Reorder Level (pcs / kg)</div>
+                <div class="card-subtitle">Pipes in pcs · Scrap in kg · Items at/below reorder highlighted in red</div>
               </div>
               <button type="button" class="btn btn-primary btn-xs" data-nav="inventory">Manage Inventory</button>
             </div>
@@ -1185,11 +1187,12 @@
     if (methodsEl) {
       const mRaw = Array.isArray(charts.paymentMethods) ? charts.paymentMethods : [];
       const mTotal = mRaw.reduce((s, m) => s + Number(m.amount ?? m.total ?? m.Amount ?? 0), 0);
+      const methodPalette = ['#1B365D', '#C86D1F', '#0F766E', '#2563EB', '#D97706', '#7C3AED', '#475569'];
       kc.renderDonutChart(methodsEl, {
         items: mRaw.map((m, i) => ({
           label: m.label || m.method || m.PaymentMethod || ('Method ' + (i + 1)),
           value: Number(m.amount ?? m.total ?? m.Amount ?? 0),
-          color: ['#1B365D', '#C86D1F', '#0F766E', '#2563EB'][i % 4]
+          color: methodPalette[i % methodPalette.length]
         })),
         centerLabel: 'Collected',
         valuePrefix: '₱',
@@ -1235,20 +1238,26 @@
     // Render Stock vs. Reorder Level Bar Chart (Admin & Warehouse)
     const stockEl = container.querySelector('#dash-chart-stock');
     const stockRaw = Array.isArray(charts.stockLevels) ? charts.stockLevels : [];
+    const getStockVal = (s) => Number(s.stockQty ?? s.StockQty ?? s.stockKg ?? s.StockKg ?? 0);
+    const getReorderVal = (s) => Number(s.reorderLevel ?? s.ReorderLevel ?? s.reorderLevelKg ?? s.ReorderLevelKg ?? 0);
+    const getUnitSuffix = (s) => {
+      if (s.unitLabel) return ' ' + String(s.unitLabel).trim();
+      return kb.isPieceUnit(s) ? ' pcs' : ' kg';
+    };
     if (stockEl) {
-      const lowCnt = stockRaw.filter((s) => Number(s.stockKg ?? s.StockKg ?? 0) <= Number(s.reorderLevelKg ?? s.ReorderLevelKg ?? 0)).length;
+      const lowCnt = stockRaw.filter((s) => getStockVal(s) <= getReorderVal(s)).length;
       kc.renderBarChart(stockEl, {
         items: stockRaw.map((s) => ({
           label: s.code || s.ItemCode || s.name || s.ItemName || '',
           sublabel: s.name || s.ItemName || '',
-          value: Number(s.stockKg ?? s.StockKg ?? 0),
-          threshold: Number(s.reorderLevelKg ?? s.ReorderLevelKg ?? 0)
+          value: getStockVal(s),
+          threshold: getReorderVal(s),
+          suffix: getUnitSuffix(s)
         })),
-        valueSuffix: ' kg',
         horizontal: true,
         height: Math.max(260, stockRaw.length * 42 + 44),
         summaryHtml: stockRaw.length
-          ? `<span>Showing <strong>${stockRaw.length}</strong> priority SKUs (lowest stock ratio first)</span>
+          ? `<span>Showing <strong>${stockRaw.length}</strong> priority SKUs (lowest stock ratio first · pcs &amp; kg)</span>
              <span class="${lowCnt > 0 ? 'text-danger font-bold' : 'text-success font-semibold'}">${lowCnt > 0 ? `${lowCnt} at/below reorder level` : 'All shown items healthy'}</span>`
           : ''
       });
@@ -1257,14 +1266,14 @@
     // Render Warehouse Low-Stock Watchlist
     const lowStockEl = container.querySelector('#dash-lowstock-panel');
     if (lowStockEl) {
-      const lowItems = stockRaw.filter((s) => Number(s.stockKg ?? s.StockKg ?? 0) <= Number(s.reorderLevelKg ?? s.ReorderLevelKg ?? 0));
+      const lowItems = stockRaw.filter((s) => getStockVal(s) <= getReorderVal(s));
       if (!lowItems.length) {
         lowStockEl.innerHTML = `<div class="empty-state"><div class="empty-state-title">All steel items are above reorder level</div><div class="empty-state-desc">No immediate replenishment needed.</div></div>`;
       } else {
         lowStockEl.innerHTML = `
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>Steel Item</th><th class="text-right">Stock</th><th class="text-right">Reorder</th></tr></thead>
+              <thead><tr><th>Steel Item</th><th>Unit</th><th class="text-right">Stock</th><th class="text-right">Reorder</th></tr></thead>
               <tbody>
                 ${lowItems.map((s) => `
                   <tr class="row-low-stock row-clickable" data-open-item="${kb.esc(s.itemId || s.ItemID || '')}">
@@ -1272,8 +1281,9 @@
                       <div class="font-semibold">${kb.esc(s.code || s.ItemCode)}</div>
                       <div class="text-xs text-muted">${kb.esc(s.name || s.ItemName)}</div>
                     </td>
-                    <td class="text-right num font-bold text-danger">${kb.fmtKg(s.stockKg ?? s.StockKg)}</td>
-                    <td class="text-right num">${kb.fmtKg(s.reorderLevelKg ?? s.ReorderLevelKg)}</td>
+                    <td>${kb.unitBadge(s)}</td>
+                    <td class="text-right num font-bold text-danger">${kb.fmtQty(getStockVal(s), s)}</td>
+                    <td class="text-right num">${kb.fmtQty(getReorderVal(s), s)}</td>
                   </tr>
                 `).join('')}
               </tbody>

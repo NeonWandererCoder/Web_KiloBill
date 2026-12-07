@@ -5,7 +5,14 @@ const router = express.Router();
 const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
-const ALLOWED_METHODS = new Set(['Cash', 'Check', 'Bank Transfer']);
+const ALLOWED_METHODS = new Set([
+  'Cash',
+  'Dated Check',
+  'PDC',
+  'Bank Transfer',
+  'GCash/Maya',
+  'Other',
+]);
 
 function pick(obj, ...keys) {
   for (const k of keys) {
@@ -63,7 +70,7 @@ router.get(
     try {
       const invoiceId = req.query.invoiceId ? Number(req.query.invoiceId) : null;
       const customerId = req.query.customerId ? Number(req.query.customerId) : null;
-      const methodRaw = cleanStr(req.query.paymentMethod, 20);
+      const methodRaw = cleanStr(req.query.paymentMethod, 25);
       const paymentMethod = methodRaw && methodRaw.toLowerCase() !== 'all' ? methodRaw : null;
       const q = cleanStr(req.query.q, 100);
       const fromDate = cleanStr(req.query.from, 10);
@@ -75,6 +82,9 @@ router.get(
           p.PaymentID,
           p.InvoiceID,
           i.InvoiceNo,
+          i.ReleaseID,
+          i.DRDate,
+          i.WithholdingTax AS InvoiceWithholdingTax,
           i.CustomerID,
           c.CustomerCode,
           c.CustomerName,
@@ -145,7 +155,7 @@ router.post(
         rawAmount === undefined || rawAmount === null || rawAmount === '' ? 0 : round2(Number(rawAmount));
       const withholdingTax =
         rawWht === undefined || rawWht === null || rawWht === '' ? 0 : round2(Number(rawWht));
-      const paymentMethod = cleanStr(pick(req.body, 'paymentMethod', 'PaymentMethod'), 15);
+      const paymentMethod = cleanStr(pick(req.body, 'paymentMethod', 'PaymentMethod'), 25);
       const referenceNo = cleanStr(pick(req.body, 'referenceNo', 'ReferenceNo'), 50);
 
       if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
@@ -167,9 +177,10 @@ router.post(
           .json({ error: 'AmountReceived + WithholdingTax must be greater than 0.' });
       }
       if (!ALLOWED_METHODS.has(paymentMethod)) {
-        return res
-          .status(400)
-          .json({ error: 'PaymentMethod must be Cash, Check, or Bank Transfer.' });
+        return res.status(400).json({
+          error:
+            'PaymentMethod must be Cash, Dated Check, PDC, Bank Transfer, GCash/Maya, or Other.',
+        });
       }
 
       const result = await db.withTransaction(async (tx) => {
@@ -302,11 +313,17 @@ router.get(
           CustomerName,
           CreditTermDays,
           CreditLimit,
+          IsVATExempt,
           InvoiceID,
           InvoiceNo,
+          ReleaseID,
+          DeliveryReceiptNo,
+          DRDate,
           InvoiceDate,
           DueDate,
           TotalAmount,
+          InvoiceWithholdingTax,
+          WithholdingTotal,
           RemainingBalance,
           DaysOverdue,
           PaymentStatus,
@@ -355,7 +372,11 @@ router.get(
             CustomerCode: r.CustomerCode,
             CustomerName: r.CustomerName,
             CreditTermDays: r.CreditTermDays,
-            CreditLimit: Number(r.CreditLimit || 0),
+            CreditLimit:
+              r.CreditLimit === null || r.CreditLimit === undefined
+                ? null
+                : Number(r.CreditLimit),
+            IsVATExempt: Boolean(r.IsVATExempt),
             invoiceCount: 0,
             current: 0,
             days1to30: 0,
@@ -525,6 +546,12 @@ router.get(
         openInvoiceCount: invoices.filter((i) => Number(i.RemainingBalance) > 0).length,
         totalInvoiced: round2(invoices.reduce((s, i) => s + Number(i.TotalAmount || 0), 0)),
         totalPaid: round2(invoices.reduce((s, i) => s + Number(i.PaidTotal || 0), 0)),
+        totalInvoiceWithholding: round2(
+          invoices.reduce((s, i) => s + Number(i.InvoiceWithholdingTax || 0), 0)
+        ),
+        totalPaymentWithholding: round2(
+          invoices.reduce((s, i) => s + Number(i.PaymentWithholdingTotal || 0), 0)
+        ),
         totalWithholding: round2(invoices.reduce((s, i) => s + Number(i.WithholdingTotal || 0), 0)),
         totalCreditMemos: round2(invoices.reduce((s, i) => s + Number(i.CreditMemoTotal || 0), 0)),
         totalDebitMemos: round2(invoices.reduce((s, i) => s + Number(i.DebitMemoTotal || 0), 0)),

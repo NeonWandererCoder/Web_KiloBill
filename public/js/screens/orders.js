@@ -17,23 +17,28 @@
   }
 
   function formatSpecs(item) {
-    if (!item) return 'Standard Steel Spec';
-    const parts = [];
-    const od = item.OuterDiameterMm != null ? Number(item.OuterDiameterMm) : null;
-    const wall = item.WallThicknessMm != null ? Number(item.WallThicknessMm) : null;
-    const len = item.LengthM != null ? Number(item.LengthM) : null;
-    if (od != null && od > 0) parts.push(`OD ${od}mm`);
-    if (wall != null && wall > 0) parts.push(`${od != null && od > 0 ? 'W' : 'Thickness'} ${wall}mm`);
-    if (len != null && len > 0) parts.push(`L ${len}m`);
-    return parts.length ? parts.join(' × ') : 'Standard Steel Spec';
+    const kb = KB();
+    return kb && typeof kb.fmtSteelSpecs === 'function' ? kb.fmtSteelSpecs(item) : 'Standard Steel Spec';
+  }
+
+  function round2(n) {
+    return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+  }
+
+  function itemUnitPrice(it) {
+    return Number(it?.UnitPrice ?? it?.PricePerKg ?? 0);
+  }
+
+  function itemStockQty(it) {
+    return Number(it?.StockQty ?? it?.StockKg ?? 0);
   }
 
   function renderWorkflowStepper(activeStep) {
     const steps = [
       { num: 1, label: 'Customer Order' },
-      { num: 2, label: 'Warehouse Release (FIFO)' },
-      { num: 3, label: 'Verify Weight' },
-      { num: 4, label: 'Immutable Invoice' },
+      { num: 2, label: 'Warehouse Release (DR)' },
+      { num: 3, label: 'Verify DR Qty' },
+      { num: 4, label: 'VAT-Inc Invoice (Per DR)' },
       { num: 5, label: 'Payment & Aging' }
     ];
     return `
@@ -70,11 +75,11 @@
       <div class="screen-section" id="orders-screen">
         <div class="screen-guide-bar">
           <div class="screen-guide-text">
-            <strong>Customer Orders &amp; Fulfillment:</strong>
-            Create delivery or pickup orders using approved per-kg steel prices (locked by Order Date), check live FIFO stock availability &amp; customer credit exposure, confirm delivery/pickup, and advance verified orders straight to BIR invoicing.
+            <strong>Customer Orders, Negotiated Discounts &amp; Partial Deliveries:</strong>
+            Create dual-unit orders (<code>Piece</code> pipes &amp; <code>Kg</code> scrap) with weekly 12% VAT-inclusive rates, line-level negotiated discounts (V5/S5), live FIFO stock checks, and multi-DR partial delivery tracking (V15).
           </div>
           <div class="screen-guide-badges">
-            <span class="req-pill">REQ007–REQ013</span>
+            <span class="req-pill">V5 · V8 · V15</span>
             <span class="req-pill copper">Step 1 of 5</span>
           </div>
         </div>
@@ -109,8 +114,8 @@
                     <th>Order Date</th>
                     <th>Customer</th>
                     <th>Fulfillment</th>
-                    <th class="text-right">Lines / Total Kg</th>
-                    <th class="text-right">Est. Total</th>
+                    <th class="text-right">Lines / DR Progress</th>
+                    <th class="text-right">Est. Total (VAT-Inc)</th>
                     <th>Status</th>
                     <th class="text-right">Actions</th>
                   </tr>
@@ -148,14 +153,19 @@
     function renderKpis() {
       const list = state.orders;
       const countBy = (st) => list.filter((o) => o.Status === st).length;
-      const readyToInvoice = countBy('Verified') + countBy('Confirmed');
-      const totalKg = list.filter((o) => o.Status !== 'Cancelled').reduce((s, o) => s + (Number(o.TotalOrderedKg) || 0), 0);
+      const readyToInvoice = list.filter((o) =>
+        o.Status !== 'Cancelled' && (
+          o.Status === 'Verified' || o.Status === 'Confirmed' ||
+          (Number(o.ReleaseCount || 0) > Number(o.InvoicedReleaseCount || 0) && o.AllReleaseItemsVerified)
+        )
+      ).length;
+      const activeTotalEst = list.filter((o) => o.Status !== 'Cancelled').reduce((s, o) => s + Number(o.EstimatedTotal ?? 0), 0);
 
       kpiEl.innerHTML = `
         <div class="kpi-card">
           <div class="kpi-label">Orders Shown</div>
           <div class="kpi-value num">${list.length}</div>
-          <div class="kpi-sub">${kb.fmtKg(totalKg)} active demand</div>
+          <div class="kpi-sub">Active est: ${kb.fmtPeso(activeTotalEst)}</div>
         </div>
         <div class="kpi-card accent-copper">
           <div class="kpi-label">Pending Warehouse Release</div>
@@ -165,12 +175,12 @@
         <div class="kpi-card accent-warning">
           <div class="kpi-label">Released (Needs Verification)</div>
           <div class="kpi-value num">${countBy('Released')}</div>
-          <div class="kpi-sub">Compare DR kg vs reported kg</div>
+          <div class="kpi-sub">Compare DR qty vs reported qty</div>
         </div>
         <div class="kpi-card accent-success">
           <div class="kpi-label">Ready to Invoice</div>
           <div class="kpi-value num">${readyToInvoice}</div>
-          <div class="kpi-sub">Verified / Confirmed orders</div>
+          <div class="kpi-sub">Verified DR(s) awaiting billing</div>
         </div>
       `;
     }
@@ -182,6 +192,13 @@
       }
       tbody.innerHTML = state.orders.map((o) => {
         const hasFlagged = Number(o.FlaggedMismatchCount || 0) > 0;
+        const relCnt = Number(o.ReleaseCount || 0);
+        const invRelCnt = Number(o.InvoicedReleaseCount || 0);
+        const avgDisc = Number(o.AvgDiscountPct || 0);
+        const hasUninvoicedVerified = o.Status !== 'Cancelled' && (
+          o.Status === 'Verified' || o.Status === 'Confirmed' ||
+          (relCnt > invRelCnt && o.AllReleaseItemsVerified)
+        );
         return `
           <tr data-id="${o.OrderID}" class="${hasFlagged ? 'row-flagged' : ''}">
             <td>
@@ -197,20 +214,24 @@
             </td>
             <td><span class="badge badge-neutral">${kb.esc(o.FulfillmentType)}</span></td>
             <td class="text-right">
-              <div class="num font-semibold">${kb.fmtKg(o.TotalOrderedKg || 0)}</div>
-              <div class="text-xs text-muted">${Number(o.ItemCount || o.LineCount || 0)} line(s)</div>
+              <div class="num font-semibold">${Number(o.ItemCount || o.LineCount || 0)} line(s)</div>
+              <div class="text-xs text-muted">
+                ${relCnt > 0 ? `${relCnt} DR${relCnt > 1 ? 's' : ''} (${invRelCnt} inv.)` : 'No DR yet'}
+                ${avgDisc > 0 ? ` · <span class="text-copper">${avgDisc.toFixed(1)}% avg disc</span>` : ''}
+              </div>
             </td>
             <td class="num text-right font-semibold">${kb.fmtPeso(o.EstimatedTotal ?? o.EstimatedSubtotal ?? 0)}</td>
             <td>
               ${kb.statusBadge(o.Status)}
-              ${hasFlagged ? `<div class="mt-1"><span class="badge badge-danger" style="font-size:10px;">${o.FlaggedMismatchCount} Weight Flag</span></div>` : ''}
+              ${relCnt > 1 && invRelCnt > 0 && invRelCnt < relCnt ? `<div class="mt-1"><span class="badge badge-warning" style="font-size:10px;">Partial Billing (${invRelCnt}/${relCnt} DR)</span></div>` : ''}
+              ${hasFlagged ? `<div class="mt-1"><span class="badge badge-danger" style="font-size:10px;">${o.FlaggedMismatchCount} Qty/Wt Flag</span></div>` : ''}
             </td>
             <td class="text-right">
               <div class="action-btns">
                 <button class="btn btn-sm btn-secondary btn-view-order" data-id="${o.OrderID}">View</button>
-                ${isBilling && o.Status === 'Released'
+                ${isBilling && (o.Status === 'Released' || hasFlagged)
                   ? `<button class="btn btn-sm btn-primary btn-goto-verify" data-id="${o.OrderID}">Verify</button>` : ''}
-                ${isBilling && (o.Status === 'Verified' || o.Status === 'Confirmed')
+                ${isBilling && hasUninvoicedVerified
                   ? `<button class="btn btn-sm btn-primary btn-goto-invoice" data-id="${o.OrderID}">Invoice</button>` : ''}
                 ${isBilling && o.Status === 'Pending'
                   ? `<button class="btn btn-sm btn-danger btn-cancel-order" data-id="${o.OrderID}" data-no="${kb.esc(o.OrderNo)}">Cancel</button>` : ''}
@@ -224,7 +245,7 @@
     async function openOrderDetailModal(orderId) {
       kb.openModal({
         title: 'Customer Order Details',
-        size: 'lg',
+        size: 'xl',
         bodyHtml: '<div class="loading-box"><div class="spinner"></div><span>Loading order details...</span></div>'
       });
       try {
@@ -232,13 +253,17 @@
         const o = data.order || data;
         const items = data.items || o.items || [];
         const releases = data.releases || (data.release ? [data.release] : (o.releases || []));
-        const invoiceId = data.invoiceId ?? o.InvoiceID ?? null;
-        const invoiceNo = data.invoiceNo ?? o.InvoiceNo ?? null;
+        const invoices = data.invoices || [];
 
-        const estSub = items.reduce((s, it) => s + (Number(it.OrderedKg) * Number(it.PricePerKg || 0)), 0);
-        const vatRate = o.IsVATExempt ? 0 : 12;
-        const estVat = Math.round(estSub * vatRate) / 100;
-        const estTotal = estSub + estVat;
+        const grossEst = round2(items.reduce((s, it) => {
+          if (it.EstimatedLineTotal != null) return s + Number(it.EstimatedLineTotal);
+          const qty = Number(it.OrderedQty ?? it.OrderedKg ?? 0);
+          const disc = Number(it.DiscountPct || 0);
+          const netRate = round2(itemUnitPrice(it) * (1 - disc / 100));
+          return s + round2(qty * netRate);
+        }, 0));
+        const vat = kb.computeVatInclusive(grossEst, Boolean(o.IsVATExempt));
+        const readyReleases = releases.filter((r) => Boolean(r.allVerified) && !Boolean(r.IsInvoiced || r.InvoiceID));
 
         const bodyHtml = `
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:16px;">
@@ -255,18 +280,25 @@
               <div class="text-xs num">${kb.esc(o.CustomerCode || '')}</div>
               <div class="text-xs" style="margin-top:4px;">
                 Terms: <strong>${Number(o.CreditTermDays || 0) === 0 ? 'Cash (0d)' : `${o.CreditTermDays} Days`}</strong> &bull;
-                ${o.IsVATExempt ? '0% VAT-Exempt' : '12% BIR VAT'}
+                ${o.IsVATExempt ? 'VAT-Exempt (Govt / Exempt)' : '12% VAT-Inclusive'}
               </div>
+              <div class="text-xs text-muted mt-1">Credit Limit: <strong>${kb.fmtCreditLimit(o.CreditLimit)}</strong></div>
             </div>
             <div class="card" style="padding:12px;background:#F8FAFC;margin:0;">
-              <div class="text-xs text-muted">Order Estimate</div>
-              <div class="num" style="font-weight:700;font-size:17px;color:#1B365D;margin-top:4px;">${kb.fmtPeso(estTotal)}</div>
-              <div class="text-xs text-muted num">Subtotal ${kb.fmtPeso(estSub)} + ${vatRate}% VAT ${kb.fmtPeso(estVat)}</div>
-              ${invoiceId ? `
-                <div style="margin-top:6px;">
-                  <button class="btn btn-sm btn-secondary" id="btn-open-linked-inv" data-inv="${invoiceId}">
-                    Linked Invoice: ${kb.esc(invoiceNo || '#' + invoiceId)}
-                  </button>
+              <div class="text-xs text-muted">Order Estimate (12% VAT-Inclusive)</div>
+              <div class="num" style="font-weight:700;font-size:17px;color:#1B365D;margin-top:4px;">${kb.fmtPeso(vat.totalAmount)}</div>
+              <div class="text-xs text-muted num">
+                ${vat.vatRate === 0
+                  ? 'VAT-Exempt: ₱0.00 VAT'
+                  : `Vatable ${kb.fmtPeso(vat.vatableSales)} · 12% VAT Inc. ${kb.fmtPeso(vat.vatAmount)}`}
+              </div>
+              ${invoices.length ? `
+                <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px;">
+                  ${invoices.map((inv) => `
+                    <button type="button" class="btn btn-xs btn-secondary btn-open-linked-inv" data-inv="${inv.InvoiceID}">
+                      ${kb.esc(inv.InvoiceNo)}${inv.DeliveryReceiptNo ? ` (${kb.esc(inv.DeliveryReceiptNo)})` : ''}
+                    </button>
+                  `).join('')}
                 </div>
               ` : ''}
             </div>
@@ -277,26 +309,36 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Steel Item &amp; Catalog Specs</th>
-                  <th class="text-right">Ordered Kg</th>
+                  <th>Steel Item &amp; Mayer Steel Specs</th>
+                  <th>Unit</th>
+                  <th class="text-right">Ordered / Sent</th>
                   <th class="text-right">Current Stock</th>
-                  <th class="text-right">Approved Price/kg</th>
+                  <th class="text-right">List Price &amp; Disc %</th>
                   <th class="text-right">Est. Line Total</th>
                 </tr>
               </thead>
               <tbody>
                 ${items.map((it) => {
-                  const lineEst = Number(it.OrderedKg) * Number(it.PricePerKg || 0);
-                  const lowStock = Number(it.StockKg ?? 0) < Number(it.OrderedKg);
+                  const qty = Number(it.OrderedQty ?? it.OrderedKg ?? 0);
+                  const sent = Number(it.ReleasedQty || 0);
+                  const disc = Number(it.DiscountPct || 0);
+                  const listRate = itemUnitPrice(it);
+                  const netRate = it.NetUnitPrice != null ? Number(it.NetUnitPrice) : round2(listRate * (1 - disc / 100));
+                  const lineEst = it.EstimatedLineTotal != null ? Number(it.EstimatedLineTotal) : round2(qty * netRate);
+                  const lowStock = itemStockQty(it) < qty;
                   return `
                     <tr>
                       <td>
                         <div class="font-semibold">${kb.esc(it.ItemCode)} — ${kb.esc(it.ItemName)}</div>
                         <div class="text-xs text-muted">${kb.esc(formatSpecs(it))}</div>
                       </td>
-                      <td class="num text-right font-semibold">${kb.fmtKg(it.OrderedKg)}</td>
+                      <td>${kb.unitBadge(it)}</td>
+                      <td class="num text-right">
+                        <div class="font-semibold">${kb.fmtQty(qty, it)}</div>
+                        ${sent > 0 ? `<div class="text-xs text-muted">Released: ${kb.fmtQty(sent, it)}</div>` : ''}
+                      </td>
                       <td class="text-right">
-                        <div class="num">${kb.fmtKg(it.StockKg ?? 0)}</div>
+                        <div class="num">${kb.fmtQty(itemStockQty(it), it)}</div>
                         ${o.Status === 'Pending'
                           ? (lowStock
                               ? '<span class="badge badge-warning" style="font-size:10px;">Requires Production</span>'
@@ -304,7 +346,8 @@
                           : ''}
                       </td>
                       <td class="text-right">
-                        <div class="num">${kb.fmtPeso(it.PricePerKg)}</div>
+                        <div class="num">${kb.fmtUnitPrice(listRate, it)}</div>
+                        ${disc > 0 ? `<div class="text-xs font-semibold text-copper">-${disc.toFixed(1)}% &rarr; ${kb.fmtUnitPrice(netRate, it)}</div>` : ''}
                         ${(it.IsPriceOverridden)
                           ? `<span class="badge badge-info" style="font-size:10px;">Admin Override${it.PriceSelectedByName ? ': ' + kb.esc(it.PriceSelectedByName) : ''}</span>`
                           : `<span class="text-xs text-muted">Eff. ${kb.fmtDate(it.PriceEffectiveDate || it.EffectiveDate)}</span>`}
@@ -318,24 +361,38 @@
           </div>
 
           ${releases.length ? `
-            <h4 style="margin:0 0 8px;color:#1B365D;font-size:14px;">Warehouse Release &amp; Quantity Verification</h4>
-            ${releases.map((rel) => {
+            <h4 style="margin:0 0 8px;color:#1B365D;font-size:14px;">Delivery Receipts / Partial Warehouse Releases (${releases.length} DR${releases.length === 1 ? '' : 's'})</h4>
+            ${releases.map((rel, relIdx) => {
               const rItems = rel.items || [];
+              const relInvoiced = Boolean(rel.IsInvoiced || rel.InvoiceID);
               return `
                 <div class="card" style="padding:12px;background:#F8FAFC;margin-bottom:10px;">
-                  <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;font-size:13px;">
-                    <div><strong>DR No:</strong> <span class="num">${kb.esc(rel.DeliveryReceiptNo || 'N/A')}</span></div>
-                    <div><strong>Released:</strong> <span class="num">${kb.fmtDateTime(rel.ReleaseDate)}</span> by ${kb.esc(rel.ReleasedByName || 'Warehouse')}</div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;font-size:13px;">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <strong>DR #${relIdx + 1}:</strong> <span class="num font-bold text-navy">${kb.esc(rel.DeliveryReceiptNo || 'DR-' + rel.ReleaseID)}</span>
+                      <span class="text-xs text-muted">DR Date: <strong class="num">${kb.fmtDate(rel.DRDate || rel.ReleaseDate)}</strong> · By ${kb.esc(rel.ReleasedByName || 'Warehouse')}</span>
+                      ${rel.verificationStatus ? kb.statusBadge(rel.verificationStatus) : ''}
+                    </div>
+                    <div class="action-btns">
+                      ${relInvoiced
+                        ? `<button type="button" class="btn btn-xs btn-secondary btn-open-linked-inv" data-inv="${rel.InvoiceID}">Invoiced: ${kb.esc(rel.InvoiceNo || '#' + rel.InvoiceID)}</button>`
+                        : rel.allVerified && isBilling && o.Status !== 'Cancelled'
+                          ? `<button type="button" class="btn btn-xs btn-primary btn-invoice-dr" data-rel="${rel.ReleaseID}">Issue Invoice for DR &rarr;</button>`
+                          : isBilling && o.Status !== 'Cancelled'
+                            ? `<button type="button" class="btn btn-xs btn-outline btn-verify-dr" data-rel="${rel.ReleaseID}">Verify DR</button>`
+                            : ''}
+                    </div>
                   </div>
                   <div class="table-wrap">
                     <table class="data-table">
                       <thead>
                         <tr>
                           <th>Item</th>
+                          <th>Unit</th>
                           <th>Batch</th>
-                          <th class="text-right">Reported Kg</th>
-                          <th class="text-right">DR Kg</th>
-                          <th class="text-right">Verified Kg</th>
+                          <th class="text-right">Reported</th>
+                          <th class="text-right">DR Qty</th>
+                          <th class="text-right">Verified</th>
                           <th>Status</th>
                         </tr>
                       </thead>
@@ -343,10 +400,11 @@
                         ${rItems.map((ri) => `
                           <tr>
                             <td>${kb.esc(ri.ItemCode || '')} ${kb.esc(ri.ItemName || '')}</td>
+                            <td>${kb.unitBadge(ri)}</td>
                             <td class="num">${kb.esc(ri.BatchNo || '—')}</td>
-                            <td class="num text-right">${kb.fmtKg(ri.ReportedKg)}</td>
-                            <td class="num text-right">${ri.DeliveryReceiptKg != null ? kb.fmtKg(ri.DeliveryReceiptKg) : '—'}</td>
-                            <td class="num text-right font-semibold">${ri.VerifiedKg != null ? kb.fmtKg(ri.VerifiedKg) : '—'}</td>
+                            <td class="num text-right">${kb.fmtQty(ri.ReportedKg, ri)}</td>
+                            <td class="num text-right">${ri.DeliveryReceiptKg != null ? kb.fmtQty(ri.DeliveryReceiptKg, ri) : '—'}</td>
+                            <td class="num text-right font-semibold">${ri.VerifiedKg != null ? kb.fmtQty(ri.VerifiedKg, ri) : '—'}</td>
                             <td>
                               ${ri.IsFlagged
                                 ? kb.statusBadge('Flagged')
@@ -367,29 +425,40 @@
 
         const canConfirm = isBilling && ((o.Status === 'Released' && !o.ConfirmedAt) || o.Status === 'Verified');
         const canCancel = isBilling && o.Status === 'Pending';
-        const canInvoice = isBilling && (o.Status === 'Verified' || o.Status === 'Confirmed') && !invoiceId;
+        const canInvoice = isBilling && readyReleases.length > 0 && o.Status !== 'Cancelled';
 
         const footerHtml = `
           ${isBilling && o.Status === 'Released' ? `<button class="btn btn-secondary" id="btn-detail-verify">Open Quantity Verification</button>` : ''}
           ${canConfirm ? `<button class="btn btn-success" id="btn-detail-confirm">Confirm ${kb.esc(o.FulfillmentType)}</button>` : ''}
-          ${canInvoice ? `<button class="btn btn-primary" id="btn-detail-invoice">Proceed to Issue Invoice &rarr;</button>` : ''}
+          ${canInvoice ? `<button class="btn btn-primary" id="btn-detail-invoice">Proceed to Issue Invoice (${readyReleases.length} DR) &rarr;</button>` : ''}
           ${canCancel ? `<button class="btn btn-danger" id="btn-detail-cancel">Cancel Order</button>` : ''}
           <button class="btn btn-secondary" onclick="window.KiloBill.closeModal()">Close</button>
         `;
 
         kb.openModal({
           title: `Order ${o.OrderNo} — ${o.CustomerName}`,
-          size: 'lg',
+          size: 'xl',
           bodyHtml,
           footerHtml,
           onMount: (modalEl) => {
-            const invBtn = modalEl.querySelector('#btn-open-linked-inv');
-            if (invBtn) {
+            modalEl.querySelectorAll('.btn-open-linked-inv').forEach((invBtn) => {
               invBtn.addEventListener('click', () => {
                 kb.closeModal();
                 kb.navigateTo('invoices', { openId: Number(invBtn.dataset.inv) });
               });
-            }
+            });
+            modalEl.querySelectorAll('.btn-invoice-dr').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                kb.closeModal();
+                kb.navigateTo('invoices', { prepareReleaseId: Number(btn.dataset.rel) });
+              });
+            });
+            modalEl.querySelectorAll('.btn-verify-dr').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                kb.closeModal();
+                kb.navigateTo('verify-quantity', { openId: Number(btn.dataset.rel) });
+              });
+            });
             const verifyBtn = modalEl.querySelector('#btn-detail-verify');
             if (verifyBtn) {
               verifyBtn.addEventListener('click', () => {
@@ -416,7 +485,11 @@
             if (issueBtn) {
               issueBtn.addEventListener('click', () => {
                 kb.closeModal();
-                kb.navigateTo('invoices', { prepareOrderId: o.OrderID });
+                if (readyReleases.length === 1) {
+                  kb.navigateTo('invoices', { prepareReleaseId: readyReleases[0].ReleaseID });
+                } else {
+                  kb.navigateTo('invoices', { prepareOrderId: o.OrderID });
+                }
               });
             }
             const cancelBtn = modalEl.querySelector('#btn-detail-cancel');
@@ -447,7 +520,7 @@
       kb.openModal({
         title: 'New Customer Order',
         size: 'xl',
-        bodyHtml: '<div class="loading-box"><div class="spinner"></div><span>Loading customers and approved steel catalog...</span></div>'
+        bodyHtml: '<div class="loading-box"><div class="spinner"></div><span>Loading customers and approved Mayer Steel catalog...</span></div>'
       });
 
       try {
@@ -464,7 +537,12 @@
           return;
         }
 
-        const lines = [{ itemId: catalog[0].ItemID, orderedKg: 100 }];
+        const firstItem = catalog[0];
+        const lines = [{
+          itemId: firstItem.ItemID,
+          orderedQty: kb.isPieceUnit(firstItem) ? 20 : 250,
+          discountPct: 0
+        }];
 
         const bodyHtml = `
           <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:14px;margin-bottom:14px;">
@@ -473,7 +551,7 @@
               <select id="no-customer" class="form-control">
                 <option value="">-- Select Customer --</option>
                 ${customers.map((c) => `
-                  <option value="${c.CustomerID}">${kb.esc(c.CustomerCode)} — ${kb.esc(c.CustomerName)}</option>
+                  <option value="${c.CustomerID}">${kb.esc(c.CustomerCode)} — ${kb.esc(c.CustomerName)}${c.IsVATExempt ? ' [VAT-Exempt]' : ''}</option>
                 `).join('')}
               </select>
             </div>
@@ -494,7 +572,7 @@
           <div id="no-credit-warning" style="margin-bottom:14px;"></div>
 
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-            <h4 style="margin:0;color:#1B365D;font-size:14px;">Order Line Items (Read-Only Catalog Specs &amp; Approved Prices)</h4>
+            <h4 style="margin:0;color:#1B365D;font-size:14px;">Order Line Items (12% VAT-Inclusive Weekly List · Negotiated Discount % per V5/S5)</h4>
             <button type="button" class="btn btn-sm btn-secondary" id="btn-add-order-line">+ Add Steel Item</button>
           </div>
 
@@ -502,12 +580,13 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th style="min-width:240px;">Steel Item</th>
-                  <th>Catalog Specs (Read-Only)</th>
-                  <th class="text-right">Approved Rate</th>
-                  <th class="text-right" style="width:140px;">Ordered Kg</th>
-                  <th>Live Stock Check</th>
-                  <th class="text-right">Est. Line Total</th>
+                  <th style="min-width:250px;">Steel Item (Piece / Kg)</th>
+                  <th>Mayer Steel Specs</th>
+                  <th class="text-right">List Price</th>
+                  <th class="text-right" style="width:125px;">Qty / Weight</th>
+                  <th class="text-right" style="width:105px;">Discount %</th>
+                  <th>Live Stock</th>
+                  <th class="text-right">Net Total</th>
                   <th></th>
                 </tr>
               </thead>
@@ -539,52 +618,67 @@
             const getSelectedCustomer = () => customers.find((c) => Number(c.CustomerID) === Number(custSel.value)) || null;
             const getCatalogItem = (itemId) => catalog.find((it) => Number(it.ItemID) === Number(itemId)) || null;
 
+            function calcLine(l) {
+              const item = getCatalogItem(l.itemId);
+              const qty = Math.max(0, Number(l.orderedQty) || 0);
+              const disc = Math.min(100, Math.max(0, Number(l.discountPct) || 0));
+              const listRate = itemUnitPrice(item);
+              const netRate = round2(listRate * (1 - disc / 100));
+              const lineTotal = round2(qty * netRate);
+              return { item, qty, disc, listRate, netRate, lineTotal };
+            }
+
             function updateTotalsAndCreditWarning() {
               const cust = getSelectedCustomer();
-              const subtotal = lines.reduce((s, l) => {
-                const it = getCatalogItem(l.itemId);
-                return s + Math.round((Number(l.orderedKg) || 0) * Number(it?.PricePerKg || 0) * 100) / 100;
-              }, 0);
-              const vatRate = cust?.IsVATExempt ? 0 : 12;
-              const vatAmt = Math.round(subtotal * vatRate) / 100;
-              const grandTotal = Math.round((subtotal + vatAmt) * 100) / 100;
-              const totalKg = lines.reduce((s, l) => s + (Number(l.orderedKg) || 0), 0);
+              let grossTotal = 0;
+              let totalPieces = 0;
+              let totalKg = 0;
+              lines.forEach((l) => {
+                const c = calcLine(l);
+                grossTotal = round2(grossTotal + c.lineTotal);
+                if (kb.isPieceUnit(c.item)) totalPieces += c.qty;
+                else totalKg += c.qty;
+              });
+              const vat = kb.computeVatInclusive(grossTotal, Boolean(cust?.IsVATExempt));
+              const qtySummaryParts = [];
+              if (totalPieces > 0) qtySummaryParts.push(kb.fmtQty(totalPieces, 'Piece'));
+              if (totalKg > 0) qtySummaryParts.push(kb.fmtQty(totalKg, 'Kg'));
 
               summaryEl.innerHTML = `
-                <div class="pos-summary-box" style="min-width:310px;">
+                <div class="pos-summary-box" style="min-width:340px;">
                   <div class="pos-total-row">
-                    <span class="text-muted">Total Ordered Weight</span>
-                    <strong class="num">${kb.fmtKg(totalKg)}</strong>
+                    <span class="text-muted">Total Ordered Qty</span>
+                    <strong class="num">${qtySummaryParts.length ? qtySummaryParts.join(' + ') : '0'}</strong>
                   </div>
                   <div class="pos-total-row">
-                    <span class="text-muted">Estimated Subtotal</span>
-                    <span class="num">${kb.fmtPeso(subtotal)}</span>
+                    <span class="text-muted">${vat.vatRate === 0 ? 'VAT-Exempt Sales' : 'Vatable Sales (Net of 12% VAT)'}</span>
+                    <span class="num">${kb.fmtPeso(vat.vatableSales)}</span>
                   </div>
                   <div class="pos-total-row">
-                    <span class="text-muted">Estimated BIR VAT (${vatRate}%)</span>
-                    <span class="num">${kb.fmtPeso(vatAmt)}</span>
+                    <span class="text-muted">${vat.vatRate === 0 ? 'BIR VAT (0% — VAT-Exempt)' : '12% VAT Included'}</span>
+                    <span class="num">${kb.fmtPeso(vat.vatAmount)}</span>
                   </div>
                   <div class="pos-total-row grand" style="font-size:16px;">
-                    <span>Estimated Total</span>
-                    <span class="num text-copper">${kb.fmtPeso(grandTotal)}</span>
+                    <span>Est. Order Total (${vat.vatRate === 0 ? 'VAT-Exempt' : 'VAT-Inc'})</span>
+                    <span class="num text-copper">${kb.fmtPeso(vat.totalAmount)}</span>
                   </div>
                 </div>
               `;
 
               if (cust) {
-                const limit = Number(cust.CreditLimit || 0);
+                const hasLimit = cust.CreditLimit !== null && cust.CreditLimit !== undefined && cust.CreditLimit !== '' && Number(cust.CreditLimit) > 0;
+                const limit = hasLimit ? Number(cust.CreditLimit) : null;
                 const unpaid = Number(cust.CurrentUnpaidBalance || 0);
-                const projected = Math.round((unpaid + grandTotal) * 100) / 100;
-                const exceeded = (limit > 0 && projected > limit)
-                  || (Number(cust.CreditTermDays || 0) > 0 && limit === 0 && projected > 0);
+                const projected = round2(unpaid + vat.totalAmount);
+                const exceeded = hasLimit && projected > limit;
                 if (exceeded) {
                   creditWarnEl.innerHTML = `
                     <div class="alert alert-danger" style="font-size:13px;">
                       <strong>Credit Limit Exceeded Warning (REQ004):</strong>
                       Unpaid balance (<span class="num">${kb.fmtPeso(unpaid)}</span>)
-                      + this order (<span class="num">${kb.fmtPeso(grandTotal)}</span>)
+                      + this order (<span class="num">${kb.fmtPeso(vat.totalAmount)}</span>)
                       = <strong class="num">${kb.fmtPeso(projected)}</strong>,
-                      exceeding the approved credit limit of <strong class="num">${kb.fmtPeso(limit)}</strong>
+                      exceeding the optional credit limit of <strong class="num">${kb.fmtPeso(limit)}</strong>
                       by <strong class="num">${kb.fmtPeso(projected - limit)}</strong>.
                     </div>
                   `;
@@ -601,13 +695,13 @@
 
               if (cust) {
                 const unpaid = Number(cust.CurrentUnpaidBalance || 0);
-                const limit = Number(cust.CreditLimit || 0);
+                const hasNullLimit = cust.CreditLimit === null || cust.CreditLimit === undefined || cust.CreditLimit === '';
                 custBanner.innerHTML = `
                   <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;padding:10px 14px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;font-size:13px;">
                     <div><strong>Terms:</strong> ${Number(cust.CreditTermDays) === 0 ? 'Cash (0d)' : `${cust.CreditTermDays} Days`}</div>
-                    <div><strong>VAT:</strong> ${cust.IsVATExempt ? '<span class="badge badge-warning">0% VAT-Exempt</span>' : '<span class="badge badge-info">12% BIR VAT</span>'}</div>
+                    <div><strong>VAT:</strong> ${cust.IsVATExempt ? '<span class="badge badge-warning">VAT-Exempt (Govt / Exempt)</span>' : '<span class="badge badge-info">12% VAT-Inclusive</span>'}</div>
                     <div><strong>Current Unpaid:</strong> <span class="num font-bold text-navy">${kb.fmtPeso(unpaid)}</span></div>
-                    <div><strong>Credit Limit:</strong> <span class="num font-bold">${limit > 0 ? kb.fmtPeso(limit) : 'Cash Only'}</span></div>
+                    <div><strong>Credit Limit:</strong> ${hasNullLimit ? '<span class="badge badge-info">No Fixed Limit</span>' : `<span class="num font-bold">${kb.fmtPeso(cust.CreditLimit)}</span>`}</div>
                   </div>
                 `;
               } else {
@@ -615,17 +709,16 @@
               }
 
               linesTbody.innerHTML = lines.map((line, idx) => {
-                const item = getCatalogItem(line.itemId);
-                const qty = Number(line.orderedKg) || 0;
-                const rate = Number(item?.PricePerKg || 0);
-                const stock = Number(item?.StockKg || 0);
-                const lineTotal = Math.round(qty * rate * 100) / 100;
-                const enough = stock >= qty && qty > 0;
-                const stockBadge = qty <= 0
-                  ? '<span class="badge badge-neutral">Enter kg</span>'
+                const c = calcLine(line);
+                const item = c.item;
+                const isPc = kb.isPieceUnit(item);
+                const stock = itemStockQty(item);
+                const enough = stock >= c.qty && c.qty > 0;
+                const stockBadge = c.qty <= 0
+                  ? `<span class="badge badge-neutral">Enter ${isPc ? 'pcs' : 'kg'}</span>`
                   : enough
-                    ? `<span class="badge badge-success">In Stock (${kb.fmtKg(stock)})</span>`
-                    : `<span class="badge badge-warning">Requires Production (Avail: ${kb.fmtKg(stock)})</span>`;
+                    ? `<span class="badge badge-success">In Stock (${kb.fmtQty(stock, item)})</span>`
+                    : `<span class="badge badge-warning">Req. Production (Avail: ${kb.fmtQty(stock, item)})</span>`;
 
                 return `
                   <tr data-idx="${idx}">
@@ -633,19 +726,31 @@
                       <select class="form-control no-item-sel" data-idx="${idx}">
                         ${catalog.map((it) => `
                           <option value="${it.ItemID}" ${Number(it.ItemID) === Number(line.itemId) ? 'selected' : ''}>
-                            ${kb.esc(it.ItemCode)} — ${kb.esc(it.ItemName)}
+                            [${kb.getBillingUnit(it)}] ${kb.esc(it.ItemCode)} — ${kb.esc(it.ItemName)} (${kb.fmtQty(itemStockQty(it), it)} · ${kb.fmtUnitPrice(itemUnitPrice(it), it)})
                           </option>
                         `).join('')}
                       </select>
                     </td>
-                    <td class="text-xs text-muted">${item ? kb.esc(formatSpecs(item)) : '—'}</td>
-                    <td class="num text-right font-semibold">${kb.fmtPeso(rate)}/kg</td>
                     <td>
-                      <input type="number" class="form-control num no-qty-inp" data-idx="${idx}"
-                        step="0.001" min="0.001" value="${line.orderedKg}" style="text-align:right;" />
+                      <div>${kb.unitBadge(item)}</div>
+                      <div class="text-xs text-muted mt-1">${item ? kb.esc(formatSpecs(item)) : '—'}</div>
                     </td>
-                    <td>${stockBadge}</td>
-                    <td class="num text-right font-semibold">${kb.fmtPeso(lineTotal)}</td>
+                    <td class="num text-right font-semibold">
+                      <div>${kb.fmtUnitPrice(c.listRate, item)}</div>
+                      ${c.disc > 0 ? `<div class="text-xs text-copper">Net ${kb.fmtUnitPrice(c.netRate, item)}</div>` : ''}
+                    </td>
+                    <td>
+                      <div class="text-xs text-muted text-right mb-1">${isPc ? 'Qty (pcs)' : 'Weight (kg)'}</div>
+                      <input type="number" class="form-control num no-qty-inp" data-idx="${idx}"
+                        step="${isPc ? '1' : '0.001'}" min="${isPc ? '1' : '0.001'}" value="${line.orderedQty}" style="text-align:right;" />
+                    </td>
+                    <td>
+                      <div class="text-xs text-muted text-right mb-1">Disc %</div>
+                      <input type="number" class="form-control num no-disc-inp" data-idx="${idx}"
+                        step="0.5" min="0" max="100" value="${line.discountPct}" style="text-align:right;" />
+                    </td>
+                    <td class="no-stock-cell">${stockBadge}</td>
+                    <td class="num text-right font-semibold no-total-cell">${kb.fmtPeso(c.lineTotal)}</td>
                     <td class="text-center">
                       ${lines.length > 1 ? `<button type="button" class="btn btn-sm btn-danger-outline no-del-line" data-idx="${idx}">&times;</button>` : ''}
                     </td>
@@ -661,38 +766,53 @@
             modalEl.querySelector('#btn-add-order-line').addEventListener('click', () => {
               const usedIds = new Set(lines.map((l) => Number(l.itemId)));
               const nextItem = catalog.find((it) => !usedIds.has(Number(it.ItemID))) || catalog[0];
-              lines.push({ itemId: nextItem.ItemID, orderedKg: 100 });
+              lines.push({
+                itemId: nextItem.ItemID,
+                orderedQty: kb.isPieceUnit(nextItem) ? 20 : 250,
+                discountPct: 0
+              });
               renderLinesAndTotals();
             });
 
             linesTbody.addEventListener('change', (e) => {
               const sel = e.target.closest('.no-item-sel');
               if (sel) {
-                lines[Number(sel.dataset.idx)].itemId = Number(sel.value);
+                const idx = Number(sel.dataset.idx);
+                const nextItem = getCatalogItem(sel.value);
+                lines[idx].itemId = Number(sel.value);
+                if (nextItem) {
+                  lines[idx].orderedQty = kb.isPieceUnit(nextItem) ? 20 : 250;
+                }
                 renderLinesAndTotals();
               }
             });
 
             linesTbody.addEventListener('input', (e) => {
-              const inp = e.target.closest('.no-qty-inp');
-              if (!inp) return;
-              const idx = Number(inp.dataset.idx);
-              lines[idx].orderedKg = parseFloat(inp.value) || 0;
-              const tr = inp.closest('tr');
-              const item = getCatalogItem(lines[idx].itemId);
-              const qty = lines[idx].orderedKg;
-              const rate = Number(item?.PricePerKg || 0);
-              const stock = Number(item?.StockKg || 0);
-              const lineTotal = Math.round(qty * rate * 100) / 100;
-              const tds = tr.querySelectorAll('td');
-              if (tds[4]) {
-                tds[4].innerHTML = qty <= 0
-                  ? '<span class="badge badge-neutral">Enter kg</span>'
-                  : stock >= qty
-                    ? `<span class="badge badge-success">In Stock (${kb.fmtKg(stock)})</span>`
-                    : `<span class="badge badge-warning">Requires Production (Avail: ${kb.fmtKg(stock)})</span>`;
+              const qtyInp = e.target.closest('.no-qty-inp');
+              const discInp = e.target.closest('.no-disc-inp');
+              if (!qtyInp && !discInp) return;
+              const idx = Number((qtyInp || discInp).dataset.idx);
+              if (qtyInp) lines[idx].orderedQty = parseFloat(qtyInp.value) || 0;
+              if (discInp) lines[idx].discountPct = Math.min(100, Math.max(0, parseFloat(discInp.value) || 0));
+
+              const tr = (qtyInp || discInp).closest('tr');
+              const c = calcLine(lines[idx]);
+              const isPc = kb.isPieceUnit(c.item);
+              const stock = itemStockQty(c.item);
+              const stockCell = tr.querySelector('.no-stock-cell');
+              const totalCell = tr.querySelector('.no-total-cell');
+              if (stockCell) {
+                stockCell.innerHTML = c.qty <= 0
+                  ? `<span class="badge badge-neutral">Enter ${isPc ? 'pcs' : 'kg'}</span>`
+                  : stock >= c.qty
+                    ? `<span class="badge badge-success">In Stock (${kb.fmtQty(stock, c.item)})</span>`
+                    : `<span class="badge badge-warning">Req. Production (Avail: ${kb.fmtQty(stock, c.item)})</span>`;
               }
-              if (tds[5]) tds[5].textContent = kb.fmtPeso(lineTotal);
+              if (totalCell) totalCell.textContent = kb.fmtPeso(c.lineTotal);
+              const rateTd = tr.children[2];
+              if (rateTd) {
+                rateTd.innerHTML = `<div>${kb.fmtUnitPrice(c.listRate, c.item)}</div>${c.disc > 0 ? `<div class="text-xs text-copper">Net ${kb.fmtUnitPrice(c.netRate, c.item)}</div>` : ''}`;
+              }
               updateTotalsAndCreditWarning();
             });
 
@@ -711,10 +831,18 @@
                 return;
               }
               const validItems = lines
-                .filter((l) => Number(l.itemId) > 0 && Number(l.orderedKg) > 0)
-                .map((l) => ({ itemId: Number(l.itemId), orderedKg: Number(l.orderedKg) }));
+                .filter((l) => Number(l.itemId) > 0 && Number(l.orderedQty) > 0)
+                .map((l) => ({
+                  itemId: Number(l.itemId),
+                  orderedQty: Number(l.orderedQty),
+                  discountPct: Math.min(100, Math.max(0, Number(l.discountPct) || 0))
+                }));
               if (!validItems.length || validItems.length !== lines.length) {
-                kb.toast('All order lines must have a valid steel item and positive kg weight.', 'warning');
+                kb.toast('All order lines must have a valid steel item and positive quantity/weight.', 'warning');
+                return;
+              }
+              if (validItems.some((l) => l.discountPct < 0 || l.discountPct > 100)) {
+                kb.toast('Negotiated Discount % must be between 0% and 100%.', 'warning');
                 return;
               }
 
@@ -824,11 +952,11 @@
       <div class="screen-section" id="verify-screen">
         <div class="screen-guide-bar guide-copper">
           <div class="screen-guide-text">
-            <strong>Verify Released Steel Quantities:</strong>
-            Reconcile <strong>Warehouse Reported kg</strong> against the signed <strong>Delivery Receipt (DR) kg</strong> before invoicing. Exact matches lock automatically; discrepancies raise a <code>WeightMismatch</code> alert and block invoicing until confirmed.
+            <strong>Verify Released Steel Quantities (Per Delivery Receipt):</strong>
+            Reconcile <strong>Warehouse Reported qty</strong> (<code>pcs</code> / <code>kg</code>) against the signed <strong>Delivery Receipt (DR)</strong> before invoicing each DR (V15). Exact matches lock automatically; discrepancies raise a <code>WeightMismatch</code> alert and block invoicing until confirmed.
           </div>
           <div class="screen-guide-badges">
-            <span class="req-pill">REQ015–REQ019</span>
+            <span class="req-pill">REQ015–REQ019 · V15</span>
             <span class="req-pill copper">Step 3 of 5</span>
           </div>
         </div>
@@ -838,9 +966,9 @@
         <div class="info-callout">
           <div class="info-callout-icon">&#8505;</div>
           <div class="info-callout-body">
-            <div class="info-callout-title">How Saving Verification Works (3-Way Reconciliation Gate)</div>
-            <strong>1. Exact Match (DR kg = Reported kg):</strong> Clicking <em>Save Verification</em> locks <code>VerifiedKg</code> and unlocks the <strong>Proceed to Issue Invoice &rarr;</strong> button.<br />
-            <strong>2. Weight Mismatch (DR kg &ne; Reported kg):</strong> Leave <em>Final Verified Kg</em> blank to flag the variance &amp; alert Billing/Warehouse (blocking invoicing per REQ019), or enter the warehouse-confirmed kg in <em>Final Verified Kg</em> to resolve &amp; proceed.
+            <div class="info-callout-title">How Saving Verification Works (3-Way DR Reconciliation Gate)</div>
+            <strong>1. Exact Match (DR Qty = Reported Qty):</strong> Clicking <em>Save Verification</em> locks <code>Verified</code> qty and unlocks <strong>Issue Invoice for DR &rarr;</strong>.<br />
+            <strong>2. Qty/Weight Mismatch (DR &ne; Reported):</strong> Leave <em>Final Verified</em> blank to flag the variance &amp; alert Billing (blocking invoicing per REQ019), or enter the warehouse-confirmed qty to resolve &amp; proceed.
           </div>
         </div>
 
@@ -850,7 +978,7 @@
           <div class="card-header">
             <div>
               <div class="card-title">Warehouse Release vs. Delivery Receipt Comparison</div>
-              <div class="card-subtitle">Ordered kg &rarr; Warehouse Reported kg &rarr; Delivery Receipt kg &rarr; Final Verified kg</div>
+              <div class="card-subtitle">Ordered &rarr; Warehouse Reported &rarr; Delivery Receipt (DR) &rarr; Final Verified (unit-aware pcs / kg)</div>
             </div>
             <div class="filter-pills" id="verify-filter-pills">
               <button class="pill-btn active" data-filter="all">All Releases</button>
@@ -898,26 +1026,27 @@
       state.releases.forEach((rel) => {
         const items = rel.items || [];
         const { hasFlagged, allVerified } = classifyRelease(rel);
+        const isDrInvoiced = Boolean(rel.IsInvoiced || rel.InvoiceID);
         flaggedItemsCount += items.filter((i) => Boolean(i.IsFlagged)).length;
         if (!allVerified && !hasFlagged) pendingCount++;
-        if (allVerified && (rel.OrderStatus === 'Verified' || rel.OrderStatus === 'Confirmed')) readyInvoiceCount++;
+        if (allVerified && !isDrInvoiced && rel.OrderStatus !== 'Cancelled') readyInvoiceCount++;
       });
 
       kpiEl.innerHTML = `
         <div class="kpi-card accent-copper">
           <div class="kpi-label">Pending Verification</div>
           <div class="kpi-value num">${pendingCount}</div>
-          <div class="kpi-sub">Awaiting DR kg entry</div>
+          <div class="kpi-sub">Awaiting DR qty entry</div>
         </div>
         <div class="kpi-card ${flaggedItemsCount > 0 ? 'accent-danger' : 'accent-success'}">
-          <div class="kpi-label">Flagged Weight Mismatches</div>
+          <div class="kpi-label">Flagged Qty/Weight Mismatches</div>
           <div class="kpi-value num">${flaggedItemsCount}</div>
           <div class="kpi-sub">Requires warehouse confirmation</div>
         </div>
         <div class="kpi-card accent-success">
-          <div class="kpi-label">Verified Ready for Invoicing</div>
+          <div class="kpi-label">Verified DRs Ready to Invoice</div>
           <div class="kpi-value num">${readyInvoiceCount}</div>
-          <div class="kpi-sub">Cleared to issue BIR invoice</div>
+          <div class="kpi-sub">1 Sales Invoice per DR (V15)</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Total Releases Tracked</div>
@@ -927,21 +1056,31 @@
       `;
     }
 
-    function renderVarianceBadge(reported, drVal, verVal, isFlagged) {
+    function fmtInputQty(val, unitOrItem) {
+      if (val === '' || val === null || val === undefined || Number.isNaN(Number(val))) return '';
+      return kb.isPieceUnit(unitOrItem)
+        ? (Math.abs(Number(val) - Math.round(Number(val))) < 0.0005 ? String(Math.round(Number(val))) : String(Number(val)))
+        : Number(val).toFixed(3);
+    }
+
+    function renderVarianceBadge(reported, drVal, verVal, isFlagged, unitOrItem) {
+      const u = kb.unitShort(unitOrItem);
+      const dec = kb.isPieceUnit(unitOrItem) ? 0 : 3;
       if (drVal === '' || drVal === null || Number.isNaN(Number(drVal))) {
-        return '<span class="badge badge-neutral">Awaiting DR kg</span>';
+        return `<span class="badge badge-neutral">Awaiting DR ${u}</span>`;
       }
       const diff = Number((Number(drVal) - Number(reported)).toFixed(3));
+      const diffFmt = `${diff > 0 ? '+' : ''}${kb.fmtNum(diff, dec)} ${u}`;
       if (isFlagged && (verVal === '' || verVal === null)) {
-        return `<span class="variance-badge is-mismatch">Mismatch: ${diff >= 0 ? '+' : ''}${kb.fmtNum(diff, 3)} kg &#9888;</span>`;
+        return `<span class="variance-badge is-mismatch">Mismatch: ${diffFmt} &#9888;</span>`;
       }
       if (Math.abs(diff) < 0.0005) {
         return '<span class="variance-badge is-match">Exact Match &#10003;</span>';
       }
       if (verVal !== '' && verVal !== null && !isFlagged) {
-        return `<span class="variance-badge is-match">Verified: ${kb.fmtNum(verVal, 3)} kg &#10003;</span><div class="text-xs text-muted mt-1">DR vs Reported: ${diff > 0 ? '+' : ''}${kb.fmtNum(diff, 3)} kg</div>`;
+        return `<span class="variance-badge is-match">Verified: ${kb.fmtQty(verVal, unitOrItem)} &#10003;</span><div class="text-xs text-muted mt-1">DR vs Reported: ${diffFmt}</div>`;
       }
-      return `<span class="variance-badge is-mismatch">Mismatch: ${diff > 0 ? '+' : ''}${kb.fmtNum(diff, 3)} kg &#9888;</span>`;
+      return `<span class="variance-badge is-mismatch">Mismatch: ${diffFmt} &#9888;</span>`;
     }
 
     function renderCards() {
@@ -964,14 +1103,16 @@
       cardsWrap.innerHTML = filtered.map((rel) => {
         const items = rel.items || [];
         const { hasFlagged, allVerified } = classifyRelease(rel);
-        const isInvoiced = rel.OrderStatus === 'Invoiced';
+        const isDrInvoiced = Boolean(rel.IsInvoiced || rel.InvoiceID);
         const isHighlighted = (highlightOrderId && Number(rel.OrderID) === highlightOrderId)
           || (highlightReleaseId && Number(rel.ReleaseID) === highlightReleaseId);
         const borderStyle = hasFlagged
           ? 'border-left:4px solid #DC2626;'
-          : allVerified
-            ? 'border-left:4px solid #0F766E;'
-            : 'border-left:4px solid #C86D1F;';
+          : isDrInvoiced
+            ? 'border-left:4px solid #1B365D;'
+            : allVerified
+              ? 'border-left:4px solid #0F766E;'
+              : 'border-left:4px solid #C86D1F;';
         const highlightBox = isHighlighted ? 'box-shadow:0 0 0 2px #C86D1F;' : '';
 
         return `
@@ -979,28 +1120,31 @@
             <div class="card-header">
               <div>
                 <div class="flex items-center gap-2 flex-wrap">
-                  <strong class="num" style="font-size:15.5px;color:#1B365D;">${kb.esc(rel.OrderNo)}</strong>
+                  <strong class="num" style="font-size:15.5px;color:#1B365D;">${kb.esc(rel.DeliveryReceiptNo || 'DR #' + rel.ReleaseID)}</strong>
+                  <span class="badge badge-navy">${kb.esc(rel.OrderNo)}</span>
                   <span>&mdash; ${kb.esc(rel.CustomerName)}</span>
-                  ${kb.statusBadge(rel.OrderStatus || 'Released')}
-                  ${hasFlagged ? '<span class="badge badge-danger">Weight Mismatch Flagged</span>' : ''}
-                  ${allVerified ? '<span class="badge badge-success">All Lines Verified &#10003;</span>' : ''}
+                  ${hasFlagged ? '<span class="badge badge-danger">Mismatch Flagged</span>' : ''}
+                  ${isDrInvoiced
+                    ? `<button type="button" class="btn btn-xs btn-secondary btn-open-dr-inv" data-inv-id="${rel.InvoiceID}">Invoiced: ${kb.esc(rel.InvoiceNo || '#' + rel.InvoiceID)}</button>`
+                    : allVerified
+                      ? '<span class="badge badge-success">Verified · Ready to Invoice &#10003;</span>'
+                      : '<span class="badge badge-warning">Pending Verification</span>'}
                 </div>
                 <div class="text-xs text-muted mt-1">
-                  DR No: <strong class="num">${kb.esc(rel.DeliveryReceiptNo || 'Not Provided')}</strong>
+                  DR Date: <strong class="num">${kb.fmtDate(rel.DRDate || rel.ReleaseDate)}</strong>
                   &bull; Released: <span class="num">${kb.fmtDateTime(rel.ReleaseDate)}</span>
                   &bull; By: ${kb.esc(rel.ReleasedByName || 'Warehouse Staff')}
                 </div>
               </div>
               <div class="action-btns">
-                ${isBilling && !isInvoiced && !allVerified ? `
-                  <button type="button" class="btn btn-sm btn-secondary btn-match-all-card" title="Copy Warehouse Reported kg to DR kg for all items in this release">Match All = Reported</button>
+                ${isBilling && !isDrInvoiced && !allVerified ? `
+                  <button type="button" class="btn btn-sm btn-secondary btn-match-all-card" title="Copy Warehouse Reported qty to DR qty for all items in this release">Match All = Reported</button>
                 ` : ''}
-                ${allVerified && !isInvoiced && isBilling ? `
-                  <button type="button" class="btn btn-success btn-proceed-invoice" data-order-id="${rel.OrderID}">
-                    Proceed to Issue Invoice &rarr;
+                ${allVerified && !isDrInvoiced && isBilling && rel.OrderStatus !== 'Cancelled' ? `
+                  <button type="button" class="btn btn-success btn-proceed-invoice" data-release-id="${rel.ReleaseID}" data-order-id="${rel.OrderID}">
+                    Issue Invoice for DR &rarr;
                   </button>
                 ` : ''}
-                ${isInvoiced ? `<span class="badge badge-info">Already Invoiced${rel.InvoiceNo ? ' (' + kb.esc(rel.InvoiceNo) + ')' : ''}</span>` : ''}
               </div>
             </div>
 
@@ -1010,46 +1154,52 @@
                   <thead>
                     <tr>
                       <th>Steel Item &amp; FIFO Batch</th>
-                      <th class="text-right">Ordered kg</th>
-                      <th class="text-right">Warehouse Reported kg</th>
-                      <th class="text-right" style="width:185px;">Delivery Receipt kg</th>
+                      <th>Unit</th>
+                      <th class="text-right">Ordered</th>
+                      <th class="text-right">Warehouse Reported</th>
+                      <th class="text-right" style="width:185px;">Delivery Receipt Qty</th>
                       <th>Variance Comparison</th>
-                      <th class="text-right" style="width:190px;">Final Verified kg</th>
+                      <th class="text-right" style="width:190px;">Final Verified Qty</th>
                     </tr>
                   </thead>
                   <tbody>
                     ${items.map((it) => {
+                      const isPc = kb.isPieceUnit(it);
+                      const unit = kb.getBillingUnit(it);
                       const reported = Number(it.ReportedKg);
                       const drVal = it.DeliveryReceiptKg != null ? Number(it.DeliveryReceiptKg) : '';
                       const verVal = it.VerifiedKg != null ? Number(it.VerifiedKg) : '';
                       const isFlagged = Boolean(it.IsFlagged);
-                      const locked = !isBilling || isInvoiced;
-                      const deltaHtml = renderVarianceBadge(reported, drVal, verVal, isFlagged);
+                      const locked = !isBilling || isDrInvoiced;
+                      const deltaHtml = renderVarianceBadge(reported, drVal, verVal, isFlagged, it);
 
                       return `
-                        <tr class="verify-item-row ${isFlagged ? 'row-flagged' : ''}" data-ri-id="${it.ReleaseItemID}" data-reported="${reported}" data-flagged="${isFlagged ? '1' : '0'}">
+                        <tr class="verify-item-row ${isFlagged ? 'row-flagged' : ''}" data-ri-id="${it.ReleaseItemID}" data-unit="${unit}" data-reported="${reported}" data-flagged="${isFlagged ? '1' : '0'}">
                           <td>
                             <div class="font-semibold text-navy">${kb.esc(it.ItemCode)} — ${kb.esc(it.ItemName)}</div>
                             <div class="text-xs text-muted">${kb.esc(formatSpecs(it))} &bull; Batch: <span class="num">${kb.esc(it.BatchNo || '—')}</span></div>
                           </td>
-                          <td class="num text-right">${kb.fmtKg(it.OrderedKg || 0)}</td>
-                          <td class="num text-right font-bold text-navy">${kb.fmtKg(reported)}</td>
+                          <td>${kb.unitBadge(it)}</td>
+                          <td class="num text-right">${kb.fmtQty(it.OrderedQty ?? it.OrderedKg ?? 0, it)}</td>
+                          <td class="num text-right font-bold text-navy">${kb.fmtQty(reported, it)}</td>
                           <td>
                             <div class="flex gap-1 items-center">
-                              <input type="number" class="form-control num inp-dr-kg" step="0.001" min="0.001"
-                                value="${drVal !== '' ? drVal.toFixed(3) : ''}" placeholder="${reported.toFixed(3)}"
+                              <input type="number" class="form-control num inp-dr-kg"
+                                step="${isPc ? '1' : '0.001'}" min="${isPc ? '1' : '0.001'}"
+                                value="${fmtInputQty(drVal, it)}" placeholder="${fmtInputQty(reported, it)}"
                                 style="text-align:right;font-weight:600;" ${locked ? 'disabled' : ''} />
-                              ${!locked ? `<button type="button" class="btn btn-xs btn-secondary btn-match-reported" title="Set DR kg equal to Warehouse Reported kg">=</button>` : ''}
+                              ${!locked ? `<button type="button" class="btn btn-xs btn-secondary btn-match-reported" title="Set DR qty equal to Warehouse Reported qty">=</button>` : ''}
                             </div>
                           </td>
                           <td class="delta-cell">${deltaHtml}</td>
                           <td>
-                            <input type="number" class="form-control num inp-ver-kg" step="0.001" min="0.001"
-                              value="${verVal !== '' ? verVal.toFixed(3) : ''}"
-                              placeholder="${isFlagged ? 'Warehouse-confirmed kg' : 'Auto when matched'}"
+                            <input type="number" class="form-control num inp-ver-kg"
+                              step="${isPc ? '1' : '0.001'}" min="${isPc ? '1' : '0.001'}"
+                              value="${fmtInputQty(verVal, it)}"
+                              placeholder="${isFlagged ? 'Warehouse-confirmed ' + kb.unitShort(it) : 'Auto when matched'}"
                               style="text-align:right;font-weight:700;${isFlagged ? 'border-color:#DC2626;background:#FEF2F2;' : ''}"
                               ${locked ? 'disabled' : ''} />
-                            ${isFlagged && !locked ? `<div class="text-xs" style="color:#B91C1C;margin-top:2px;">Enter confirmed kg after warehouse check</div>` : ''}
+                            ${isFlagged && !locked ? `<div class="text-xs" style="color:#B91C1C;margin-top:2px;">Enter confirmed ${kb.unitShort(it)} after warehouse check</div>` : ''}
                           </td>
                         </tr>
                       `;
@@ -1058,10 +1208,10 @@
                 </table>
               </div>
 
-              ${isBilling && !isInvoiced ? `
+              ${isBilling && !isDrInvoiced ? `
                 <div class="card-footer" style="flex-wrap:wrap;">
                   <div class="text-xs text-muted">
-                    Saving checks all rows above: exact matches lock <strong>Final Verified Kg</strong>; mismatches without a confirmed weight raise a <strong>WeightMismatch</strong> alert.
+                    Saving checks all rows above: exact matches lock <strong>Final Verified Qty</strong>; mismatches without a confirmed qty raise a <strong>WeightMismatch</strong> alert.
                   </div>
                   <div class="action-btns">
                     <button type="button" class="btn btn-primary btn-submit-verify" data-release-id="${rel.ReleaseID}">
@@ -1096,22 +1246,30 @@
     });
 
     cardsWrap.addEventListener('click', async (e) => {
+      const openInvBtn = e.target.closest('.btn-open-dr-inv');
+      if (openInvBtn && openInvBtn.dataset.invId) {
+        kb.navigateTo('invoices', { openId: Number(openInvBtn.dataset.invId) });
+        return;
+      }
+
       const matchAllBtn = e.target.closest('.btn-match-all-card');
       if (matchAllBtn) {
         const card = matchAllBtn.closest('.verify-release-card');
         card.querySelectorAll('.verify-item-row').forEach((row) => {
           const reported = Number(row.dataset.reported);
+          const unit = row.dataset.unit || 'Kg';
           const drInp = row.querySelector('.inp-dr-kg');
           const verInp = row.querySelector('.inp-ver-kg');
           if (!drInp.disabled) {
-            drInp.value = reported.toFixed(3);
-            verInp.value = reported.toFixed(3);
+            const f = fmtInputQty(reported, unit);
+            drInp.value = f;
+            verInp.value = f;
             row.querySelector('.delta-cell').innerHTML = '<span class="variance-badge is-match">Exact Match &#10003;</span>';
             verInp.style.borderColor = '';
             verInp.style.background = '';
           }
         });
-        kb.toast('Matched all DR weights to Warehouse Reported weights. Click "Save Verification" to lock.', 'info');
+        kb.toast('Matched all DR quantities to Warehouse Reported quantities. Click "Save Verification" to lock.', 'info');
         return;
       }
 
@@ -1119,10 +1277,12 @@
       if (matchBtn) {
         const row = matchBtn.closest('.verify-item-row');
         const reported = Number(row.dataset.reported);
+        const unit = row.dataset.unit || 'Kg';
         const drInp = row.querySelector('.inp-dr-kg');
         const verInp = row.querySelector('.inp-ver-kg');
-        drInp.value = reported.toFixed(3);
-        verInp.value = reported.toFixed(3);
+        const f = fmtInputQty(reported, unit);
+        drInp.value = f;
+        verInp.value = f;
         row.querySelector('.delta-cell').innerHTML = '<span class="variance-badge is-match">Exact Match &#10003;</span>';
         verInp.style.borderColor = '';
         verInp.style.background = '';
@@ -1131,7 +1291,10 @@
 
       const proceedBtn = e.target.closest('.btn-proceed-invoice');
       if (proceedBtn) {
-        kb.navigateTo('invoices', { prepareOrderId: Number(proceedBtn.dataset.orderId) });
+        kb.navigateTo('invoices', {
+          prepareReleaseId: Number(proceedBtn.dataset.releaseId),
+          prepareOrderId: Number(proceedBtn.dataset.orderId)
+        });
         return;
       }
 
@@ -1144,32 +1307,33 @@
 
         for (const row of rows) {
           const releaseItemId = Number(row.dataset.riId);
+          const unit = row.dataset.unit || 'Kg';
           const drRaw = row.querySelector('.inp-dr-kg').value.trim();
           const verRaw = row.querySelector('.inp-ver-kg').value.trim();
           if (!drRaw) {
-            kb.toast('Please enter Delivery Receipt Kg for all items in this release.', 'warning');
+            kb.toast('Please enter Delivery Receipt Qty for all items in this release.', 'warning');
             return;
           }
-          const deliveryReceiptKg = Number(drRaw);
-          if (!(deliveryReceiptKg > 0)) {
-            kb.toast('Delivery Receipt Kg must be greater than 0.', 'warning');
+          const deliveryReceiptQty = Number(drRaw);
+          if (!(deliveryReceiptQty > 0)) {
+            kb.toast('Delivery Receipt Qty must be greater than 0.', 'warning');
             return;
           }
-          const itemPayload = { releaseItemId, deliveryReceiptKg };
+          const itemPayload = { releaseItemId, deliveryReceiptQty };
           if (verRaw !== '') {
-            const verifiedKg = Number(verRaw);
-            if (!(verifiedKg > 0)) {
-              kb.toast('Final Verified Kg must be greater than 0.', 'warning');
+            const verifiedQty = Number(verRaw);
+            if (!(verifiedQty > 0)) {
+              kb.toast('Final Verified Qty must be greater than 0.', 'warning');
               return;
             }
             const reported = Number(row.dataset.reported);
-            if (reported > 0 && Math.abs(verifiedKg - reported) / reported > 0.25) {
+            if (reported > 0 && Math.abs(verifiedQty - reported) / reported > 0.25) {
               const proceed = window.confirm(
-                `Sanity Check: Final Verified Weight (${verifiedKg.toFixed(3)} kg) differs by more than 25% from Warehouse Reported Weight (${reported.toFixed(3)} kg).\n\nNote: Enter the FULL final billed weight in kg (e.g. ${reported.toFixed(3)}), NOT the difference.\n\nSave ${verifiedKg.toFixed(3)} kg anyway?`
+                `Sanity Check: Final Verified Qty (${kb.fmtQty(verifiedQty, unit)}) differs by more than 25% from Warehouse Reported Qty (${kb.fmtQty(reported, unit)}).\n\nNote: Enter the FULL final billed qty, NOT the difference.\n\nSave ${kb.fmtQty(verifiedQty, unit)} anyway?`
               );
               if (!proceed) return;
             }
-            itemPayload.verifiedKg = verifiedKg;
+            itemPayload.verifiedQty = verifiedQty;
           }
           payloadItems.push(itemPayload);
         }
@@ -1180,9 +1344,9 @@
           if (typeof kb.refreshNotifications === 'function') kb.refreshNotifications();
           const flaggedAny = Boolean(res.anyFlagged || res.mismatchesCreated > 0 || res.hasMismatch || (res.items || []).some((i) => i.IsFlagged));
           if (flaggedAny) {
-            kb.toast('Weight mismatch flagged! A WeightMismatch notification has been raised.', 'warning');
+            kb.toast('Qty/weight mismatch flagged! A WeightMismatch notification has been raised.', 'warning');
           } else {
-            kb.toast('Released quantities verified! Order is ready for BIR invoicing.', 'success');
+            kb.toast('Delivery Receipt quantities verified! This DR is ready for BIR invoicing.', 'success');
           }
           await loadReleases();
         } catch (err) {
@@ -1197,22 +1361,25 @@
       if (!drInp) return;
       const row = drInp.closest('.verify-item-row');
       const reported = Number(row.dataset.reported);
+      const unit = row.dataset.unit || 'Kg';
+      const u = kb.unitShort(unit);
+      const dec = kb.isPieceUnit(unit) ? 0 : 3;
       const val = parseFloat(drInp.value);
       const deltaCell = row.querySelector('.delta-cell');
       const verInp = row.querySelector('.inp-ver-kg');
 
       if (Number.isNaN(val) || val <= 0) {
-        deltaCell.innerHTML = '<span class="badge badge-neutral">Enter DR kg</span>';
+        deltaCell.innerHTML = `<span class="badge badge-neutral">Enter DR ${u}</span>`;
         return;
       }
       const diff = Number((val - reported).toFixed(3));
       if (Math.abs(diff) < 0.0005) {
         deltaCell.innerHTML = '<span class="variance-badge is-match">Exact Match &#10003;</span>';
-        verInp.value = reported.toFixed(3);
+        verInp.value = fmtInputQty(reported, unit);
         verInp.style.borderColor = '';
         verInp.style.background = '';
       } else {
-        deltaCell.innerHTML = `<span class="variance-badge is-mismatch">Mismatch: ${diff > 0 ? '+' : ''}${kb.fmtNum(diff, 3)} kg &#9888;</span>`;
+        deltaCell.innerHTML = `<span class="variance-badge is-mismatch">Mismatch: ${diff > 0 ? '+' : ''}${kb.fmtNum(diff, dec)} ${u} &#9888;</span>`;
         if (Math.abs(Number(verInp.value) - reported) < 0.0005) verInp.value = '';
         verInp.style.borderColor = '#DC2626';
         verInp.style.background = '#FEF2F2';

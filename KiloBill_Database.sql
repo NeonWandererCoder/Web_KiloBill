@@ -1,10 +1,13 @@
 /*
 ================================================================================
-  KILOBILL DATABASE SCRIPT (SSMS 22 / SQL SERVER PRODUCTION-READY)
+  KILOBILL DATABASE SCRIPT — CLIENT-VALIDATED v2 (SSMS 22 / SQL SERVER)
   Client      : Mayer Steel Pipe Corporation — Valenzuela City, Philippines
+  Validated   : Dec 6, 2026 Client Validation Questionnaire (V1–V25) &
+                Operational Q&A (S1–S7) + v2 ERD/SRS
   Database    : KiloBillDB
-  Schema      : dbo (23 Tables, 46 Foreign Keys, 14 Read-Only Views,
-                     1 FIFO Stored Procedure, 4 Triggers, 1 Read-Only AI Login)
+  Schema      : dbo (23 Tables, 47 Foreign Keys, 14 Read-Only Views,
+                     1 FIFO Stored Procedure, 4 Triggers, 23 Custom Indexes,
+                     1 Read-Only AI Login)
 ================================================================================
 
   DEMO USER CREDENTIALS (Seeded in Section 7)
@@ -28,15 +31,45 @@
   Access Scope        : SELECT ONLY on read-only reporting & vw_AI_* views.
                         Direct base-table access, DML, DDL, and EXEC denied.
 
-  INVENTORY & VAT CONVENTIONS (Aligned 100% to KiloBill ERD & UML Revised)
+  CLIENT-VALIDATED v2 BUSINESS CONVENTIONS (Mayer Steel Pipe Corp.)
   ----------------------------------------------------------------------------
-  - StockBatch.SourceType          : 'Received' or 'Produced'
-  - InventoryMovement.MovementType : 'Receive'/'Produce' (> 0),
+  - Dual-Unit Products (V1–V3)     : SteelItem.BillingUnit IN ('Piece', 'Kg').
+                                     Standard pipes/tubes are billed per Piece
+                                     (6.00m length with NominalSize, ScheduleGauge,
+                                     EndType, StandardWeightKg); scrap/bulk steel
+                                     is billed per Kg. StockBatch/InventoryMovement/
+                                     ReleaseItem/SaleItem retain their v2 ERD
+                                     column names (QuantityKg/RemainingKg/ReportedKg/
+                                     DeliveryReceiptKg/VerifiedKg/WeightKg) storing
+                                     values in the item's BillingUnit (Piece or Kg).
+  - Weekly VAT-Inclusive Prices    : PriceList.UnitPrice is 12% VAT-inclusive
+    (V4, V7, V8)                     and versioned weekly with Admin/Sales Manager
+                                     approval. OrderItem.DiscountPct (0–100%)
+                                     records negotiated discounts (V5, S5).
+  - 12% VAT-Inclusive Math (V8,V10): Gross = SUM(LineTotal) + ChargesTotal.
+                                     If VATRate = 12.00 (VATable):
+                                       Subtotal (VatableSales) = ROUND(Gross / 1.12, 2)
+                                       VATAmount               = Gross - Subtotal
+                                       TotalAmount             = Gross
+                                     If VATRate = 0.00 (Government / VAT-Exempt):
+                                       Subtotal = Gross, VATAmount = 0.00, TotalAmount = Gross
+  - 1% EWT Goods (V11)             : Recorded directly on Invoice.WithholdingTax
+                                     (and optional Sale.WithholdingTax) at 1% of
+                                     VatableSales, plus optional Payment.WithholdingTax.
+                                     vw_InvoiceBalance sums both cleanly.
+  - Partial Delivery Billing (V15) : 1 CustomerOrder supports multiple WarehouseRelease
+                                     (DR) records; each DR maps 1-to-1 to a Sales
+                                     Invoice via Invoice.ReleaseID (47th FK + unique
+                                     filtered index UX_Invoice_ReleaseID).
+  - Credit Terms & DueDate (V16)   : DueDate = DATEADD(DAY, CreditTermDays,
+                                     COALESCE(DRDate, InvoiceDate)).
+                                     Customer.CreditLimit is nullable (V18: no fixed
+                                     credit limit unless optionally configured).
+  - Payment Methods (V17, S4)      : Cash, Dated Check, PDC, Bank Transfer,
+                                     GCash/Maya, Other (plus Credit on POS Sale).
+  - Inventory Movement Signs       : 'Receive'/'Produce' (> 0),
                                      'Release'/'Sale' (< 0),
-                                     'Adjust' (<> 0; mandatory non-empty Reason)
-  - Sale / Invoice VATRate         : Percentage DECIMAL(5,2) — 12.00 (12% VAT)
-                                     or 0.00 (VAT-Exempt);
-                                     VATAmount = ROUND((Subtotal + ChargesTotal) * VATRate / 100.0, 2)
+                                     'Adjust' (<> 0; mandatory non-empty Reason).
 
   DEPLOYMENT NOTE
   ----------------------------------------------------------------------------
@@ -84,7 +117,7 @@ SET QUOTED_IDENTIFIER ON;
 GO
 
 -- ============================================================================
--- SECTION 2: CORE SCHEMA — 23 TABLES, 46 FOREIGN KEYS (ALL NO ACTION)
+-- SECTION 2: CORE SCHEMA — 23 TABLES, 47 FOREIGN KEYS (ALL NO ACTION)
 -- ============================================================================
 
 -- 1. Role (0 FKs)
@@ -123,65 +156,68 @@ CREATE TABLE dbo.ItemCategory (
 );
 GO
 
--- 4. SteelItem (1 FK -> ItemCategory)
+-- 4. SteelItem (1 FK -> ItemCategory) — Dual-Unit v2 Catalog (Piece / Kg)
 CREATE TABLE dbo.SteelItem (
-    ItemID          INT           IDENTITY(1,1) NOT NULL,
-    CategoryID      INT                         NOT NULL,
-    ItemCode        NVARCHAR(30)                NOT NULL,
-    ItemName        NVARCHAR(100)               NOT NULL,
-    OuterDiameterMm DECIMAL(8,2)                NULL,
-    WallThicknessMm DECIMAL(6,2)                NULL,
-    LengthM         DECIMAL(6,2)                NULL,
-    StockKg         DECIMAL(12,3)               NOT NULL CONSTRAINT DF_SteelItem_StockKg        DEFAULT (0),
-    ReorderLevelKg  DECIMAL(12,3)               NOT NULL CONSTRAINT DF_SteelItem_ReorderLevelKg DEFAULT (0),
-    IsActive        BIT                         NOT NULL CONSTRAINT DF_SteelItem_IsActive       DEFAULT (1),
-    CONSTRAINT PK_SteelItem                 PRIMARY KEY CLUSTERED (ItemID),
-    CONSTRAINT UQ_SteelItem_ItemCode        UNIQUE (ItemCode),
-    CONSTRAINT CK_SteelItem_OuterDiameterMm CHECK (OuterDiameterMm IS NULL OR OuterDiameterMm > 0),
-    CONSTRAINT CK_SteelItem_WallThicknessMm CHECK (WallThicknessMm IS NULL OR WallThicknessMm > 0),
-    CONSTRAINT CK_SteelItem_LengthM         CHECK (LengthM IS NULL OR LengthM > 0),
-    CONSTRAINT CK_SteelItem_StockKg         CHECK (StockKg >= 0),
-    CONSTRAINT CK_SteelItem_ReorderLevelKg  CHECK (ReorderLevelKg >= 0),
-    CONSTRAINT FK_SteelItem_ItemCategory    FOREIGN KEY (CategoryID)
+    ItemID           INT           IDENTITY(1,1) NOT NULL,
+    CategoryID       INT                         NOT NULL,
+    ItemCode         NVARCHAR(30)                NOT NULL,
+    ItemName         NVARCHAR(150)               NOT NULL,
+    BillingUnit      NVARCHAR(10)                NOT NULL CONSTRAINT DF_SteelItem_BillingUnit  DEFAULT (N'Piece'),
+    NominalSize      NVARCHAR(20)                NULL,
+    ScheduleGauge    NVARCHAR(30)                NULL,
+    EndType          NVARCHAR(25)                NULL,
+    LengthM          DECIMAL(6,2)                NULL,
+    StandardWeightKg DECIMAL(10,3)               NULL,
+    StockQty         DECIMAL(12,3)               NOT NULL CONSTRAINT DF_SteelItem_StockQty     DEFAULT (0.000),
+    ReorderLevel     DECIMAL(12,3)               NOT NULL CONSTRAINT DF_SteelItem_ReorderLevel DEFAULT (0.000),
+    IsActive         BIT                         NOT NULL CONSTRAINT DF_SteelItem_IsActive     DEFAULT (1),
+    CONSTRAINT PK_SteelItem                  PRIMARY KEY CLUSTERED (ItemID),
+    CONSTRAINT UQ_SteelItem_ItemCode         UNIQUE (ItemCode),
+    CONSTRAINT CK_SteelItem_BillingUnit      CHECK (BillingUnit IN (N'Piece', N'Kg')),
+    CONSTRAINT CK_SteelItem_LengthM          CHECK (LengthM IS NULL OR LengthM > 0),
+    CONSTRAINT CK_SteelItem_StandardWeightKg CHECK (StandardWeightKg IS NULL OR StandardWeightKg > 0),
+    CONSTRAINT CK_SteelItem_StockQty         CHECK (StockQty >= 0),
+    CONSTRAINT CK_SteelItem_ReorderLevel     CHECK (ReorderLevel >= 0),
+    CONSTRAINT FK_SteelItem_ItemCategory     FOREIGN KEY (CategoryID)
         REFERENCES dbo.ItemCategory(CategoryID) ON DELETE NO ACTION ON UPDATE NO ACTION
 );
 GO
 
--- 5. PriceList (2 FKs -> SteelItem, UserAccount)
+-- 5. PriceList (2 FKs -> SteelItem, UserAccount) — Weekly VAT-Inclusive UnitPrice
 CREATE TABLE dbo.PriceList (
     PriceID       INT           IDENTITY(1,1) NOT NULL,
     ItemID        INT                         NOT NULL,
-    PricePerKg    DECIMAL(10,2)               NOT NULL,
+    UnitPrice     DECIMAL(10,2)               NOT NULL,
     EffectiveDate DATE                        NOT NULL,
     ApprovedBy    INT                         NOT NULL,
     CreatedAt     DATETIME2                   NOT NULL CONSTRAINT DF_PriceList_CreatedAt DEFAULT (SYSDATETIME()),
-    CONSTRAINT PK_PriceList            PRIMARY KEY CLUSTERED (PriceID),
-    CONSTRAINT CK_PriceList_PricePerKg CHECK (PricePerKg > 0),
-    CONSTRAINT FK_PriceList_SteelItem  FOREIGN KEY (ItemID)
+    CONSTRAINT PK_PriceList           PRIMARY KEY CLUSTERED (PriceID),
+    CONSTRAINT CK_PriceList_UnitPrice CHECK (UnitPrice > 0),
+    CONSTRAINT FK_PriceList_SteelItem FOREIGN KEY (ItemID)
         REFERENCES dbo.SteelItem(ItemID) ON DELETE NO ACTION ON UPDATE NO ACTION,
     CONSTRAINT FK_PriceList_ApprovedBy FOREIGN KEY (ApprovedBy)
         REFERENCES dbo.UserAccount(UserID) ON DELETE NO ACTION ON UPDATE NO ACTION
 );
 GO
 
--- 6. Customer (0 FKs)
+-- 6. Customer (0 FKs) — Nullable CreditLimit (V18), Government/VAT-Exempt Flag (V10)
 CREATE TABLE dbo.Customer (
     CustomerID     INT           IDENTITY(1,1) NOT NULL,
     CustomerCode   NVARCHAR(20)                NOT NULL,
     CustomerName   NVARCHAR(150)               NOT NULL,
     ContactPerson  NVARCHAR(100)               NULL,
-    ContactNumber  NVARCHAR(20)                NULL,
+    ContactNumber  NVARCHAR(30)                NULL,
     Email          NVARCHAR(100)               NULL,
     [Address]      NVARCHAR(255)               NULL,
-    TIN            NVARCHAR(20)                NULL,
+    TIN            NVARCHAR(30)                NULL,
     CreditTermDays INT                         NOT NULL CONSTRAINT DF_Customer_CreditTermDays DEFAULT (0),
-    CreditLimit    DECIMAL(14,2)               NOT NULL CONSTRAINT DF_Customer_CreditLimit    DEFAULT (0),
+    CreditLimit    DECIMAL(14,2)               NULL,
     IsVATExempt    BIT                         NOT NULL CONSTRAINT DF_Customer_IsVATExempt    DEFAULT (0),
     IsActive       BIT                         NOT NULL CONSTRAINT DF_Customer_IsActive       DEFAULT (1),
     CONSTRAINT PK_Customer                PRIMARY KEY CLUSTERED (CustomerID),
     CONSTRAINT UQ_Customer_CustomerCode   UNIQUE (CustomerCode),
     CONSTRAINT CK_Customer_CreditTermDays CHECK (CreditTermDays IN (0, 15, 30, 60)),
-    CONSTRAINT CK_Customer_CreditLimit    CHECK (CreditLimit >= 0)
+    CONSTRAINT CK_Customer_CreditLimit    CHECK (CreditLimit IS NULL OR CreditLimit >= 0)
 );
 GO
 
@@ -211,11 +247,13 @@ CREATE TABLE dbo.OrderItem (
     OrderItemID     INT           IDENTITY(1,1) NOT NULL,
     OrderID         INT                         NOT NULL,
     ItemID          INT                         NOT NULL,
-    OrderedKg       DECIMAL(12,3)               NOT NULL,
+    OrderedQty      DECIMAL(12,3)               NOT NULL,
+    DiscountPct     DECIMAL(5,2)                NOT NULL CONSTRAINT DF_OrderItem_DiscountPct DEFAULT (0.00),
     PriceID         INT                         NOT NULL,
     PriceSelectedBy INT                         NULL,
     CONSTRAINT PK_OrderItem                 PRIMARY KEY CLUSTERED (OrderItemID),
-    CONSTRAINT CK_OrderItem_OrderedKg       CHECK (OrderedKg > 0),
+    CONSTRAINT CK_OrderItem_OrderedQty      CHECK (OrderedQty > 0),
+    CONSTRAINT CK_OrderItem_DiscountPct     CHECK (DiscountPct >= 0 AND DiscountPct <= 100),
     CONSTRAINT FK_OrderItem_CustomerOrder   FOREIGN KEY (OrderID)
         REFERENCES dbo.CustomerOrder(OrderID) ON DELETE NO ACTION ON UPDATE NO ACTION,
     CONSTRAINT FK_OrderItem_SteelItem       FOREIGN KEY (ItemID)
@@ -228,6 +266,7 @@ CREATE TABLE dbo.OrderItem (
 GO
 
 -- 9. StockBatch (1 FK -> SteelItem)
+-- QuantityKg / RemainingKg retain v2 ERD column names and store quantities in SteelItem.BillingUnit (Piece or Kg).
 CREATE TABLE dbo.StockBatch (
     BatchID      INT           IDENTITY(1,1) NOT NULL,
     ItemID       INT                         NOT NULL,
@@ -236,18 +275,19 @@ CREATE TABLE dbo.StockBatch (
     QuantityKg   DECIMAL(12,3)               NOT NULL,
     RemainingKg  DECIMAL(12,3)               NOT NULL,
     DateRecorded DATETIME2                   NOT NULL CONSTRAINT DF_StockBatch_DateRecorded DEFAULT (SYSDATETIME()),
-    CONSTRAINT PK_StockBatch                    PRIMARY KEY CLUSTERED (BatchID),
-    CONSTRAINT UQ_StockBatch_BatchNo            UNIQUE (BatchNo),
-    CONSTRAINT CK_StockBatch_SourceType         CHECK (SourceType IN (N'Received', N'Produced')),
-    CONSTRAINT CK_StockBatch_QuantityKg         CHECK (QuantityKg > 0),
-    CONSTRAINT CK_StockBatch_RemainingKg        CHECK (RemainingKg >= 0),
-    CONSTRAINT CK_StockBatch_RemainingLeQty     CHECK (RemainingKg <= QuantityKg),
-    CONSTRAINT FK_StockBatch_SteelItem          FOREIGN KEY (ItemID)
+    CONSTRAINT PK_StockBatch                PRIMARY KEY CLUSTERED (BatchID),
+    CONSTRAINT UQ_StockBatch_BatchNo        UNIQUE (BatchNo),
+    CONSTRAINT CK_StockBatch_SourceType     CHECK (SourceType IN (N'Received', N'Produced')),
+    CONSTRAINT CK_StockBatch_QuantityKg     CHECK (QuantityKg > 0),
+    CONSTRAINT CK_StockBatch_RemainingKg    CHECK (RemainingKg >= 0),
+    CONSTRAINT CK_StockBatch_RemainingLeQty CHECK (RemainingKg <= QuantityKg),
+    CONSTRAINT FK_StockBatch_SteelItem      FOREIGN KEY (ItemID)
         REFERENCES dbo.SteelItem(ItemID) ON DELETE NO ACTION ON UPDATE NO ACTION
 );
 GO
 
 -- 10. InventoryMovement (3 FKs -> SteelItem, StockBatch, UserAccount)
+-- QuantityKg stores movement deltas in SteelItem.BillingUnit (Piece or Kg).
 -- Sign convention:
 --   Receive / Produce : QuantityKg > 0
 --   Release / Sale    : QuantityKg < 0
@@ -284,6 +324,7 @@ CREATE TABLE dbo.InventoryMovement (
 GO
 
 -- 11. WarehouseRelease (2 FKs -> CustomerOrder, UserAccount)
+-- Multiple WarehouseReleases (DRs) per CustomerOrder are supported for partial deliveries (V15).
 CREATE TABLE dbo.WarehouseRelease (
     ReleaseID         INT          IDENTITY(1,1) NOT NULL,
     OrderID           INT                        NOT NULL,
@@ -299,6 +340,7 @@ CREATE TABLE dbo.WarehouseRelease (
 GO
 
 -- 12. ReleaseItem (3 FKs -> WarehouseRelease, OrderItem, StockBatch)
+-- ReportedKg / DeliveryReceiptKg / VerifiedKg retain v2 ERD column names and store quantities in SteelItem.BillingUnit (Piece or Kg).
 CREATE TABLE dbo.ReleaseItem (
     ReleaseItemID     INT           IDENTITY(1,1) NOT NULL,
     ReleaseID         INT                         NOT NULL,
@@ -360,28 +402,32 @@ CREATE TABLE dbo.AuditLog (
 GO
 
 -- 15. Sale (2 FKs -> Customer, UserAccount)
--- VATRate uses percentage format: 12.00 (12% VAT) or 0.00 (VAT-exempt); VATAmount = ROUND(Subtotal * VATRate / 100.0, 2)
+-- 12% VAT-Inclusive Math (V8): Gross = SUM(SaleItem.LineTotal).
+--   VATRate = 12.00 -> Subtotal (VatableSales) = ROUND(Gross / 1.12, 2), VATAmount = Gross - Subtotal, TotalAmount = Gross.
+--   VATRate =  0.00 -> Subtotal = Gross, VATAmount = 0.00, TotalAmount = Gross.
 CREATE TABLE dbo.Sale (
     SaleID           INT           IDENTITY(1,1) NOT NULL,
     ReceiptNo        NVARCHAR(20)                NOT NULL,
     CustomerID       INT                         NULL,
-    SaleDate         DATETIME2                   NOT NULL CONSTRAINT DF_Sale_SaleDate  DEFAULT (SYSDATETIME()),
-    PaymentMethod    NVARCHAR(15)                NOT NULL,
+    SaleDate         DATETIME2                   NOT NULL CONSTRAINT DF_Sale_SaleDate       DEFAULT (SYSDATETIME()),
+    PaymentMethod    NVARCHAR(25)                NOT NULL,
     PaymentReference NVARCHAR(50)                NULL,
     Subtotal         DECIMAL(14,2)               NOT NULL,
-    VATRate          DECIMAL(5,2)                NOT NULL CONSTRAINT DF_Sale_VATRate   DEFAULT (12.00),
-    VATAmount        DECIMAL(14,2)               NOT NULL CONSTRAINT DF_Sale_VATAmount DEFAULT (0),
+    VATRate          DECIMAL(5,2)                NOT NULL CONSTRAINT DF_Sale_VATRate        DEFAULT (12.00),
+    VATAmount        DECIMAL(14,2)               NOT NULL CONSTRAINT DF_Sale_VATAmount      DEFAULT (0.00),
     TotalAmount      DECIMAL(14,2)               NOT NULL,
+    WithholdingTax   DECIMAL(14,2)               NOT NULL CONSTRAINT DF_Sale_WithholdingTax DEFAULT (0.00),
     AmountTendered   DECIMAL(14,2)               NULL,
     ChangeAmount     DECIMAL(14,2)               NULL,
     ProcessedBy      INT                         NOT NULL,
     CONSTRAINT PK_Sale                PRIMARY KEY CLUSTERED (SaleID),
     CONSTRAINT UQ_Sale_ReceiptNo      UNIQUE (ReceiptNo),
-    CONSTRAINT CK_Sale_PaymentMethod  CHECK (PaymentMethod IN (N'Cash', N'Check', N'Bank Transfer', N'Credit')),
+    CONSTRAINT CK_Sale_PaymentMethod  CHECK (PaymentMethod IN (N'Cash', N'Dated Check', N'PDC', N'Bank Transfer', N'GCash/Maya', N'Credit', N'Other')),
     CONSTRAINT CK_Sale_Subtotal       CHECK (Subtotal >= 0),
     CONSTRAINT CK_Sale_VATRate        CHECK (VATRate IN (0.00, 12.00)),
     CONSTRAINT CK_Sale_VATAmount      CHECK (VATAmount >= 0),
     CONSTRAINT CK_Sale_TotalAmount    CHECK (TotalAmount >= 0),
+    CONSTRAINT CK_Sale_WithholdingTax CHECK (WithholdingTax >= 0),
     CONSTRAINT CK_Sale_AmountTendered CHECK (AmountTendered IS NULL OR AmountTendered >= 0),
     CONSTRAINT CK_Sale_ChangeAmount   CHECK (ChangeAmount IS NULL OR ChangeAmount >= 0),
     CONSTRAINT FK_Sale_Customer       FOREIGN KEY (CustomerID)
@@ -392,6 +438,7 @@ CREATE TABLE dbo.Sale (
 GO
 
 -- 16. SaleItem (4 FKs -> Sale, SteelItem, StockBatch, PriceList)
+-- WeightKg stores sold quantity in SteelItem.BillingUnit (Piece or Kg); UnitPrice is VAT-inclusive.
 CREATE TABLE dbo.SaleItem (
     SaleItemID INT           IDENTITY(1,1) NOT NULL,
     SaleID     INT                         NOT NULL,
@@ -399,66 +446,78 @@ CREATE TABLE dbo.SaleItem (
     BatchID    INT                         NULL,
     PriceID    INT                         NOT NULL,
     WeightKg   DECIMAL(12,3)               NOT NULL,
-    PricePerKg DECIMAL(10,2)               NOT NULL,
+    UnitPrice  DECIMAL(10,2)               NOT NULL,
     LineTotal  DECIMAL(14,2)               NOT NULL,
-    CONSTRAINT PK_SaleItem            PRIMARY KEY CLUSTERED (SaleItemID),
-    CONSTRAINT CK_SaleItem_WeightKg   CHECK (WeightKg > 0),
-    CONSTRAINT CK_SaleItem_PricePerKg CHECK (PricePerKg > 0),
-    CONSTRAINT CK_SaleItem_LineTotal  CHECK (LineTotal >= 0),
-    CONSTRAINT FK_SaleItem_Sale       FOREIGN KEY (SaleID)
+    CONSTRAINT PK_SaleItem           PRIMARY KEY CLUSTERED (SaleItemID),
+    CONSTRAINT CK_SaleItem_WeightKg  CHECK (WeightKg > 0),
+    CONSTRAINT CK_SaleItem_UnitPrice CHECK (UnitPrice > 0),
+    CONSTRAINT CK_SaleItem_LineTotal CHECK (LineTotal >= 0),
+    CONSTRAINT FK_SaleItem_Sale      FOREIGN KEY (SaleID)
         REFERENCES dbo.Sale(SaleID) ON DELETE NO ACTION ON UPDATE NO ACTION,
-    CONSTRAINT FK_SaleItem_SteelItem  FOREIGN KEY (ItemID)
+    CONSTRAINT FK_SaleItem_SteelItem FOREIGN KEY (ItemID)
         REFERENCES dbo.SteelItem(ItemID) ON DELETE NO ACTION ON UPDATE NO ACTION,
     CONSTRAINT FK_SaleItem_StockBatch FOREIGN KEY (BatchID)
         REFERENCES dbo.StockBatch(BatchID) ON DELETE NO ACTION ON UPDATE NO ACTION,
-    CONSTRAINT FK_SaleItem_PriceList  FOREIGN KEY (PriceID)
+    CONSTRAINT FK_SaleItem_PriceList FOREIGN KEY (PriceID)
         REFERENCES dbo.PriceList(PriceID) ON DELETE NO ACTION ON UPDATE NO ACTION
 );
 GO
 
--- 17. Invoice (4 FKs -> Customer, CustomerOrder, Sale, UserAccount)
+-- 17. Invoice (5 FKs -> Customer, CustomerOrder, WarehouseRelease [47th FK!], Sale, UserAccount)
 -- CRITICAL: NO Status column — PaymentStatus is dynamically computed by vw_InvoiceBalance.
--- CRITICAL: SourceXOR ensures exactly one of OrderID or SaleID is populated.
+-- CRITICAL: Partial Delivery Billing (V15) — 1 Order supports multiple DR Sales Invoices via ReleaseID (UX_Invoice_ReleaseID).
+-- CRITICAL: SourceXOR ensures (OrderID + ReleaseID) XOR SaleID.
+-- CRITICAL: DueDate = DATEADD(DAY, CreditTermDays, COALESCE(DRDate, InvoiceDate)) per V16.
+-- CRITICAL: 12% VAT-Inclusive Math (V8) + 1% EWT Goods on Invoice (V11).
 -- CRITICAL: Immutable once issued via trg_Invoice_PreventUpdate.
--- VATRate uses percentage format: 12.00 (12% VAT) or 0.00 (VAT-exempt); VATAmount = ROUND((Subtotal + ChargesTotal) * VATRate / 100.0, 2)
 CREATE TABLE dbo.Invoice (
-    InvoiceID    INT           IDENTITY(1,1) NOT NULL,
-    InvoiceNo    NVARCHAR(20)                NOT NULL,
-    CustomerID   INT                         NOT NULL,
-    OrderID      INT                         NULL,
-    SaleID       INT                         NULL,
-    InvoiceDate  DATE                        NOT NULL,
-    DueDate      DATE                        NOT NULL,
-    Subtotal     DECIMAL(14,2)               NOT NULL,
-    ChargesTotal DECIMAL(14,2)               NOT NULL CONSTRAINT DF_Invoice_ChargesTotal DEFAULT (0),
-    VATRate      DECIMAL(5,2)                NOT NULL CONSTRAINT DF_Invoice_VATRate      DEFAULT (12.00),
-    VATAmount    DECIMAL(14,2)               NOT NULL CONSTRAINT DF_Invoice_VATAmount    DEFAULT (0),
-    TotalAmount  DECIMAL(14,2)               NOT NULL,
-    IssuedBy     INT                         NOT NULL,
-    CONSTRAINT PK_Invoice               PRIMARY KEY CLUSTERED (InvoiceID),
-    CONSTRAINT UQ_Invoice_InvoiceNo     UNIQUE (InvoiceNo),
-    CONSTRAINT CK_Invoice_SourceXOR     CHECK ((OrderID IS NOT NULL AND SaleID IS NULL) OR (OrderID IS NULL AND SaleID IS NOT NULL)),
-    CONSTRAINT CK_Invoice_DueDate       CHECK (DueDate >= InvoiceDate),
-    CONSTRAINT CK_Invoice_Subtotal      CHECK (Subtotal >= 0),
-    CONSTRAINT CK_Invoice_ChargesTotal  CHECK (ChargesTotal >= 0),
-    CONSTRAINT CK_Invoice_VATRate       CHECK (VATRate IN (0.00, 12.00)),
-    CONSTRAINT CK_Invoice_VATAmount     CHECK (VATAmount >= 0),
-    CONSTRAINT CK_Invoice_TotalAmount   CHECK (TotalAmount >= 0),
-    CONSTRAINT FK_Invoice_Customer      FOREIGN KEY (CustomerID)
+    InvoiceID      INT           IDENTITY(1,1) NOT NULL,
+    InvoiceNo      NVARCHAR(20)                NOT NULL,
+    CustomerID     INT                         NOT NULL,
+    OrderID        INT                         NULL,
+    ReleaseID      INT                         NULL,
+    SaleID         INT                         NULL,
+    DRDate         DATE                        NULL,
+    InvoiceDate    DATE                        NOT NULL,
+    DueDate        DATE                        NOT NULL,
+    Subtotal       DECIMAL(14,2)               NOT NULL,
+    ChargesTotal   DECIMAL(14,2)               NOT NULL CONSTRAINT DF_Invoice_ChargesTotal   DEFAULT (0.00),
+    VATRate        DECIMAL(5,2)                NOT NULL CONSTRAINT DF_Invoice_VATRate        DEFAULT (12.00),
+    VATAmount      DECIMAL(14,2)               NOT NULL CONSTRAINT DF_Invoice_VATAmount      DEFAULT (0.00),
+    TotalAmount    DECIMAL(14,2)               NOT NULL,
+    WithholdingTax DECIMAL(14,2)               NOT NULL CONSTRAINT DF_Invoice_WithholdingTax DEFAULT (0.00),
+    IssuedBy       INT                         NOT NULL,
+    CONSTRAINT PK_Invoice                  PRIMARY KEY CLUSTERED (InvoiceID),
+    CONSTRAINT UQ_Invoice_InvoiceNo        UNIQUE (InvoiceNo),
+    CONSTRAINT CK_Invoice_SourceXOR        CHECK (
+        (OrderID IS NOT NULL AND ReleaseID IS NOT NULL AND SaleID IS NULL)
+        OR (OrderID IS NULL AND ReleaseID IS NULL AND SaleID IS NOT NULL)
+    ),
+    CONSTRAINT CK_Invoice_DueDate          CHECK (DueDate >= COALESCE(DRDate, InvoiceDate)),
+    CONSTRAINT CK_Invoice_Subtotal         CHECK (Subtotal >= 0),
+    CONSTRAINT CK_Invoice_ChargesTotal     CHECK (ChargesTotal >= 0),
+    CONSTRAINT CK_Invoice_VATRate          CHECK (VATRate IN (0.00, 12.00)),
+    CONSTRAINT CK_Invoice_VATAmount        CHECK (VATAmount >= 0),
+    CONSTRAINT CK_Invoice_TotalAmount      CHECK (TotalAmount >= 0),
+    CONSTRAINT CK_Invoice_WithholdingTax   CHECK (WithholdingTax >= 0),
+    CONSTRAINT FK_Invoice_Customer         FOREIGN KEY (CustomerID)
         REFERENCES dbo.Customer(CustomerID) ON DELETE NO ACTION ON UPDATE NO ACTION,
-    CONSTRAINT FK_Invoice_CustomerOrder FOREIGN KEY (OrderID)
+    CONSTRAINT FK_Invoice_CustomerOrder    FOREIGN KEY (OrderID)
         REFERENCES dbo.CustomerOrder(OrderID) ON DELETE NO ACTION ON UPDATE NO ACTION,
-    CONSTRAINT FK_Invoice_Sale          FOREIGN KEY (SaleID)
+    CONSTRAINT FK_Invoice_WarehouseRelease FOREIGN KEY (ReleaseID)
+        REFERENCES dbo.WarehouseRelease(ReleaseID) ON DELETE NO ACTION ON UPDATE NO ACTION,
+    CONSTRAINT FK_Invoice_Sale             FOREIGN KEY (SaleID)
         REFERENCES dbo.Sale(SaleID) ON DELETE NO ACTION ON UPDATE NO ACTION,
-    CONSTRAINT FK_Invoice_IssuedBy      FOREIGN KEY (IssuedBy)
+    CONSTRAINT FK_Invoice_IssuedBy         FOREIGN KEY (IssuedBy)
         REFERENCES dbo.UserAccount(UserID) ON DELETE NO ACTION ON UPDATE NO ACTION
 );
 GO
 
--- Prevent double-invoicing any CustomerOrder or POS Credit Sale
-CREATE UNIQUE NONCLUSTERED INDEX UX_Invoice_OrderID
-    ON dbo.Invoice (OrderID)
-    WHERE OrderID IS NOT NULL;
+-- Enforce 1 Sales Invoice per Delivery Receipt (WarehouseRelease) and 1 per Credit POS Sale
+-- (OrderID is intentionally NON-unique so 1 CustomerOrder supports multiple partial-delivery DR invoices per V15!)
+CREATE UNIQUE NONCLUSTERED INDEX UX_Invoice_ReleaseID
+    ON dbo.Invoice (ReleaseID)
+    WHERE ReleaseID IS NOT NULL;
 GO
 
 CREATE UNIQUE NONCLUSTERED INDEX UX_Invoice_SaleID
@@ -467,19 +526,19 @@ CREATE UNIQUE NONCLUSTERED INDEX UX_Invoice_SaleID
 GO
 
 -- 18. InvoiceLine (4 FKs -> Invoice, SteelItem, ReleaseItem, PriceList)
--- Immutable once issued via trg_InvoiceLine_PreventUpdate.
+-- UnitPrice is the net unit price after OrderItem.DiscountPct. Immutable via trg_InvoiceLine_PreventUpdate.
 CREATE TABLE dbo.InvoiceLine (
     InvoiceLineID INT           IDENTITY(1,1) NOT NULL,
     InvoiceID     INT                         NOT NULL,
     ItemID        INT                         NOT NULL,
     ReleaseItemID INT                         NULL,
     PriceID       INT                         NOT NULL,
-    QuantityKg    DECIMAL(12,3)               NOT NULL,
-    PricePerKg    DECIMAL(10,2)               NOT NULL,
+    Quantity      DECIMAL(12,3)               NOT NULL,
+    UnitPrice     DECIMAL(10,2)               NOT NULL,
     LineTotal     DECIMAL(14,2)               NOT NULL,
     CONSTRAINT PK_InvoiceLine             PRIMARY KEY CLUSTERED (InvoiceLineID),
-    CONSTRAINT CK_InvoiceLine_QuantityKg  CHECK (QuantityKg > 0),
-    CONSTRAINT CK_InvoiceLine_PricePerKg  CHECK (PricePerKg > 0),
+    CONSTRAINT CK_InvoiceLine_Quantity    CHECK (Quantity > 0),
+    CONSTRAINT CK_InvoiceLine_UnitPrice   CHECK (UnitPrice > 0),
     CONSTRAINT CK_InvoiceLine_LineTotal   CHECK (LineTotal >= 0),
     CONSTRAINT FK_InvoiceLine_Invoice     FOREIGN KEY (InvoiceID)
         REFERENCES dbo.Invoice(InvoiceID) ON DELETE NO ACTION ON UPDATE NO ACTION,
@@ -492,7 +551,7 @@ CREATE TABLE dbo.InvoiceLine (
 );
 GO
 
--- 19. InvoiceCharge (1 FK -> Invoice)
+-- 19. InvoiceCharge (1 FK -> Invoice) — Optional additional charges (V9)
 CREATE TABLE dbo.InvoiceCharge (
     ChargeID      INT           IDENTITY(1,1) NOT NULL,
     InvoiceID     INT                         NOT NULL,
@@ -507,21 +566,21 @@ CREATE TABLE dbo.InvoiceCharge (
 );
 GO
 
--- 20. Payment (2 FKs -> Invoice, UserAccount)
+-- 20. Payment (2 FKs -> Invoice, UserAccount) — 6 Client-Validated Payment Methods (V17, S4)
 CREATE TABLE dbo.Payment (
     PaymentID      INT           IDENTITY(1,1) NOT NULL,
     InvoiceID      INT                         NOT NULL,
     PaymentDate    DATE                        NOT NULL,
     AmountReceived DECIMAL(14,2)               NOT NULL,
-    WithholdingTax DECIMAL(14,2)               NOT NULL CONSTRAINT DF_Payment_WithholdingTax DEFAULT (0),
-    PaymentMethod  NVARCHAR(15)                NOT NULL,
+    WithholdingTax DECIMAL(14,2)               NOT NULL CONSTRAINT DF_Payment_WithholdingTax DEFAULT (0.00),
+    PaymentMethod  NVARCHAR(25)                NOT NULL,
     ReferenceNo    NVARCHAR(50)                NULL,
     RecordedBy     INT                         NOT NULL,
     CONSTRAINT PK_Payment                PRIMARY KEY CLUSTERED (PaymentID),
     CONSTRAINT CK_Payment_AmountReceived CHECK (AmountReceived >= 0),
     CONSTRAINT CK_Payment_WithholdingTax CHECK (WithholdingTax >= 0),
     CONSTRAINT CK_Payment_TotalPositive  CHECK (AmountReceived + WithholdingTax > 0),
-    CONSTRAINT CK_Payment_PaymentMethod  CHECK (PaymentMethod IN (N'Cash', N'Check', N'Bank Transfer')),
+    CONSTRAINT CK_Payment_PaymentMethod  CHECK (PaymentMethod IN (N'Cash', N'Dated Check', N'PDC', N'Bank Transfer', N'GCash/Maya', N'Other')),
     CONSTRAINT FK_Payment_Invoice        FOREIGN KEY (InvoiceID)
         REFERENCES dbo.Invoice(InvoiceID) ON DELETE NO ACTION ON UPDATE NO ACTION,
     CONSTRAINT FK_Payment_RecordedBy     FOREIGN KEY (RecordedBy)
@@ -551,6 +610,7 @@ CREATE TABLE dbo.BillingDispute (
 GO
 
 -- 22. AdjustmentMemo (3 FKs -> Invoice, BillingDispute, UserAccount)
+-- Per V14, Credit/Debit Memos are approved and issued by Accounting Staff / Admin Management.
 CREATE TABLE dbo.AdjustmentMemo (
     MemoID    INT           IDENTITY(1,1) NOT NULL,
     MemoNo    NVARCHAR(20)                NOT NULL,
@@ -591,22 +651,22 @@ CREATE TABLE dbo.AIQueryLog (
 GO
 
 -- ============================================================================
--- SECTION 2B: PERFORMANCE INDEXES
+-- SECTION 2B: PERFORMANCE INDEXES (23 Custom Nonclustered Indexes incl. 2 UX)
 -- ============================================================================
 CREATE NONCLUSTERED INDEX IX_UserAccount_RoleID
     ON dbo.UserAccount (RoleID) INCLUDE (FullName, Username, IsActive);
 
 CREATE NONCLUSTERED INDEX IX_SteelItem_CategoryID_Active
-    ON dbo.SteelItem (CategoryID, IsActive) INCLUDE (ItemCode, ItemName, StockKg, ReorderLevelKg);
+    ON dbo.SteelItem (CategoryID, IsActive) INCLUDE (ItemCode, ItemName, BillingUnit, StockQty, ReorderLevel);
 
 CREATE NONCLUSTERED INDEX IX_PriceList_ItemID_EffectiveDate
-    ON dbo.PriceList (ItemID, EffectiveDate DESC, CreatedAt DESC, PriceID DESC) INCLUDE (PricePerKg, ApprovedBy);
+    ON dbo.PriceList (ItemID, EffectiveDate DESC, CreatedAt DESC, PriceID DESC) INCLUDE (UnitPrice, ApprovedBy);
 
 CREATE NONCLUSTERED INDEX IX_CustomerOrder_Customer_Status_Date
     ON dbo.CustomerOrder (CustomerID, [Status], OrderDate DESC) INCLUDE (OrderNo, FulfillmentType);
 
 CREATE NONCLUSTERED INDEX IX_OrderItem_OrderID
-    ON dbo.OrderItem (OrderID) INCLUDE (ItemID, OrderedKg, PriceID);
+    ON dbo.OrderItem (OrderID) INCLUDE (ItemID, OrderedQty, DiscountPct, PriceID);
 
 CREATE NONCLUSTERED INDEX IX_StockBatch_FIFO_Active
     ON dbo.StockBatch (ItemID, DateRecorded ASC, BatchID ASC)
@@ -629,16 +689,21 @@ CREATE NONCLUSTERED INDEX IX_AuditLog_Table_Record_ChangedAt
     ON dbo.AuditLog (TableName, RecordID, ChangedAt DESC) INCLUDE (UserID, ActionType);
 
 CREATE NONCLUSTERED INDEX IX_Sale_CustomerID_SaleDate
-    ON dbo.Sale (CustomerID, SaleDate DESC) INCLUDE (ReceiptNo, PaymentMethod, TotalAmount);
+    ON dbo.Sale (CustomerID, SaleDate DESC) INCLUDE (ReceiptNo, PaymentMethod, TotalAmount, WithholdingTax);
 
 CREATE NONCLUSTERED INDEX IX_SaleItem_SaleID
-    ON dbo.SaleItem (SaleID) INCLUDE (ItemID, BatchID, WeightKg, PricePerKg, LineTotal);
+    ON dbo.SaleItem (SaleID) INCLUDE (ItemID, BatchID, WeightKg, UnitPrice, LineTotal);
 
 CREATE NONCLUSTERED INDEX IX_Invoice_Customer_Dates
-    ON dbo.Invoice (CustomerID, InvoiceDate DESC, DueDate) INCLUDE (InvoiceNo, TotalAmount);
+    ON dbo.Invoice (CustomerID, InvoiceDate DESC, DueDate) INCLUDE (InvoiceNo, ReleaseID, DRDate, TotalAmount, WithholdingTax);
+
+CREATE NONCLUSTERED INDEX IX_Invoice_OrderID
+    ON dbo.Invoice (OrderID)
+    INCLUDE (ReleaseID, InvoiceNo, DRDate, InvoiceDate, TotalAmount)
+    WHERE OrderID IS NOT NULL;
 
 CREATE NONCLUSTERED INDEX IX_InvoiceLine_InvoiceID
-    ON dbo.InvoiceLine (InvoiceID) INCLUDE (ItemID, ReleaseItemID, QuantityKg, PricePerKg, LineTotal);
+    ON dbo.InvoiceLine (InvoiceID) INCLUDE (ItemID, ReleaseItemID, Quantity, UnitPrice, LineTotal);
 
 CREATE NONCLUSTERED INDEX IX_InvoiceCharge_InvoiceID
     ON dbo.InvoiceCharge (InvoiceID) INCLUDE (ChargeType, Amount);
@@ -705,7 +770,7 @@ BEGIN
 END
 GO
 
--- 3.4 Set-Based Stock Reconciliation & LowStock Alert Trigger on dbo.InventoryMovement
+-- 3.4 Set-Based Dual-Unit Stock Reconciliation & LowStock Alert Trigger on dbo.InventoryMovement
 CREATE TRIGGER dbo.trg_InventoryMovement_UpdateStock
 ON dbo.InventoryMovement
 AFTER INSERT
@@ -716,48 +781,50 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM inserted)
         RETURN;
 
-    -- Validate no item drops below 0 kg (100% set-based for multi-row inserts)
-    DECLARE @NegItemCode  NVARCHAR(30);
-    DECLARE @ProjectedKg  DECIMAL(12,3);
+    -- Validate no item drops below 0 in its BillingUnit (100% set-based for multi-row inserts)
+    DECLARE @NegItemCode   NVARCHAR(30);
+    DECLARE @NegUnitSuffix NVARCHAR(10);
+    DECLARE @ProjectedQty  DECIMAL(12,3);
 
     ;WITH MovementDeltas AS (
         SELECT
             i.ItemID,
-            SUM(i.QuantityKg) AS DeltaKg
+            SUM(i.QuantityKg) AS DeltaQty
         FROM inserted AS i
         GROUP BY i.ItemID
     )
     SELECT TOP (1)
-        @NegItemCode = s.ItemCode,
-        @ProjectedKg = s.StockKg + d.DeltaKg
+        @NegItemCode   = s.ItemCode,
+        @NegUnitSuffix = CASE WHEN s.BillingUnit = N'Piece' THEN N' pcs' ELSE N' kg' END,
+        @ProjectedQty  = s.StockQty + d.DeltaQty
     FROM dbo.SteelItem AS s
     INNER JOIN MovementDeltas AS d ON d.ItemID = s.ItemID
-    WHERE (s.StockKg + d.DeltaKg) < 0;
+    WHERE (s.StockQty + d.DeltaQty) < 0;
 
     IF @NegItemCode IS NOT NULL
     BEGIN
         DECLARE @NegErr NVARCHAR(300) = CONCAT(
             N'Inventory movement rejected: steel item ', @NegItemCode,
-            N' would drop to negative stock (', CONVERT(NVARCHAR(30), @ProjectedKg), N' kg).'
+            N' would drop to negative stock (', CONVERT(NVARCHAR(30), @ProjectedQty), @NegUnitSuffix, N').'
         );
         ROLLBACK TRANSACTION;
         ;THROW 50020, @NegErr, 1;
     END
 
-    -- Apply net weight delta per affected SteelItem
+    -- Apply net quantity delta per affected SteelItem (in its BillingUnit: Piece or Kg)
     ;WITH MovementDeltas AS (
         SELECT
             i.ItemID,
-            SUM(i.QuantityKg) AS DeltaKg
+            SUM(i.QuantityKg) AS DeltaQty
         FROM inserted AS i
         GROUP BY i.ItemID
     )
     UPDATE s
-    SET s.StockKg = s.StockKg + d.DeltaKg
+    SET s.StockQty = s.StockQty + d.DeltaQty
     FROM dbo.SteelItem AS s
     INNER JOIN MovementDeltas AS d ON d.ItemID = s.ItemID;
 
-    -- Raise non-duplicate unread LowStock notifications for Warehouse Staff
+    -- Raise non-duplicate unread unit-aware LowStock notifications for Warehouse Staff
     DECLARE @WarehouseRoleID INT;
     SELECT @WarehouseRoleID = r.RoleID
     FROM dbo.[Role] AS r
@@ -785,8 +852,20 @@ BEGIN
             LEFT(
                 CONCAT(
                     N'Low stock alert: ', s.ItemCode, N' (', s.ItemName, N') is at ',
-                    CONVERT(NVARCHAR(30), s.StockKg), N' kg (reorder level: ',
-                    CONVERT(NVARCHAR(30), s.ReorderLevelKg), N' kg).'
+                    CASE
+                        WHEN s.BillingUnit = N'Piece' AND s.StockQty = FLOOR(s.StockQty)
+                            THEN CONVERT(NVARCHAR(30), CAST(s.StockQty AS BIGINT))
+                        ELSE CONVERT(NVARCHAR(30), s.StockQty)
+                    END,
+                    CASE WHEN s.BillingUnit = N'Piece' THEN N' pcs' ELSE N' kg' END,
+                    N' (reorder level: ',
+                    CASE
+                        WHEN s.BillingUnit = N'Piece' AND s.ReorderLevel = FLOOR(s.ReorderLevel)
+                            THEN CONVERT(NVARCHAR(30), CAST(s.ReorderLevel AS BIGINT))
+                        ELSE CONVERT(NVARCHAR(30), s.ReorderLevel)
+                    END,
+                    CASE WHEN s.BillingUnit = N'Piece' THEN N' pcs' ELSE N' kg' END,
+                    N').'
                 ),
                 255
             ),
@@ -794,7 +873,7 @@ BEGIN
         FROM dbo.SteelItem AS s
         INNER JOIN AffectedItems AS a ON a.ItemID = s.ItemID
         WHERE s.IsActive = 1
-          AND s.StockKg <= s.ReorderLevelKg
+          AND s.StockQty <= s.ReorderLevel
           AND NOT EXISTS (
               SELECT 1
               FROM dbo.[Notification] AS n
@@ -808,6 +887,7 @@ GO
 
 -- ============================================================================
 -- SECTION 4: STORED PROCEDURE — dbo.sp_DeductStockFIFO
+-- Works identically for both BillingUnit = 'Piece' and BillingUnit = 'Kg'.
 -- ============================================================================
 CREATE PROCEDURE dbo.sp_DeductStockFIFO
     @ItemID         INT,
@@ -870,7 +950,10 @@ BEGIN
 
         -- Serialize concurrent FIFO deductions on the target SteelItem
         DECLARE @LockedItemID INT;
-        SELECT @LockedItemID = s.ItemID
+        DECLARE @UnitSuffix   NVARCHAR(10);
+        SELECT
+            @LockedItemID = s.ItemID,
+            @UnitSuffix   = CASE WHEN s.BillingUnit = N'Piece' THEN N' pcs' ELSE N' kg' END
         FROM dbo.SteelItem AS s WITH (UPDLOCK, ROWLOCK)
         WHERE s.ItemID = @ItemID;
 
@@ -893,8 +976,8 @@ BEGIN
         BEGIN
             DECLARE @InsuffErr NVARCHAR(400) = CONCAT(
                 N'Insufficient FIFO batch stock for ItemID ', @ItemID,
-                N'. Requested: ', CONVERT(NVARCHAR(30), @QuantityKg),
-                N' kg, Available: ', CONVERT(NVARCHAR(30), @TotalAvailableKg), N' kg.'
+                N'. Requested: ', CONVERT(NVARCHAR(30), @QuantityKg), @UnitSuffix,
+                N', Available: ', CONVERT(NVARCHAR(30), @TotalAvailableKg), @UnitSuffix, N'.'
             );
             ;THROW 50001, @InsuffErr, 1;
         END
@@ -983,17 +1066,17 @@ END
 GO
 
 -- ============================================================================
--- SECTION 5: REPORTING & ROLE-SCOPED READ-ONLY AI VIEWS (Each in Its Own GO)
+-- SECTION 5: REPORTING & ROLE-SCOPED READ-ONLY AI VIEWS (14 Views, 1 per GO)
 -- ============================================================================
 
--- 5.1 Current Approved Price List (Latest Price Effective <= Today per Active Item)
+-- 5.1 Current Approved Price List (Latest Weekly VAT-Inclusive UnitPrice <= Today)
 CREATE VIEW dbo.vw_CurrentPriceList
 AS
 WITH RankedPrices AS (
     SELECT
         p.PriceID,
         p.ItemID,
-        p.PricePerKg,
+        p.UnitPrice,
         p.EffectiveDate,
         p.ApprovedBy,
         p.CreatedAt AS PriceCreatedAt,
@@ -1010,13 +1093,16 @@ SELECT
     s.ItemName,
     c.CategoryID,
     c.CategoryName,
-    s.OuterDiameterMm,
-    s.WallThicknessMm,
+    s.BillingUnit,
+    s.NominalSize,
+    s.ScheduleGauge,
+    s.EndType,
     s.LengthM,
-    s.StockKg,
-    s.ReorderLevelKg,
+    s.StandardWeightKg,
+    s.StockQty,
+    s.ReorderLevel,
     rp.PriceID,
-    rp.PricePerKg,
+    rp.UnitPrice,
     rp.EffectiveDate,
     rp.ApprovedBy,
     u.FullName AS ApprovedByName,
@@ -1029,7 +1115,8 @@ WHERE s.IsActive = 1;
 GO
 
 -- 5.2 Dynamic Invoice Balance & Payment Status (Zero Fan-Out via Pre-Aggregated CTEs)
--- Column names aligned 100% with ERD Section 4.1: PaidTotal, WithholdingTotal, CreditMemoTotal, DebitMemoTotal, RemainingBalance, DaysOverdue, PaymentStatus
+-- Reconciles Invoice.WithholdingTax (1% EWT Goods on Sales Invoice per V11) + Payment.WithholdingTax,
+-- ReleaseID / DeliveryReceiptNo / DRDate (V15, V16), and Credit/Debit Memos (V14).
 CREATE VIEW dbo.vw_InvoiceBalance
 AS
 WITH PaymentAgg AS (
@@ -1057,7 +1144,10 @@ InvoiceCalc AS (
         c.CustomerName,
         c.TIN,
         i.OrderID,
+        i.ReleaseID,
+        wr.DeliveryReceiptNo,
         i.SaleID,
+        i.DRDate,
         i.InvoiceDate,
         i.DueDate,
         i.Subtotal,
@@ -1065,23 +1155,27 @@ InvoiceCalc AS (
         i.VATRate,
         i.VATAmount,
         i.TotalAmount,
-        ISNULL(pa.PaidTotal,        CAST(0.00 AS DECIMAL(14,2))) AS PaidTotal,
-        ISNULL(pa.WithholdingTotal, CAST(0.00 AS DECIMAL(14,2))) AS WithholdingTotal,
-        ISNULL(ma.CreditMemoTotal,  CAST(0.00 AS DECIMAL(14,2))) AS CreditMemoTotal,
-        ISNULL(ma.DebitMemoTotal,   CAST(0.00 AS DECIMAL(14,2))) AS DebitMemoTotal,
+        i.WithholdingTax                                                                  AS InvoiceWithholdingTax,
+        ISNULL(pa.WithholdingTotal, CAST(0.00 AS DECIMAL(14,2)))                          AS PaymentWithholdingTotal,
+        ISNULL(pa.PaidTotal,        CAST(0.00 AS DECIMAL(14,2)))                          AS PaidTotal,
+        CAST(i.WithholdingTax + ISNULL(pa.WithholdingTotal, CAST(0.00 AS DECIMAL(14,2)))
+            AS DECIMAL(14,2))                                                             AS WithholdingTotal,
+        ISNULL(ma.CreditMemoTotal,  CAST(0.00 AS DECIMAL(14,2)))                          AS CreditMemoTotal,
+        ISNULL(ma.DebitMemoTotal,   CAST(0.00 AS DECIMAL(14,2)))                          AS DebitMemoTotal,
         CAST(
             i.TotalAmount
-            + ISNULL(ma.DebitMemoTotal,   CAST(0.00 AS DECIMAL(14,2)))
-            - ISNULL(ma.CreditMemoTotal,  CAST(0.00 AS DECIMAL(14,2)))
             - ISNULL(pa.PaidTotal,        CAST(0.00 AS DECIMAL(14,2)))
-            - ISNULL(pa.WithholdingTotal, CAST(0.00 AS DECIMAL(14,2)))
+            - (i.WithholdingTax + ISNULL(pa.WithholdingTotal, CAST(0.00 AS DECIMAL(14,2))))
+            - ISNULL(ma.CreditMemoTotal,  CAST(0.00 AS DECIMAL(14,2)))
+            + ISNULL(ma.DebitMemoTotal,   CAST(0.00 AS DECIMAL(14,2)))
             AS DECIMAL(14,2)
-        ) AS RemainingBalance,
+        )                                                                                 AS RemainingBalance,
         i.IssuedBy
     FROM dbo.Invoice AS i
-    INNER JOIN dbo.Customer AS c  ON c.CustomerID = i.CustomerID
-    LEFT  JOIN PaymentAgg   AS pa ON pa.InvoiceID = i.InvoiceID
-    LEFT  JOIN MemoAgg      AS ma ON ma.InvoiceID = i.InvoiceID
+    INNER JOIN dbo.Customer        AS c  ON c.CustomerID = i.CustomerID
+    LEFT  JOIN dbo.WarehouseRelease AS wr ON wr.ReleaseID = i.ReleaseID
+    LEFT  JOIN PaymentAgg          AS pa ON pa.InvoiceID = i.InvoiceID
+    LEFT  JOIN MemoAgg             AS ma ON ma.InvoiceID = i.InvoiceID
 )
 SELECT
     ic.InvoiceID,
@@ -1091,7 +1185,10 @@ SELECT
     ic.CustomerName,
     ic.TIN,
     ic.OrderID,
+    ic.ReleaseID,
+    ic.DeliveryReceiptNo,
     ic.SaleID,
+    ic.DRDate,
     ic.InvoiceDate,
     ic.DueDate,
     ic.Subtotal,
@@ -1099,6 +1196,8 @@ SELECT
     ic.VATRate,
     ic.VATAmount,
     ic.TotalAmount,
+    ic.InvoiceWithholdingTax,
+    ic.PaymentWithholdingTotal,
     ic.PaidTotal,
     ic.WithholdingTotal,
     ic.CreditMemoTotal,
@@ -1114,7 +1213,7 @@ SELECT
             THEN N'Paid'
         WHEN ic.RemainingBalance > 0 AND CAST(GETDATE() AS DATE) > ic.DueDate
             THEN N'Overdue'
-        WHEN ic.RemainingBalance > 0 AND (ic.PaidTotal + ic.WithholdingTotal + ic.CreditMemoTotal) > 0
+        WHEN ic.RemainingBalance > 0 AND (ic.PaidTotal + ic.PaymentWithholdingTotal + ic.CreditMemoTotal) > 0
             THEN N'Partially Paid'
         ELSE N'Unpaid'
     END AS PaymentStatus,
@@ -1131,11 +1230,17 @@ SELECT
     b.CustomerName,
     c.CreditTermDays,
     c.CreditLimit,
+    c.IsVATExempt,
     b.InvoiceID,
     b.InvoiceNo,
+    b.ReleaseID,
+    b.DeliveryReceiptNo,
+    b.DRDate,
     b.InvoiceDate,
     b.DueDate,
     b.TotalAmount,
+    b.InvoiceWithholdingTax,
+    b.WithholdingTotal,
     b.RemainingBalance,
     b.DaysOverdue,
     b.PaymentStatus,
@@ -1160,7 +1265,7 @@ GO
 -- AI Helper Domain Views (Read-Only, Zero Sensitive Credentials Exposed)
 -- ----------------------------------------------------------------------------
 
--- 5.4 AI Inventory View
+-- 5.4 AI Inventory View (Dual-Unit Piece / Kg)
 CREATE VIEW dbo.vw_AI_Inventory
 AS
 WITH BatchSummary AS (
@@ -1168,7 +1273,7 @@ WITH BatchSummary AS (
         b.ItemID,
         COUNT(CASE WHEN b.RemainingKg > 0 THEN 1 END) AS ActiveBatchCount,
         MIN(CASE WHEN b.RemainingKg > 0 THEN b.DateRecorded END) AS OldestActiveBatchDate,
-        CAST(ISNULL(SUM(b.RemainingKg), 0) AS DECIMAL(12,3)) AS TotalBatchRemainingKg
+        CAST(ISNULL(SUM(b.RemainingKg), 0) AS DECIMAL(12,3)) AS TotalBatchRemainingQty
     FROM dbo.StockBatch AS b
     GROUP BY b.ItemID
 )
@@ -1177,17 +1282,20 @@ SELECT
     s.ItemCode,
     s.ItemName,
     c.CategoryName,
-    s.OuterDiameterMm,
-    s.WallThicknessMm,
+    s.BillingUnit,
+    s.NominalSize,
+    s.ScheduleGauge,
+    s.EndType,
     s.LengthM,
-    s.StockKg,
-    s.ReorderLevelKg,
-    CASE WHEN s.StockKg <= s.ReorderLevelKg THEN N'Low Stock' ELSE N'OK' END AS StockStatus,
+    s.StandardWeightKg,
+    s.StockQty,
+    s.ReorderLevel,
+    CASE WHEN s.StockQty <= s.ReorderLevel THEN N'Low Stock' ELSE N'OK' END AS StockStatus,
     ISNULL(bs.ActiveBatchCount, 0) AS ActiveBatchCount,
     bs.OldestActiveBatchDate,
-    ISNULL(bs.TotalBatchRemainingKg, CAST(0.000 AS DECIMAL(12,3))) AS TotalBatchRemainingKg,
-    cp.PricePerKg AS CurrentPricePerKg,
-    CAST(s.StockKg * ISNULL(cp.PricePerKg, 0) AS DECIMAL(14,2)) AS EstimatedStockValue,
+    ISNULL(bs.TotalBatchRemainingQty, CAST(0.000 AS DECIMAL(12,3))) AS TotalBatchRemainingQty,
+    cp.UnitPrice AS CurrentUnitPrice,
+    CAST(s.StockQty * ISNULL(cp.UnitPrice, 0) AS DECIMAL(14,2)) AS EstimatedStockValue,
     s.IsActive
 FROM dbo.SteelItem AS s
 INNER JOIN dbo.ItemCategory       AS c  ON c.CategoryID = s.CategoryID
@@ -1205,6 +1313,9 @@ SELECT
     s.ItemCode,
     s.ItemName,
     c.CategoryName,
+    s.BillingUnit,
+    s.NominalSize,
+    s.ScheduleGauge,
     b.SourceType,
     b.QuantityKg,
     b.RemainingKg,
@@ -1216,15 +1327,19 @@ INNER JOIN dbo.SteelItem    AS s ON s.ItemID     = b.ItemID
 INNER JOIN dbo.ItemCategory AS c ON c.CategoryID = s.CategoryID;
 GO
 
--- 5.6 AI Customer Orders View
+-- 5.6 AI Customer Orders View (Zero Fan-Out Across Multiple Partial-Delivery Invoices)
 CREATE VIEW dbo.vw_AI_Orders
 AS
 WITH OrderLineAgg AS (
     SELECT
         oi.OrderID,
         COUNT(*) AS LineCount,
-        CAST(SUM(oi.OrderedKg) AS DECIMAL(12,3)) AS TotalOrderedKg,
-        CAST(SUM(oi.OrderedKg * p.PricePerKg) AS DECIMAL(14,2)) AS EstimatedSubtotal
+        CAST(SUM(oi.OrderedQty) AS DECIMAL(12,3)) AS TotalOrderedQty,
+        CAST(AVG(oi.DiscountPct) AS DECIMAL(5,2)) AS AvgDiscountPct,
+        CAST(
+            SUM(ROUND(oi.OrderedQty * ROUND(p.UnitPrice * (1.0 - (oi.DiscountPct / 100.0)), 2), 2))
+            AS DECIMAL(14,2)
+        ) AS EstimatedSubtotal
     FROM dbo.OrderItem AS oi
     INNER JOIN dbo.PriceList AS p ON p.PriceID = oi.PriceID
     GROUP BY oi.OrderID
@@ -1233,13 +1348,22 @@ ReleaseAgg AS (
     SELECT
         wr.OrderID,
         COUNT(DISTINCT wr.ReleaseID) AS ReleaseCount,
-        CAST(SUM(ri.ReportedKg) AS DECIMAL(12,3)) AS TotalReportedKg,
-        CAST(SUM(ISNULL(ri.DeliveryReceiptKg, 0)) AS DECIMAL(12,3)) AS TotalDeliveryReceiptKg,
-        CAST(SUM(ISNULL(ri.VerifiedKg, 0)) AS DECIMAL(12,3)) AS TotalVerifiedKg,
+        CAST(SUM(ri.ReportedKg) AS DECIMAL(12,3)) AS TotalReportedQty,
+        CAST(SUM(ISNULL(ri.DeliveryReceiptKg, 0)) AS DECIMAL(12,3)) AS TotalDeliveryReceiptQty,
+        CAST(SUM(ISNULL(ri.VerifiedKg, 0)) AS DECIMAL(12,3)) AS TotalVerifiedQty,
         SUM(CASE WHEN ri.IsFlagged = 1 THEN 1 ELSE 0 END) AS FlaggedMismatchCount
     FROM dbo.WarehouseRelease AS wr
     INNER JOIN dbo.ReleaseItem AS ri ON ri.ReleaseID = wr.ReleaseID
     GROUP BY wr.OrderID
+),
+InvoiceAgg AS (
+    SELECT
+        inv.OrderID,
+        COUNT(*) AS InvoiceCount,
+        STRING_AGG(CAST(inv.InvoiceNo AS NVARCHAR(MAX)), N', ') WITHIN GROUP (ORDER BY inv.InvoiceID) AS InvoiceNo
+    FROM dbo.Invoice AS inv
+    WHERE inv.OrderID IS NOT NULL
+    GROUP BY inv.OrderID
 )
 SELECT
     o.OrderID,
@@ -1252,23 +1376,26 @@ SELECT
     c.CustomerCode,
     c.CustomerName,
     c.CreditTermDays,
+    c.CreditLimit,
     c.IsVATExempt,
     u.FullName AS CreatedByName,
     ISNULL(ola.LineCount, 0) AS LineCount,
-    ISNULL(ola.TotalOrderedKg, CAST(0.000 AS DECIMAL(12,3))) AS TotalOrderedKg,
+    ISNULL(ola.TotalOrderedQty, CAST(0.000 AS DECIMAL(12,3))) AS TotalOrderedQty,
+    ISNULL(ola.AvgDiscountPct, CAST(0.00 AS DECIMAL(5,2))) AS AvgDiscountPct,
     ISNULL(ola.EstimatedSubtotal, CAST(0.00 AS DECIMAL(14,2))) AS EstimatedSubtotal,
     ISNULL(ra.ReleaseCount, 0) AS ReleaseCount,
-    ISNULL(ra.TotalReportedKg, CAST(0.000 AS DECIMAL(12,3))) AS TotalReportedKg,
-    ISNULL(ra.TotalDeliveryReceiptKg, CAST(0.000 AS DECIMAL(12,3))) AS TotalDeliveryReceiptKg,
-    ISNULL(ra.TotalVerifiedKg, CAST(0.000 AS DECIMAL(12,3))) AS TotalVerifiedKg,
+    ISNULL(ra.TotalReportedQty, CAST(0.000 AS DECIMAL(12,3))) AS TotalReportedQty,
+    ISNULL(ra.TotalDeliveryReceiptQty, CAST(0.000 AS DECIMAL(12,3))) AS TotalDeliveryReceiptQty,
+    ISNULL(ra.TotalVerifiedQty, CAST(0.000 AS DECIMAL(12,3))) AS TotalVerifiedQty,
     ISNULL(ra.FlaggedMismatchCount, 0) AS FlaggedMismatchCount,
-    inv.InvoiceNo
+    ISNULL(ia.InvoiceCount, 0) AS InvoiceCount,
+    ia.InvoiceNo
 FROM dbo.CustomerOrder AS o
 INNER JOIN dbo.Customer    AS c   ON c.CustomerID = o.CustomerID
 INNER JOIN dbo.UserAccount AS u   ON u.UserID     = o.CreatedBy
 LEFT  JOIN OrderLineAgg    AS ola ON ola.OrderID  = o.OrderID
 LEFT  JOIN ReleaseAgg      AS ra  ON ra.OrderID   = o.OrderID
-LEFT  JOIN dbo.Invoice     AS inv ON inv.OrderID  = o.OrderID;
+LEFT  JOIN InvoiceAgg      AS ia  ON ia.OrderID   = o.OrderID;
 GO
 
 -- 5.7 AI POS Sales View
@@ -1278,7 +1405,7 @@ WITH SaleLineAgg AS (
     SELECT
         si.SaleID,
         COUNT(*) AS LineCount,
-        CAST(SUM(si.WeightKg) AS DECIMAL(12,3)) AS TotalWeightKg
+        CAST(SUM(si.WeightKg) AS DECIMAL(12,3)) AS TotalQty
     FROM dbo.SaleItem AS si
     GROUP BY si.SaleID
 )
@@ -1292,10 +1419,11 @@ SELECT
     s.PaymentMethod,
     s.PaymentReference,
     ISNULL(sla.LineCount, 0) AS LineCount,
-    ISNULL(sla.TotalWeightKg, CAST(0.000 AS DECIMAL(12,3))) AS TotalWeightKg,
+    ISNULL(sla.TotalQty, CAST(0.000 AS DECIMAL(12,3))) AS TotalQty,
     s.Subtotal,
     s.VATRate,
     s.VATAmount,
+    s.WithholdingTax,
     s.TotalAmount,
     s.AmountTendered,
     s.ChangeAmount,
@@ -1328,6 +1456,9 @@ SELECT
     b.TIN,
     CASE WHEN b.OrderID IS NOT NULL THEN N'CustomerOrder' ELSE N'POS Credit Sale' END AS SourceType,
     COALESCE(o.OrderNo, s.ReceiptNo) AS SourceReferenceNo,
+    b.ReleaseID,
+    b.DeliveryReceiptNo,
+    b.DRDate,
     b.InvoiceDate,
     b.DueDate,
     b.Subtotal,
@@ -1335,6 +1466,8 @@ SELECT
     b.VATRate,
     b.VATAmount,
     b.TotalAmount,
+    b.InvoiceWithholdingTax,
+    b.PaymentWithholdingTotal,
     b.PaidTotal,
     b.WithholdingTotal,
     b.CreditMemoTotal,
@@ -1434,6 +1567,9 @@ SELECT
     c.IsVATExempt,
     inv.SourceType,
     inv.SourceReferenceNo,
+    inv.ReleaseID,
+    inv.DeliveryReceiptNo,
+    inv.DRDate,
     inv.InvoiceDate,
     inv.DueDate,
     inv.Subtotal,
@@ -1441,6 +1577,8 @@ SELECT
     inv.VATRate,
     inv.VATAmount,
     inv.TotalAmount,
+    inv.InvoiceWithholdingTax,
+    inv.PaymentWithholdingTotal,
     inv.PaidTotal,
     inv.WithholdingTotal,
     inv.CreditMemoTotal,
@@ -1456,9 +1594,24 @@ INNER JOIN dbo.Customer AS c ON c.CustomerID = inv.CustomerID
 LEFT  JOIN dbo.vw_ReceivablesAging AS ag ON ag.InvoiceID = inv.InvoiceID;
 GO
 
--- 5.12 Role-Scoped View: Billing Clerk (Orders, Weight Verification & Invoicing Pipeline)
+-- 5.12 Role-Scoped View: Billing Clerk (Orders, Verification & Multi-DR Invoicing Pipeline)
 CREATE VIEW dbo.vw_AI_Billing
 AS
+WITH OrderInvoiceAgg AS (
+    SELECT
+        ib.OrderID,
+        CAST(SUM(ib.TotalAmount) AS DECIMAL(14,2)) AS InvoicedTotalAmount,
+        CAST(SUM(ib.RemainingBalance) AS DECIMAL(14,2)) AS InvoiceRemainingBalance,
+        CASE
+            WHEN MAX(CASE WHEN ib.PaymentStatus = N'Overdue' THEN 1 ELSE 0 END) = 1 THEN N'Overdue'
+            WHEN SUM(ib.RemainingBalance) <= 0 THEN N'Paid'
+            WHEN SUM(ib.PaidTotal + ib.PaymentWithholdingTotal + ib.CreditMemoTotal) > 0 THEN N'Partially Paid'
+            ELSE N'Unpaid'
+        END AS InvoicePaymentStatus
+    FROM dbo.vw_InvoiceBalance AS ib
+    WHERE ib.OrderID IS NOT NULL
+    GROUP BY ib.OrderID
+)
 SELECT
     o.OrderID,
     o.OrderNo,
@@ -1471,19 +1624,21 @@ SELECT
     o.CreditTermDays,
     o.IsVATExempt,
     o.LineCount,
-    o.TotalOrderedKg,
+    o.TotalOrderedQty,
+    o.AvgDiscountPct,
     o.EstimatedSubtotal,
     o.ReleaseCount,
-    o.TotalReportedKg,
-    o.TotalDeliveryReceiptKg,
-    o.TotalVerifiedKg,
+    o.TotalReportedQty,
+    o.TotalDeliveryReceiptQty,
+    o.TotalVerifiedQty,
     o.FlaggedMismatchCount,
+    o.InvoiceCount,
     o.InvoiceNo,
-    ib.TotalAmount AS InvoicedTotalAmount,
-    ib.RemainingBalance AS InvoiceRemainingBalance,
-    ib.PaymentStatus AS InvoicePaymentStatus
+    oia.InvoicedTotalAmount,
+    oia.InvoiceRemainingBalance,
+    oia.InvoicePaymentStatus
 FROM dbo.vw_AI_Orders AS o
-LEFT JOIN dbo.vw_InvoiceBalance AS ib ON ib.OrderID = o.OrderID;
+LEFT JOIN OrderInvoiceAgg AS oia ON oia.OrderID = o.OrderID;
 GO
 
 -- 5.13 Role-Scoped View: Accounting Staff (Receivables, Collections, EWT, Aging & Disputes)
@@ -1507,12 +1662,18 @@ SELECT
     c.CreditTermDays,
     c.CreditLimit,
     c.IsVATExempt,
+    inv.ReleaseID,
+    inv.DeliveryReceiptNo,
+    inv.DRDate,
     inv.InvoiceDate,
     inv.DueDate,
     inv.Subtotal,
     inv.ChargesTotal,
+    inv.VATRate,
     inv.VATAmount,
     inv.TotalAmount,
+    inv.InvoiceWithholdingTax,
+    inv.PaymentWithholdingTotal,
     inv.PaidTotal,
     inv.WithholdingTotal,
     inv.CreditMemoTotal,
@@ -1535,7 +1696,7 @@ LEFT  JOIN dbo.vw_ReceivablesAging AS ag ON ag.InvoiceID = inv.InvoiceID
 LEFT  JOIN PaymentCountAgg AS pc ON pc.InvoiceID = inv.InvoiceID;
 GO
 
--- 5.14 Role-Scoped View: Warehouse Staff (Stock, FIFO Batches & Pending Fulfillment — No Pricing/Financials)
+-- 5.14 Role-Scoped View: Warehouse Staff (Dual-Unit Stock, FIFO Batches & Pending Orders — No Financials)
 CREATE VIEW dbo.vw_AI_Warehouse
 AS
 WITH OldestBatch AS (
@@ -1551,7 +1712,7 @@ WITH OldestBatch AS (
 PendingOrders AS (
     SELECT
         oi.ItemID,
-        CAST(SUM(oi.OrderedKg) AS DECIMAL(12,3)) AS PendingOrderKg
+        CAST(SUM(oi.OrderedQty) AS DECIMAL(12,3)) AS PendingOrderQty
     FROM dbo.OrderItem AS oi
     INNER JOIN dbo.CustomerOrder AS o ON o.OrderID = oi.OrderID
     WHERE o.[Status] = N'Pending'
@@ -1570,18 +1731,21 @@ SELECT
     s.ItemCode,
     s.ItemName,
     c.CategoryName,
-    s.OuterDiameterMm,
-    s.WallThicknessMm,
+    s.BillingUnit,
+    s.NominalSize,
+    s.ScheduleGauge,
+    s.EndType,
     s.LengthM,
-    s.StockKg,
-    s.ReorderLevelKg,
-    CASE WHEN s.StockKg <= s.ReorderLevelKg THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsLowStock,
-    CASE WHEN s.StockKg <= s.ReorderLevelKg THEN N'Low Stock' ELSE N'OK' END AS StockStatus,
+    s.StandardWeightKg,
+    s.StockQty,
+    s.ReorderLevel,
+    CASE WHEN s.StockQty <= s.ReorderLevel THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsLowStock,
+    CASE WHEN s.StockQty <= s.ReorderLevel THEN N'Low Stock' ELSE N'OK' END AS StockStatus,
     ISNULL(abc.ActiveBatchCount, 0) AS ActiveBatchCount,
     ob.BatchNo AS OldestActiveBatchNo,
-    ob.RemainingKg AS OldestActiveBatchRemainingKg,
+    ob.RemainingKg AS OldestActiveBatchRemainingQty,
     ob.DateRecorded AS OldestActiveBatchDate,
-    ISNULL(po.PendingOrderKg, CAST(0.000 AS DECIMAL(12,3))) AS PendingOrderKg,
+    ISNULL(po.PendingOrderQty, CAST(0.000 AS DECIMAL(12,3))) AS PendingOrderQty,
     s.IsActive
 FROM dbo.SteelItem AS s
 INNER JOIN dbo.ItemCategory AS c   ON c.CategoryID = s.CategoryID
@@ -1665,10 +1829,10 @@ GRANT SELECT ON dbo.vw_AI_Warehouse     TO [kilobill_ai_readonly];
 GO
 
 -- ============================================================================
--- SECTION 7: REALISTIC SEED DATA (Mayer Steel Pipe Corporation, Valenzuela City)
+-- SECTION 7: CLIENT-VALIDATED v2 SEED DATA (Mayer Steel Pipe Corporation)
 -- Exercises trg_InventoryMovement_UpdateStock & sp_DeductStockFIFO end-to-end!
 -- All business dates are relative to CAST(GETDATE() AS DATE) so aging buckets
--- and active prices are accurate regardless of execution date.
+-- and active weekly prices are accurate regardless of execution date.
 -- ============================================================================
 SET NOCOUNT ON;
 
@@ -1714,97 +1878,133 @@ DECLARE @UserAccounting INT = (SELECT UserID FROM dbo.UserAccount WHERE Username
 DECLARE @UserWarehouse  INT = (SELECT UserID FROM dbo.UserAccount WHERE Username = N'warehouse');
 
 -- ----------------------------------------------------------------------------
--- 7.3 Seed Item Categories (4)
+-- 7.3 Seed Item Categories (5 Mayer Steel Real Categories)
 -- ----------------------------------------------------------------------------
 INSERT INTO dbo.ItemCategory (CategoryName)
 VALUES
-    (N'Black Steel Pipes'),
-    (N'Galvanized Iron (GI) Pipes'),
-    (N'Structural Steel Tubing'),
-    (N'Steel Plates & Fittings');
+    (N'Galvanized Fence Tube (Sch. 20)'),
+    (N'B.I. Structural Tube (Sch. 20)'),
+    (N'Galvanized Iron (G.I.) Tubes (Sch. 40)'),
+    (N'Black Iron (B.I.) Pipes (Sch. 40)'),
+    (N'Steel Scrap & Bulk Steel');
 
-DECLARE @CatBSP INT = (SELECT CategoryID FROM dbo.ItemCategory WHERE CategoryName = N'Black Steel Pipes');
-DECLARE @CatGIP INT = (SELECT CategoryID FROM dbo.ItemCategory WHERE CategoryName = N'Galvanized Iron (GI) Pipes');
-DECLARE @CatSST INT = (SELECT CategoryID FROM dbo.ItemCategory WHERE CategoryName = N'Structural Steel Tubing');
-DECLARE @CatSPF INT = (SELECT CategoryID FROM dbo.ItemCategory WHERE CategoryName = N'Steel Plates & Fittings');
+DECLARE @CatGFT  INT = (SELECT CategoryID FROM dbo.ItemCategory WHERE CategoryName = N'Galvanized Fence Tube (Sch. 20)');
+DECLARE @CatBST  INT = (SELECT CategoryID FROM dbo.ItemCategory WHERE CategoryName = N'B.I. Structural Tube (Sch. 20)');
+DECLARE @CatGI40 INT = (SELECT CategoryID FROM dbo.ItemCategory WHERE CategoryName = N'Galvanized Iron (G.I.) Tubes (Sch. 40)');
+DECLARE @CatBI40 INT = (SELECT CategoryID FROM dbo.ItemCategory WHERE CategoryName = N'Black Iron (B.I.) Pipes (Sch. 40)');
+DECLARE @CatSCR  INT = (SELECT CategoryID FROM dbo.ItemCategory WHERE CategoryName = N'Steel Scrap & Bulk Steel');
 
 -- ----------------------------------------------------------------------------
--- 7.4 Seed Steel Items (10 Mayer Steel Pipe Products, Starting StockKg = 0)
+-- 7.4 Seed Steel Items (12 REAL Mayer Steel Products from 02/27/18 Price List + Scrap)
+-- Starting StockQty = 0.000 so InventoryMovement triggers populate StockQty accurately.
 -- ----------------------------------------------------------------------------
-INSERT INTO dbo.SteelItem (CategoryID, ItemCode, ItemName, OuterDiameterMm, WallThicknessMm, LengthM, StockKg, ReorderLevelKg, IsActive)
+INSERT INTO dbo.SteelItem (
+    CategoryID, ItemCode, ItemName, BillingUnit, NominalSize,
+    ScheduleGauge, EndType, LengthM, StandardWeightKg, StockQty, ReorderLevel, IsActive
+)
 VALUES
-    (@CatBSP, N'BSP-020-S40', N'2" Sch 40 Black Steel Pipe (ERW)',            60.30,  3.91, 6.00, 0.000, 2000.000, 1),
-    (@CatBSP, N'BSP-040-S40', N'4" Sch 40 Black Steel Pipe (ERW)',           114.30,  6.02, 6.00, 0.000, 2500.000, 1),
-    (@CatBSP, N'BSP-060-S40', N'6" Sch 40 Black Steel Pipe (Seamless)',      168.30,  7.11, 6.00, 0.000, 3000.000, 1),
-    (@CatGIP, N'GIP-015-S40', N'1-1/2" Sch 40 Galvanized Iron Pipe',          48.30,  3.68, 6.00, 0.000, 1500.000, 1),
-    (@CatGIP, N'GIP-020-S40', N'2" Sch 40 Galvanized Iron Pipe',              60.30,  3.91, 6.00, 0.000, 2000.000, 1),
-    (@CatGIP, N'GIP-040-S40', N'4" Sch 40 Galvanized Iron Pipe',             114.30,  6.02, 6.00, 0.000, 2000.000, 1),
-    (@CatSST, N'SST-075-30',  N'75x75mm Square Structural Steel Tube',        75.00,  3.00, 6.00, 0.000, 1800.000, 1),
-    (@CatSST, N'SST-100-40',  N'100x100mm Square Structural Steel Tube',     100.00,  4.00, 6.00, 0.000, 2200.000, 1),
-    (@CatSPF, N'SPF-MS-100',  N'Mild Steel Checkered Plate 10mm (Cut Strip)',150.00, 10.00, 6.00, 0.000, 1200.000, 1),
-    (@CatSPF, N'SPF-FL-040',  N'4" Carbon Steel Weld-Neck Flange Set',       114.30,  8.56, 0.50, 0.000,  800.000, 1);
+    (@CatGFT,  N'GFT-020-S20',   N'2" (50mm) Galvanized Fence Tube Sch. 20',       N'Piece', N'2" (50 mm)',     N'Sch. 20',             N'Plain End Only', 6.00, 18.200, 0.000,  60.000, 1),
+    (@CatGFT,  N'GFT-040-S20',   N'4" (100mm) Galvanized Fence Tube Sch. 20',      N'Piece', N'4" (100 mm)',    N'Sch. 20',             N'Plain End Only', 6.00, 45.600, 0.000,  40.000, 1),
+    (@CatBST,  N'BST-020-S20',   N'2" (50mm) B.I. Structural Tube Sch. 20',        N'Piece', N'2" (50 mm)',     N'Sch. 20',             N'Plain End Only', 6.00, 17.500, 0.000,  70.000, 1),
+    (@CatBST,  N'BST-040-S20',   N'4" (100mm) B.I. Structural Tube Sch. 20',       N'Piece', N'4" (100 mm)',    N'Sch. 20',             N'Plain End Only', 6.00, 44.000, 0.000,  45.000, 1),
+    (@CatGI40, N'GI-LG-015-S40', N'1-1/2" (40mm) G.I. Tube Light Gauge Sch. 40',   N'Piece', N'1-1/2" (40 mm)', N'Light Gauge Sch. 40', N'w/o Coupling',   6.00, 20.100, 0.000,  80.000, 1),
+    (@CatGI40, N'GI-LG-020-S40', N'2" (50mm) G.I. Tube Light Gauge Sch. 40',       N'Piece', N'2" (50 mm)',     N'Light Gauge Sch. 40', N'w/o Coupling',   6.00, 26.800, 0.000,  60.000, 1),
+    (@CatGI40, N'GI-HG-040-S40', N'4" (100mm) G.I. Tube Heavy Gauge Sch. 40',      N'Piece', N'4" (100 mm)',    N'Heavy Gauge Sch. 40', N'w/o Coupling',   6.00, 96.400, 0.000,  35.000, 1),
+    (@CatBI40, N'BI-LG-020-S40', N'2" (50mm) B.I. Pipe Light Gauge Sch. 40',       N'Piece', N'2" (50 mm)',     N'Light Gauge Sch. 40', N'w/o Coupling',   6.00, 25.500, 0.000,  65.000, 1),
+    (@CatBI40, N'BI-HG-020-S40', N'2" (50mm) B.I. Pipe Heavy Gauge Sch. 40',       N'Piece', N'2" (50 mm)',     N'Heavy Gauge Sch. 40', N'w/o Coupling',   6.00, 32.600, 0.000,  55.000, 1),
+    (@CatBI40, N'BI-HG-040-S40', N'4" (100mm) B.I. Pipe Heavy Gauge Sch. 40',      N'Piece', N'4" (100 mm)',    N'Heavy Gauge Sch. 40', N'w/o Coupling',   6.00, 93.800, 0.000,  30.000, 1),
+    (@CatSCR,  N'SCR-BLK-001',   N'Assorted Black Iron Pipe Offcuts & Scrap',      N'Kg',    N'Assorted',       N'Bulk / Scrap',        N'N/A',            NULL, NULL,   0.000, 500.000, 1),
+    (@CatSCR,  N'SCR-GI-002',    N'Galvanized Steel Coil Trim & Bulk Scrap',       N'Kg',    N'Assorted',       N'Bulk / Coils',        N'N/A',            NULL, NULL,   0.000, 400.000, 1);
 
-DECLARE @Item1  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'BSP-020-S40');
-DECLARE @Item2  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'BSP-040-S40');
-DECLARE @Item3  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'BSP-060-S40');
-DECLARE @Item4  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'GIP-015-S40');
-DECLARE @Item5  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'GIP-020-S40');
-DECLARE @Item6  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'GIP-040-S40');
-DECLARE @Item7  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'SST-075-30');
-DECLARE @Item8  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'SST-100-40');
-DECLARE @Item9  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'SPF-MS-100');
-DECLARE @Item10 INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'SPF-FL-040');
+DECLARE @Item1  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'GFT-020-S20');
+DECLARE @Item2  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'GFT-040-S20');
+DECLARE @Item3  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'BST-020-S20');
+DECLARE @Item4  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'BST-040-S20');
+DECLARE @Item5  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'GI-LG-015-S40');
+DECLARE @Item6  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'GI-LG-020-S40');
+DECLARE @Item7  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'GI-HG-040-S40');
+DECLARE @Item8  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'BI-LG-020-S40');
+DECLARE @Item9  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'BI-HG-020-S40');
+DECLARE @Item10 INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'BI-HG-040-S40');
+DECLARE @Item11 INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'SCR-BLK-001');
+DECLARE @Item12 INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'SCR-GI-002');
 
 -- ----------------------------------------------------------------------------
--- 7.5 Seed Historical & Current Approved PriceList Entries (15 Rows)
+-- 7.5 Seed Weekly Versioned VAT-Inclusive PriceList Entries (30 Rows)
+-- Latest effective UnitPrice matches Mayer Steel's 02/27/18 Price List + Scrap.
 -- ----------------------------------------------------------------------------
-INSERT INTO dbo.PriceList (ItemID, PricePerKg, EffectiveDate, ApprovedBy, CreatedAt)
+INSERT INTO dbo.PriceList (ItemID, UnitPrice, EffectiveDate, ApprovedBy, CreatedAt)
 VALUES
-    -- Historical prices (-180 days)
-    (@Item1,  62.50, DATEADD(DAY, -180, @Today), @UserAdmin, DATEADD(DAY, -181, @Now)),
-    (@Item2,  66.00, DATEADD(DAY, -180, @Today), @UserAdmin, DATEADD(DAY, -181, @Now)),
-    (@Item3,  71.00, DATEADD(DAY, -180, @Today), @UserAdmin, DATEADD(DAY, -181, @Now)),
-    (@Item4,  75.00, DATEADD(DAY, -180, @Today), @UserAdmin, DATEADD(DAY, -181, @Now)),
-    (@Item5,  76.50, DATEADD(DAY, -180, @Today), @UserAdmin, DATEADD(DAY, -181, @Now)),
-    -- Current approved prices (-30 days for revised items; -180 days for stable items)
-    (@Item1,  65.00, DATEADD(DAY,  -30, @Today), @UserAdmin, DATEADD(DAY,  -31, @Now)),
-    (@Item2,  68.50, DATEADD(DAY,  -30, @Today), @UserAdmin, DATEADD(DAY,  -31, @Now)),
-    (@Item3,  74.00, DATEADD(DAY,  -30, @Today), @UserAdmin, DATEADD(DAY,  -31, @Now)),
-    (@Item4,  78.00, DATEADD(DAY,  -30, @Today), @UserAdmin, DATEADD(DAY,  -31, @Now)),
-    (@Item5,  80.00, DATEADD(DAY,  -30, @Today), @UserAdmin, DATEADD(DAY,  -31, @Now)),
-    (@Item6,  82.50, DATEADD(DAY, -180, @Today), @UserAdmin, DATEADD(DAY, -181, @Now)),
-    (@Item7,  64.00, DATEADD(DAY, -180, @Today), @UserAdmin, DATEADD(DAY, -181, @Now)),
-    (@Item8,  67.50, DATEADD(DAY, -180, @Today), @UserAdmin, DATEADD(DAY, -181, @Now)),
-    (@Item9,  58.00, DATEADD(DAY, -180, @Today), @UserAdmin, DATEADD(DAY, -181, @Now)),
-    (@Item10, 95.00, DATEADD(DAY, -180, @Today), @UserAdmin, DATEADD(DAY, -181, @Now));
+    -- Historical baseline (-150 days)
+    (@Item1,  1560.00, DATEADD(DAY, -150, @Today), @UserAdmin, DATEADD(DAY, -151, @Now)),
+    (@Item2,  4180.00, DATEADD(DAY, -150, @Today), @UserAdmin, DATEADD(DAY, -151, @Now)),
+    (@Item3,  1140.00, DATEADD(DAY, -150, @Today), @UserAdmin, DATEADD(DAY, -151, @Now)),
+    (@Item4,  3150.00, DATEADD(DAY, -150, @Today), @UserAdmin, DATEADD(DAY, -151, @Now)),
+    (@Item5,  1480.00, DATEADD(DAY, -150, @Today), @UserAdmin, DATEADD(DAY, -151, @Now)),
+    (@Item6,  1995.00, DATEADD(DAY, -150, @Today), @UserAdmin, DATEADD(DAY, -151, @Now)),
+    (@Item7,  6050.00, DATEADD(DAY, -150, @Today), @UserAdmin, DATEADD(DAY, -151, @Now)),
+    (@Item8,  1490.00, DATEADD(DAY, -150, @Today), @UserAdmin, DATEADD(DAY, -151, @Now)),
+    (@Item9,  1510.00, DATEADD(DAY, -150, @Today), @UserAdmin, DATEADD(DAY, -151, @Now)),
+    (@Item10, 4820.00, DATEADD(DAY, -150, @Today), @UserAdmin, DATEADD(DAY, -151, @Now)),
+    (@Item11,   44.00, DATEADD(DAY, -150, @Today), @UserAdmin, DATEADD(DAY, -151, @Now)),
+    (@Item12,   50.00, DATEADD(DAY, -150, @Today), @UserAdmin, DATEADD(DAY, -151, @Now)),
+    -- Weekly revisions (-21 days & -14 days)
+    (@Item1,  1595.00, DATEADD(DAY,  -21, @Today), @UserAdmin, DATEADD(DAY,  -21, @Now)),
+    (@Item1,  1615.00, DATEADD(DAY,  -14, @Today), @UserAdmin, DATEADD(DAY,  -14, @Now)),
+    (@Item2,  4250.00, DATEADD(DAY,  -14, @Today), @UserAdmin, DATEADD(DAY,  -14, @Now)),
+    (@Item3,  1175.00, DATEADD(DAY,  -14, @Today), @UserAdmin, DATEADD(DAY,  -14, @Now)),
+    (@Item5,  1510.00, DATEADD(DAY,  -14, @Today), @UserAdmin, DATEADD(DAY,  -14, @Now)),
+    (@Item6,  2045.00, DATEADD(DAY,  -14, @Today), @UserAdmin, DATEADD(DAY,  -14, @Now)),
+    (@Item7,  6150.00, DATEADD(DAY,  -14, @Today), @UserAdmin, DATEADD(DAY,  -14, @Now)),
+    (@Item10, 4910.00, DATEADD(DAY,  -14, @Today), @UserAdmin, DATEADD(DAY,  -14, @Now)),
+    (@Item11,   46.00, DATEADD(DAY,  -14, @Today), @UserAdmin, DATEADD(DAY,  -14, @Now)),
+    (@Item12,   52.00, DATEADD(DAY,  -14, @Today), @UserAdmin, DATEADD(DAY,  -14, @Now)),
+    -- Current Weekly Approved Price List (-7 days, 12% VAT-Inclusive)
+    (@Item1,  1630.00, DATEADD(DAY,   -7, @Today), @UserAdmin, DATEADD(DAY,   -7, @Now)),
+    (@Item2,  4320.00, DATEADD(DAY,   -7, @Today), @UserAdmin, DATEADD(DAY,   -7, @Now)),
+    (@Item3,  1198.00, DATEADD(DAY,   -7, @Today), @UserAdmin, DATEADD(DAY,   -7, @Now)),
+    (@Item4,  3250.00, DATEADD(DAY,   -7, @Today), @UserAdmin, DATEADD(DAY,   -7, @Now)),
+    (@Item5,  1540.00, DATEADD(DAY,   -7, @Today), @UserAdmin, DATEADD(DAY,   -7, @Now)),
+    (@Item6,  2095.00, DATEADD(DAY,   -7, @Today), @UserAdmin, DATEADD(DAY,   -7, @Now)),
+    (@Item7,  6249.00, DATEADD(DAY,   -7, @Today), @UserAdmin, DATEADD(DAY,   -7, @Now)),
+    (@Item8,  1550.00, DATEADD(DAY,   -7, @Today), @UserAdmin, DATEADD(DAY,   -7, @Now)),
+    (@Item9,  1570.00, DATEADD(DAY,   -7, @Today), @UserAdmin, DATEADD(DAY,   -7, @Now)),
+    (@Item10, 4999.00, DATEADD(DAY,   -7, @Today), @UserAdmin, DATEADD(DAY,   -7, @Now)),
+    (@Item11,   48.00, DATEADD(DAY,   -7, @Today), @UserAdmin, DATEADD(DAY,   -7, @Now)),
+    (@Item12,   54.00, DATEADD(DAY,   -7, @Today), @UserAdmin, DATEADD(DAY,   -7, @Now));
 
-DECLARE @Price1Old INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item1 AND PricePerKg = 62.50);
-DECLARE @Price2Old INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item2 AND PricePerKg = 66.00);
-DECLARE @Price3Old INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item3 AND PricePerKg = 71.00);
-DECLARE @Price5Old INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item5 AND PricePerKg = 76.50);
+DECLARE @Price1Old  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item1  AND UnitPrice = 1560.00);
+DECLARE @Price2Old  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item2  AND UnitPrice = 4180.00);
+DECLARE @Price3Old  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item3  AND UnitPrice = 1140.00);
+DECLARE @Price6Old  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item6  AND UnitPrice = 1995.00);
+DECLARE @Price7Old  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item7  AND UnitPrice = 6050.00);
 
-DECLARE @Price1Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item1  AND PricePerKg = 65.00);
-DECLARE @Price2Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item2  AND PricePerKg = 68.50);
-DECLARE @Price4Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item4  AND PricePerKg = 78.00);
-DECLARE @Price5Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item5  AND PricePerKg = 80.00);
-DECLARE @Price6Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item6  AND PricePerKg = 82.50);
-DECLARE @Price7Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item7  AND PricePerKg = 64.00);
-DECLARE @Price8Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item8  AND PricePerKg = 67.50);
-DECLARE @Price9Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item9  AND PricePerKg = 58.00);
-DECLARE @Price10Cur INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item10 AND PricePerKg = 95.00);
+DECLARE @Price1Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item1  AND UnitPrice = 1630.00);
+DECLARE @Price2Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item2  AND UnitPrice = 4320.00);
+DECLARE @Price3Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item3  AND UnitPrice = 1198.00);
+DECLARE @Price4Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item4  AND UnitPrice = 3250.00);
+DECLARE @Price5Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item5  AND UnitPrice = 1540.00);
+DECLARE @Price6Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item6  AND UnitPrice = 2095.00);
+DECLARE @Price7Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item7  AND UnitPrice = 6249.00);
+DECLARE @Price8Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item8  AND UnitPrice = 1550.00);
+DECLARE @Price9Cur  INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item9  AND UnitPrice = 1570.00);
+DECLARE @Price10Cur INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item10 AND UnitPrice = 4999.00);
+DECLARE @Price11Cur INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item11 AND UnitPrice =   48.00);
+DECLARE @Price12Cur INT = (SELECT PriceID FROM dbo.PriceList WHERE ItemID = @Item12 AND UnitPrice =   54.00);
 
 -- ----------------------------------------------------------------------------
--- 7.6 Seed Customers (6 Philippine Construction & Steel Trading Clients)
--- Covers CreditTermDays 0, 15, 30, 60 and IsVATExempt = 1 (PEZA)
+-- 7.6 Seed Customers (7 Philippine Clients: Hardware, Contractors, Government VAT-Exempt, Individual Buyer)
+-- Demonstrates NULL CreditLimit ("No Fixed Limit" per V18) & optional limits + VAT-Exempt Government (V10)
 -- ----------------------------------------------------------------------------
 INSERT INTO dbo.Customer (CustomerCode, CustomerName, ContactPerson, ContactNumber, Email, [Address], TIN, CreditTermDays, CreditLimit, IsVATExempt, IsActive)
 VALUES
-    (N'CUST-0001', N'Valenzuela Metro Hardware & Steel Trading',  N'Arnel P. Bautista',    N'+63 917 512 4081', N'purchasing@valenzuelametro.ph',  N'88 MacArthur Hwy, Karuhatan, Valenzuela City',        N'214-882-310-000',  0,       0.00, 0, 1),
-    (N'CUST-0002', N'NorthLuzon Builders & Industrial Corp.',     N'Engr. Ramon T. Aquino',N'+63 917 624 8819', N'procurement@northluzonbuild.ph', N'Lot 14 Sterling Industrial Park, Meycauayan, Bulacan', N'402-119-745-000', 15,  750000.00, 0, 1),
-    (N'CUST-0003', N'Sta. Maria Steel Fabricators Inc.',          N'Teresita L. Navarro',  N'+63 918 335 7920', N'ap@stamariasteelfab.ph',         N'Brgy. Pulong Buhangin, Sta. Maria, Bulacan',           N'319-554-608-000', 30, 1500000.00, 0, 1),
-    (N'CUST-0004', N'Caloocan Infrastructure & Piping Corp.',     N'Victorino G. Delos Reyes', N'+63 917 801 4456', N'finance@caloocanpiping.ph',  N'421 Rizal Ave Ext, Grace Park, Caloocan City',         N'198-741-223-000', 30, 2000000.00, 0, 1),
-    (N'CUST-0005', N'Clark EcoZone Manufacturing & Export Corp.', N'Grace Anne C. Lim',    N'+63 917 944 1205', N'supplychain@clarkecozone.ph',    N'Bldg 7 Clark Freeport Zone, Pampanga (PEZA Reg.)',     N'512-630-889-000', 60, 3000000.00, 1, 1),
-    (N'CUST-0006', N'Quezon City Prime Contractors Inc.',         N'Engr. Eduardo S. Tan', N'+63 917 770 3314', N'billing@qcprimecontractors.ph',  N'115 Mindanao Ave, Project 6, Quezon City',             N'275-409-512-000', 60, 2500000.00, 0, 1);
+    (N'CUST-0001', N'Valenzuela Metro Hardware & Steel Trading',          N'Arnel P. Bautista',         N'+63 917 512 4081', N'purchasing@valenzuelametro.ph',  N'88 MacArthur Hwy, Karuhatan, Valenzuela City',           N'214-882-310-000',  0,       NULL, 0, 1),
+    (N'CUST-0002', N'NorthLuzon Builders & Industrial Corp.',             N'Engr. Ramon T. Aquino',     N'+63 917 624 8819', N'procurement@northluzonbuild.ph', N'Lot 14 Sterling Industrial Park, Meycauayan, Bulacan',   N'402-119-745-000', 15, 1000000.00, 0, 1),
+    (N'CUST-0003', N'Sta. Maria Steel & Hardware Supply Inc.',            N'Teresita L. Navarro',       N'+63 918 335 7920', N'ap@stamariasteelsupply.ph',      N'Brgy. Pulong Buhangin, Sta. Maria, Bulacan',             N'319-554-608-000', 30,       NULL, 0, 1),
+    (N'CUST-0004', N'Caloocan Infrastructure & Piping Corp.',             N'Victorino G. Delos Reyes',  N'+63 917 801 4456', N'finance@caloocanpiping.ph',      N'421 Rizal Ave Ext, Grace Park, Caloocan City',           N'198-741-223-000', 30, 2500000.00, 0, 1),
+    (N'CUST-0005', N'DPWH Region III — Bulacan Flood Control Project',    N'Engr. Lourdes M. Pascual',  N'+63 917 944 1205', N'procurement@dpwh-r3bulacan.gov.ph', N'Tikay, Malolos City, Bulacan (Gov. VAT-Exempt)',      N'000-708-412-000', 60,       NULL, 1, 1),
+    (N'CUST-0006', N'Quezon City Prime Contractors Inc.',                 N'Engr. Eduardo S. Tan',      N'+63 917 770 3314', N'billing@qcprimecontractors.ph',  N'115 Mindanao Ave, Project 6, Quezon City',               N'275-409-512-000', 60, 3000000.00, 0, 1),
+    (N'CUST-0007', N'Engr. Mateo C. Soriano (Individual Buyer)',          N'Mateo C. Soriano',          N'+63 917 402 8891', N'mateo.soriano@gmail.com',        N'24 Maysan Rd, Brgy. Maysan, Valenzuela City',            N'451-320-118-000',  0,       NULL, 0, 1);
 
 DECLARE @Cust1 INT = (SELECT CustomerID FROM dbo.Customer WHERE CustomerCode = N'CUST-0001');
 DECLARE @Cust2 INT = (SELECT CustomerID FROM dbo.Customer WHERE CustomerCode = N'CUST-0002');
@@ -1812,29 +2012,33 @@ DECLARE @Cust3 INT = (SELECT CustomerID FROM dbo.Customer WHERE CustomerCode = N
 DECLARE @Cust4 INT = (SELECT CustomerID FROM dbo.Customer WHERE CustomerCode = N'CUST-0004');
 DECLARE @Cust5 INT = (SELECT CustomerID FROM dbo.Customer WHERE CustomerCode = N'CUST-0005');
 DECLARE @Cust6 INT = (SELECT CustomerID FROM dbo.Customer WHERE CustomerCode = N'CUST-0006');
+DECLARE @Cust7 INT = (SELECT CustomerID FROM dbo.Customer WHERE CustomerCode = N'CUST-0007');
 
 -- ----------------------------------------------------------------------------
--- 7.7 Seed StockBatches (14 Batches) & Initial Stock-In Movements (Multi-Row)
--- Triggers trg_InventoryMovement_UpdateStock in set-based mode to set StockKg
+-- 7.7 Seed StockBatches (17 Batches across 12 Items) & Initial Stock-In Movements
+-- Triggers trg_InventoryMovement_UpdateStock in set-based mode to set StockQty
 -- ----------------------------------------------------------------------------
 INSERT INTO dbo.StockBatch (ItemID, BatchNo, SourceType, QuantityKg, RemainingKg, DateRecorded)
 VALUES
-    (@Item1,  N'B-2026-0001', N'Produced', 3000.000, 3000.000, DATEADD(DAY, -150, @Now)),
-    (@Item1,  N'B-2026-0002', N'Produced', 4500.000, 4500.000, DATEADD(DAY,  -45, @Now)),
-    (@Item2,  N'B-2026-0003', N'Produced', 3500.000, 3500.000, DATEADD(DAY, -145, @Now)),
-    (@Item2,  N'B-2026-0004', N'Produced', 5000.000, 5000.000, DATEADD(DAY,  -40, @Now)),
-    (@Item3,  N'B-2026-0005', N'Received', 6000.000, 6000.000, DATEADD(DAY, -140, @Now)),
-    (@Item4,  N'B-2026-0006', N'Received', 2200.000, 2200.000, DATEADD(DAY, -110, @Now)),
-    (@Item5,  N'B-2026-0007', N'Produced', 2500.000, 2500.000, DATEADD(DAY, -105, @Now)),
-    (@Item5,  N'B-2026-0008', N'Produced', 3500.000, 3500.000, DATEADD(DAY,  -30, @Now)),
-    (@Item6,  N'B-2026-0009', N'Received', 5500.000, 5500.000, DATEADD(DAY,  -95, @Now)),
-    (@Item7,  N'B-2026-0010', N'Produced', 4800.000, 4800.000, DATEADD(DAY,  -90, @Now)),
-    (@Item8,  N'B-2026-0011', N'Produced', 5200.000, 5200.000, DATEADD(DAY,  -85, @Now)),
-    (@Item9,  N'B-2026-0012', N'Received', 3600.000, 3600.000, DATEADD(DAY,  -80, @Now)),
-    (@Item10, N'B-2026-0013', N'Received', 1100.000, 1100.000, DATEADD(DAY,  -75, @Now)),
-    (@Item1,  N'B-2026-0014', N'Received', 2000.000, 2000.000, DATEADD(DAY,  -10, @Now));
+    (@Item1,  N'B-2026-0001', N'Produced',  120.000,  120.000, DATEADD(DAY, -150, @Now)),
+    (@Item1,  N'B-2026-0002', N'Produced',  180.000,  180.000, DATEADD(DAY,  -45, @Now)),
+    (@Item2,  N'B-2026-0003', N'Produced',   80.000,   80.000, DATEADD(DAY, -145, @Now)),
+    (@Item2,  N'B-2026-0004', N'Produced',  120.000,  120.000, DATEADD(DAY,  -40, @Now)),
+    (@Item3,  N'B-2026-0005', N'Produced',  250.000,  250.000, DATEADD(DAY, -140, @Now)),
+    (@Item4,  N'B-2026-0006', N'Produced',  160.000,  160.000, DATEADD(DAY, -110, @Now)),
+    (@Item5,  N'B-2026-0007', N'Produced',  120.000,  120.000, DATEADD(DAY, -105, @Now)),
+    (@Item6,  N'B-2026-0008', N'Produced',  150.000,  150.000, DATEADD(DAY, -100, @Now)),
+    (@Item6,  N'B-2026-0009', N'Produced',  150.000,  150.000, DATEADD(DAY,  -30, @Now)),
+    (@Item7,  N'B-2026-0010', N'Produced',  120.000,  120.000, DATEADD(DAY,  -95, @Now)),
+    (@Item8,  N'B-2026-0011', N'Produced',  220.000,  220.000, DATEADD(DAY,  -90, @Now)),
+    (@Item9,  N'B-2026-0012', N'Produced',  180.000,  180.000, DATEADD(DAY,  -85, @Now)),
+    (@Item10, N'B-2026-0013', N'Produced',  110.000,  110.000, DATEADD(DAY,  -80, @Now)),
+    (@Item11, N'B-2026-0014', N'Received', 1800.000, 1800.000, DATEADD(DAY,  -75, @Now)),
+    (@Item1,  N'B-2026-0015', N'Produced',  100.000,  100.000, DATEADD(DAY,  -10, @Now)),
+    (@Item11, N'B-2026-0016', N'Produced', 1200.000, 1200.000, DATEADD(DAY,  -25, @Now)),
+    (@Item12, N'B-2026-0017', N'Produced',  680.000,  680.000, DATEADD(DAY,  -60, @Now));
 
--- Single set-based multi-row insert populates SteelItem.StockKg cleanly
+-- Single set-based multi-row insert populates SteelItem.StockQty cleanly
 INSERT INTO dbo.InventoryMovement (ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy, MovedAt)
 SELECT
     b.ItemID,
@@ -1850,217 +2054,233 @@ SELECT
     b.DateRecorded
 FROM dbo.StockBatch AS b;
 
--- Realistic negative stock adjustment on B-2026-0012 (keeps StockKg == SUM(RemainingKg))
-DECLARE @Batch12 INT = (SELECT BatchID FROM dbo.StockBatch WHERE BatchNo = N'B-2026-0012');
+-- Realistic negative stock adjustment on B-2026-0014 (keeps StockQty == SUM(RemainingKg))
+DECLARE @Batch14 INT = (SELECT BatchID FROM dbo.StockBatch WHERE BatchNo = N'B-2026-0014');
 UPDATE dbo.StockBatch
-SET RemainingKg = RemainingKg - 25.000
-WHERE BatchID = @Batch12;
+SET RemainingKg = RemainingKg - 45.500
+WHERE BatchID = @Batch14;
 
 INSERT INTO dbo.InventoryMovement (ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy, MovedAt)
-VALUES (@Item9, @Batch12, N'Adjust', -25.000, N'Physical cycle count reconciliation - edge trim scrap variance', N'ADJ-2026-0001', @UserWarehouse, DATEADD(DAY, -20, @Now));
+VALUES (@Item11, @Batch14, N'Adjust', -45.500, N'Physical cycle count reconciliation - scrap yard weighbridge variance', N'ADJ-2026-0001', @UserWarehouse, DATEADD(DAY, -20, @Now));
 DECLARE @AdjMov1 INT = SCOPE_IDENTITY();
 
 -- ----------------------------------------------------------------------------
 -- 7.8 Seed CustomerOrders, OrderItems, WarehouseReleases & ReleaseItems
--- Uses dbo.sp_DeductStockFIFO for all releases to exercise FIFO splitting & alerts
+-- Exercises FIFO splitting, DiscountPct (V5), Partial Deliveries (V15), & Alerts!
 -- ----------------------------------------------------------------------------
 DECLARE @PrimaryBatchID INT;
 
--- ORDER 1 (Invoiced -> INV-2026-0001, Paid with EWT)
+-- ORDER 1 (Invoiced -> INV-2026-0001 | Paid in Full via Bank Transfer + 1% EWT on Invoice)
 INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
 VALUES (N'ORD-2026-0001', @Cust3, DATEADD(DAY, -62, @Today), N'Delivery', N'Invoiced', @UserBilling, DATEADD(DAY, -60, @Now));
 DECLARE @Ord1 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
-VALUES (@Ord1, @Item1, 2000.000, @Price1Old, @UserBilling);
+INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
+VALUES (@Ord1, @Item1, 100.000, 0.00, @Price1Old, @UserBilling);
 DECLARE @OI1_1 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.WarehouseRelease (OrderID, ReleaseDate, DeliveryReceiptNo, ReleasedBy)
 VALUES (@Ord1, DATEADD(DAY, -61, @Now), N'DR-2026-0001', @UserWarehouse);
 DECLARE @Rel1 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item1, 2000.000, N'Release', N'DR-2026-0001', @UserWarehouse, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item1, 100.000, N'Release', N'DR-2026-0001', @UserWarehouse, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
-VALUES (@Rel1, @OI1_1, @PrimaryBatchID, 2000.000, 2000.000, 2000.000, 0);
+VALUES (@Rel1, @OI1_1, @PrimaryBatchID, 100.000, 100.000, 100.000, 0);
 DECLARE @RI1_1 INT = SCOPE_IDENTITY();
 
--- ORDER 2 (Invoiced -> INV-2026-0002, Overdue 108d [90+ Days]; demonstrates FIFO multi-batch split!)
+-- ORDER 2 (Invoiced -> INV-2026-0002 | Overdue 109d [90+ Days]; 5% Negotiated Discount; FIFO Multi-Batch Split!)
 INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
 VALUES (N'ORD-2026-0002', @Cust4, DATEADD(DAY, -140, @Today), N'Delivery', N'Invoiced', @UserBilling, DATEADD(DAY, -138, @Now));
 DECLARE @Ord2 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
-VALUES (@Ord2, @Item1, 1500.000, @Price1Old, @UserBilling);
+INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
+VALUES (@Ord2, @Item1, 60.000, 5.00, @Price1Old, @UserBilling);
 DECLARE @OI2_1 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
-VALUES (@Ord2, @Item2, 1000.000, @Price2Old, @UserBilling);
+INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
+VALUES (@Ord2, @Item2, 30.000, 0.00, @Price2Old, @UserBilling);
 DECLARE @OI2_2 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.WarehouseRelease (OrderID, ReleaseDate, DeliveryReceiptNo, ReleasedBy)
 VALUES (@Ord2, DATEADD(DAY, -139, @Now), N'DR-2026-0002', @UserWarehouse);
 DECLARE @Rel2 INT = SCOPE_IDENTITY();
 
--- Splits across B-2026-0001 (1,000 kg -> depleted) and B-2026-0002 (500 kg)
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item1, 1500.000, N'Release', N'DR-2026-0002', @UserWarehouse, @PrimaryBatchID OUTPUT;
+-- Splits across B-2026-0001 (20 pcs -> depleted) and B-2026-0002 (40 pcs -> 140 remaining)
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item1, 60.000, N'Release', N'DR-2026-0002', @UserWarehouse, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
-VALUES (@Rel2, @OI2_1, @PrimaryBatchID, 1500.000, 1500.000, 1500.000, 0);
+VALUES (@Rel2, @OI2_1, @PrimaryBatchID, 60.000, 60.000, 60.000, 0);
 DECLARE @RI2_1 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item2, 1000.000, N'Release', N'DR-2026-0002', @UserWarehouse, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item2, 30.000, N'Release', N'DR-2026-0002', @UserWarehouse, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
-VALUES (@Rel2, @OI2_2, @PrimaryBatchID, 1000.000, 1000.000, 1000.000, 0);
+VALUES (@Rel2, @OI2_2, @PrimaryBatchID, 30.000, 30.000, 30.000, 0);
 DECLARE @RI2_2 INT = SCOPE_IDENTITY();
 
--- ORDER 3 (Invoiced -> INV-2026-0003, VAT-Exempt PEZA, Overdue 73d [61-90 Days], Resolved Dispute + Credit Memo)
+-- ORDER 3 (Invoiced -> INV-2026-0003 | Government VAT-Exempt [V10], 1% EWT, Overdue 74d [61-90 Days], Resolved Dispute + Credit Memo)
 INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
 VALUES (N'ORD-2026-0003', @Cust5, DATEADD(DAY, -135, @Today), N'Delivery', N'Invoiced', @UserBilling, DATEADD(DAY, -133, @Now));
 DECLARE @Ord3 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
-VALUES (@Ord3, @Item3, 2000.000, @Price3Old, @UserBilling);
+INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
+VALUES (@Ord3, @Item7, 40.000, 0.00, @Price7Old, @UserBilling);
 DECLARE @OI3_1 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.WarehouseRelease (OrderID, ReleaseDate, DeliveryReceiptNo, ReleasedBy)
 VALUES (@Ord3, DATEADD(DAY, -134, @Now), N'DR-2026-0003', @UserWarehouse);
 DECLARE @Rel3 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item3, 2000.000, N'Release', N'DR-2026-0003', @UserWarehouse, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item7, 40.000, N'Release', N'DR-2026-0003', @UserWarehouse, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
-VALUES (@Rel3, @OI3_1, @PrimaryBatchID, 2000.000, 2000.000, 2000.000, 0);
+VALUES (@Rel3, @OI3_1, @PrimaryBatchID, 40.000, 40.000, 40.000, 0);
 DECLARE @RI3_1 INT = SCOPE_IDENTITY();
 
--- ORDER 4 (Invoiced -> INV-2026-0004, Overdue 44d [31-60 Days], Open Dispute)
+-- ORDER 4 (Invoiced -> INV-2026-0004 | Overdue 45d [31-60 Days], 2% Discount, Open Price Dispute)
 INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
 VALUES (N'ORD-2026-0004', @Cust3, DATEADD(DAY, -76, @Today), N'Delivery', N'Invoiced', @UserBilling, DATEADD(DAY, -74, @Now));
 DECLARE @Ord4 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
-VALUES (@Ord4, @Item5, 1200.000, @Price5Old, @UserBilling);
+INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
+VALUES (@Ord4, @Item6, 60.000, 2.00, @Price6Old, @UserBilling);
 DECLARE @OI4_1 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
-VALUES (@Ord4, @Item7, 800.000, @Price7Cur, @UserBilling);
+INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
+VALUES (@Ord4, @Item3, 50.000, 0.00, @Price3Old, @UserBilling);
 DECLARE @OI4_2 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.WarehouseRelease (OrderID, ReleaseDate, DeliveryReceiptNo, ReleasedBy)
 VALUES (@Ord4, DATEADD(DAY, -75, @Now), N'DR-2026-0004', @UserWarehouse);
 DECLARE @Rel4 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item5, 1200.000, N'Release', N'DR-2026-0004', @UserWarehouse, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item6, 60.000, N'Release', N'DR-2026-0004', @UserWarehouse, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
-VALUES (@Rel4, @OI4_1, @PrimaryBatchID, 1200.000, 1200.000, 1200.000, 0);
+VALUES (@Rel4, @OI4_1, @PrimaryBatchID, 60.000, 60.000, 60.000, 0);
 DECLARE @RI4_1 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item7, 800.000, N'Release', N'DR-2026-0004', @UserWarehouse, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item3, 50.000, N'Release', N'DR-2026-0004', @UserWarehouse, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
-VALUES (@Rel4, @OI4_2, @PrimaryBatchID, 800.000, 800.000, 800.000, 0);
+VALUES (@Rel4, @OI4_2, @PrimaryBatchID, 50.000, 50.000, 50.000, 0);
 DECLARE @RI4_2 INT = SCOPE_IDENTITY();
 
--- ORDER 5 (Invoiced -> INV-2026-0005, Overdue 12d [1-30 Days], Debit Memo; drops GIP-015-S40 to LowStock!)
+-- ORDER 5 (Invoiced -> INV-2026-0005 | Overdue 13d [1-30 Days], Debit Memo; drops GI-LG-015-S40 to LowStock #1 in pcs!)
 INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
 VALUES (N'ORD-2026-0005', @Cust2, DATEADD(DAY, -29, @Today), N'Pickup', N'Invoiced', @UserBilling, DATEADD(DAY, -27, @Now));
 DECLARE @Ord5 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
-VALUES (@Ord5, @Item4, 950.000, @Price4Cur, @UserBilling);
+INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
+VALUES (@Ord5, @Item5, 65.000, 0.00, @Price5Cur, @UserBilling);
 DECLARE @OI5_1 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.WarehouseRelease (OrderID, ReleaseDate, DeliveryReceiptNo, ReleasedBy)
 VALUES (@Ord5, DATEADD(DAY, -28, @Now), N'DR-2026-0005', @UserWarehouse);
 DECLARE @Rel5 INT = SCOPE_IDENTITY();
 
--- Deducts 950 kg from B-2026-0006 (2,200 -> 1,250 kg <= 1,500 kg reorder => triggers LowStock notification #1!)
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item4, 950.000, N'Release', N'DR-2026-0005', @UserWarehouse, @PrimaryBatchID OUTPUT;
+-- Deducts 65 pcs from B-2026-0007 (120 -> 55 pcs <= 80 pcs reorder => triggers LowStock notification #1 in pcs!)
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item5, 65.000, N'Release', N'DR-2026-0005', @UserWarehouse, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
-VALUES (@Rel5, @OI5_1, @PrimaryBatchID, 950.000, 950.000, 950.000, 0);
+VALUES (@Rel5, @OI5_1, @PrimaryBatchID, 65.000, 65.000, 65.000, 0);
 DECLARE @RI5_1 INT = SCOPE_IDENTITY();
 
--- ORDER 6 (Invoiced -> INV-2026-0006, Current, Partially Paid with EWT)
+-- ORDER 6 (Confirmed — PARTIAL DELIVERY DEMO [V15]: TWO WarehouseReleases on ONE Order!)
+--   DR #1 (DR-2026-0006A): Already invoiced as INV-2026-0006 (Current, Partially Paid + 1% EWT)
+--   DR #2 (DR-2026-0006B): Verified & READY to invoice as a 2nd Sales Invoice on ORD-2026-0006!
 INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
-VALUES (N'ORD-2026-0006', @Cust6, DATEADD(DAY, -17, @Today), N'Delivery', N'Invoiced', @UserBilling, DATEADD(DAY, -15, @Now));
+VALUES (N'ORD-2026-0006', @Cust6, DATEADD(DAY, -17, @Today), N'Delivery', N'Confirmed', @UserBilling, DATEADD(DAY, -15, @Now));
 DECLARE @Ord6 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
-VALUES (@Ord6, @Item6, 1200.000, @Price6Cur, @UserBilling);
+INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
+VALUES (@Ord6, @Item8, 80.000, 3.00, @Price8Cur, @UserBilling);
 DECLARE @OI6_1 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
-VALUES (@Ord6, @Item8, 1000.000, @Price8Cur, @UserBilling);
+INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
+VALUES (@Ord6, @Item10, 40.000, 3.00, @Price10Cur, @UserBilling);
 DECLARE @OI6_2 INT = SCOPE_IDENTITY();
 
+-- Partial Delivery Release #1 (DR-2026-0006A -> Invoiced as INV-2026-0006)
 INSERT INTO dbo.WarehouseRelease (OrderID, ReleaseDate, DeliveryReceiptNo, ReleasedBy)
-VALUES (@Ord6, DATEADD(DAY, -16, @Now), N'DR-2026-0006', @UserWarehouse);
-DECLARE @Rel6 INT = SCOPE_IDENTITY();
+VALUES (@Ord6, DATEADD(DAY, -16, @Now), N'DR-2026-0006A', @UserWarehouse);
+DECLARE @Rel6A INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item6, 1200.000, N'Release', N'DR-2026-0006', @UserWarehouse, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item8, 50.000, N'Release', N'DR-2026-0006A', @UserWarehouse, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
-VALUES (@Rel6, @OI6_1, @PrimaryBatchID, 1200.000, 1200.000, 1200.000, 0);
-DECLARE @RI6_1 INT = SCOPE_IDENTITY();
+VALUES (@Rel6A, @OI6_1, @PrimaryBatchID, 50.000, 50.000, 50.000, 0);
+DECLARE @RI6A_1 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item8, 1000.000, N'Release', N'DR-2026-0006', @UserWarehouse, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item10, 20.000, N'Release', N'DR-2026-0006A', @UserWarehouse, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
-VALUES (@Rel6, @OI6_2, @PrimaryBatchID, 1000.000, 1000.000, 1000.000, 0);
-DECLARE @RI6_2 INT = SCOPE_IDENTITY();
+VALUES (@Rel6A, @OI6_2, @PrimaryBatchID, 20.000, 20.000, 20.000, 0);
+DECLARE @RI6A_2 INT = SCOPE_IDENTITY();
 
--- ORDER 7 (Confirmed — Ready for Invoice Generation)
+-- Partial Delivery Release #2 (DR-2026-0006B -> Verified & Ready to Invoice!)
+INSERT INTO dbo.WarehouseRelease (OrderID, ReleaseDate, DeliveryReceiptNo, ReleasedBy)
+VALUES (@Ord6, DATEADD(DAY, -3, @Now), N'DR-2026-0006B', @UserWarehouse);
+DECLARE @Rel6B INT = SCOPE_IDENTITY();
+
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item8, 30.000, N'Release', N'DR-2026-0006B', @UserWarehouse, @PrimaryBatchID OUTPUT;
+INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
+VALUES (@Rel6B, @OI6_1, @PrimaryBatchID, 30.000, 30.000, 30.000, 0);
+
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item10, 20.000, N'Release', N'DR-2026-0006B', @UserWarehouse, @PrimaryBatchID OUTPUT;
+INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
+VALUES (@Rel6B, @OI6_2, @PrimaryBatchID, 20.000, 20.000, 20.000, 0);
+
+-- ORDER 7 (Confirmed — Verified & Ready for Invoice Generation)
 INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
 VALUES (N'ORD-2026-0007', @Cust4, DATEADD(DAY, -4, @Today), N'Delivery', N'Confirmed', @UserBilling, DATEADD(DAY, -2, @Now));
 DECLARE @Ord7 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
-VALUES (@Ord7, @Item2, 1200.000, @Price2Cur, @UserBilling);
+INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
+VALUES (@Ord7, @Item4, 35.000, 2.50, @Price4Cur, @UserBilling);
 DECLARE @OI7_1 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.WarehouseRelease (OrderID, ReleaseDate, DeliveryReceiptNo, ReleasedBy)
 VALUES (@Ord7, DATEADD(DAY, -3, @Now), N'DR-2026-0007', @UserWarehouse);
 DECLARE @Rel7 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item2, 1200.000, N'Release', N'DR-2026-0007', @UserWarehouse, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item4, 35.000, N'Release', N'DR-2026-0007', @UserWarehouse, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
-VALUES (@Rel7, @OI7_1, @PrimaryBatchID, 1200.000, 1200.000, 1200.000, 0);
+VALUES (@Rel7, @OI7_1, @PrimaryBatchID, 35.000, 35.000, 35.000, 0);
 
--- ORDER 8 (Verified — Weights Verified, Awaiting Billing Confirmation)
+-- ORDER 8 (Verified — Kg Scrap Order Verified, Awaiting Billing Confirmation)
 INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
 VALUES (N'ORD-2026-0008', @Cust6, DATEADD(DAY, -3, @Today), N'Pickup', N'Verified', @UserBilling, NULL);
 DECLARE @Ord8 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
-VALUES (@Ord8, @Item9, 600.000, @Price9Cur, @UserBilling);
+INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
+VALUES (@Ord8, @Item11, 450.000, 0.00, @Price11Cur, @UserBilling);
 DECLARE @OI8_1 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.WarehouseRelease (OrderID, ReleaseDate, DeliveryReceiptNo, ReleasedBy)
 VALUES (@Ord8, DATEADD(DAY, -2, @Now), N'DR-2026-0008', @UserWarehouse);
 DECLARE @Rel8 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item9, 600.000, N'Release', N'DR-2026-0008', @UserWarehouse, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item11, 450.000, N'Release', N'DR-2026-0008', @UserWarehouse, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
-VALUES (@Rel8, @OI8_1, @PrimaryBatchID, 600.000, 600.000, 600.000, 0);
+VALUES (@Rel8, @OI8_1, @PrimaryBatchID, 450.000, 450.000, 450.000, 0);
 
--- ORDER 9 (Released — FLAGGED WEIGHT MISMATCH + WeightMismatch Notification!)
+-- ORDER 9 (Released — FLAGGED QUANTITY MISMATCH + WeightMismatch Notification for Billing Clerk!)
 INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
 VALUES (N'ORD-2026-0009', @Cust2, DATEADD(DAY, -2, @Today), N'Delivery', N'Released', @UserBilling, NULL);
 DECLARE @Ord9 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
-VALUES (@Ord9, @Item5, 1000.000, @Price5Cur, @UserBilling);
+INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
+VALUES (@Ord9, @Item6, 40.000, 0.00, @Price6Cur, @UserBilling);
 DECLARE @OI9_1 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.WarehouseRelease (OrderID, ReleaseDate, DeliveryReceiptNo, ReleasedBy)
 VALUES (@Ord9, DATEADD(DAY, -1, @Now), N'DR-2026-0009', @UserWarehouse);
 DECLARE @Rel9 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item5, 1020.000, N'Release', N'DR-2026-0009', @UserWarehouse, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item6, 42.000, N'Release', N'DR-2026-0009', @UserWarehouse, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, DeliveryReceiptKg, VerifiedKg, IsFlagged)
-VALUES (@Rel9, @OI9_1, @PrimaryBatchID, 1020.000, 985.500, NULL, 1);
+VALUES (@Rel9, @OI9_1, @PrimaryBatchID, 42.000, 40.000, NULL, 1);
 
 INSERT INTO dbo.[Notification] (RoleID, NotificationType, ItemID, ReleaseID, [Message], IsRead, CreatedAt)
 VALUES (
     @RoleBilling,
     N'WeightMismatch',
-    @Item5,
+    @Item6,
     @Rel9,
-    N'Weight mismatch flagged on DR-2026-0009 (ORD-2026-0009): Reported 1,020.000 kg vs Delivery Receipt 985.500 kg (-34.500 kg variance) for GIP-020-S40.',
+    N'Quantity mismatch flagged on DR-2026-0009 (ORD-2026-0009): Reported 42 pcs vs Delivery Receipt 40 pcs (-2 pcs variance) for GI-LG-020-S40.',
     0,
     DATEADD(HOUR, -18, @Now)
 );
@@ -2070,144 +2290,156 @@ INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, 
 VALUES (N'ORD-2026-0010', @Cust3, @Today, N'Delivery', N'Pending', @UserBilling, NULL);
 DECLARE @Ord10 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
+INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
 VALUES
-    (@Ord10, @Item1, 1500.000, @Price1Cur, @UserBilling),
-    (@Ord10, @Item7,  500.000, @Price7Cur, @UserBilling);
+    (@Ord10, @Item1, 50.000, 3.00, @Price1Cur, @UserBilling),
+    (@Ord10, @Item9, 40.000, 0.00, @Price9Cur, @UserBilling);
 
 -- ----------------------------------------------------------------------------
--- 7.9 Seed POS Sales & SaleItems (1 Cash POS Sale + 1 Credit POS Sale)
+-- 7.9 Seed POS Sales & SaleItems (12% VAT-Inclusive; Piece Pipe + Kg Scrap + Credit POS)
 -- ----------------------------------------------------------------------------
 
--- SALE 1: Cash POS Sale (450 kg SPF-FL-040 => drops stock to 650 kg <= 800 kg => triggers LowStock #2!)
-INSERT INTO dbo.Sale (ReceiptNo, CustomerID, SaleDate, PaymentMethod, PaymentReference, Subtotal, VATRate, VATAmount, TotalAmount, AmountTendered, ChangeAmount, ProcessedBy)
-VALUES (N'POS-2026-0001', @Cust1, DATEADD(DAY, -6, @Now), N'Cash', NULL, 42750.00, 12.00, 5130.00, 47880.00, 48000.00, 120.00, @UserBilling);
+-- SALE 1: Cash POS Sale to Individual Buyer (10 pcs BI-HG-020-S40 @ 1,570.00 = 15,700.00 VAT-inc)
+INSERT INTO dbo.Sale (ReceiptNo, CustomerID, SaleDate, PaymentMethod, PaymentReference, Subtotal, VATRate, VATAmount, TotalAmount, WithholdingTax, AmountTendered, ChangeAmount, ProcessedBy)
+VALUES (N'POS-2026-0001', @Cust7, DATEADD(DAY, -8, @Now), N'Cash', NULL, 14017.86, 12.00, 1682.14, 15700.00, 0.00, 16000.00, 300.00, @UserBilling);
 DECLARE @Sale1 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item10, 450.000, N'Sale', N'POS-2026-0001', @UserBilling, @PrimaryBatchID OUTPUT;
-INSERT INTO dbo.SaleItem (SaleID, ItemID, BatchID, PriceID, WeightKg, PricePerKg, LineTotal)
-VALUES (@Sale1, @Item10, @PrimaryBatchID, @Price10Cur, 450.000, 95.00, 42750.00);
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item9, 10.000, N'Sale', N'POS-2026-0001', @UserBilling, @PrimaryBatchID OUTPUT;
+INSERT INTO dbo.SaleItem (SaleID, ItemID, BatchID, PriceID, WeightKg, UnitPrice, LineTotal)
+VALUES (@Sale1, @Item9, @PrimaryBatchID, @Price9Cur, 10.000, 1570.00, 15700.00);
 
--- SALE 2: Credit POS Sale (Linked to INV-2026-0007 via SaleID to demonstrate CK_Invoice_SourceXOR)
-INSERT INTO dbo.Sale (ReceiptNo, CustomerID, SaleDate, PaymentMethod, PaymentReference, Subtotal, VATRate, VATAmount, TotalAmount, AmountTendered, ChangeAmount, ProcessedBy)
-VALUES (N'POS-2026-0002', @Cust2, DATEADD(DAY, -5, @Now), N'Credit', N'CR-AUTH-2026-02', 52000.00, 12.00, 6240.00, 58240.00, NULL, NULL, @UserBilling);
+-- SALE 2: GCash/Maya POS Sale of Kg Scrap (350 kg SCR-GI-002 @ 54.00 = 18,900.00 VAT-inc)
+-- Drops SCR-GI-002 from 680.000 kg -> 330.000 kg <= 400.000 kg reorder => triggers LowStock #2 in kg!
+INSERT INTO dbo.Sale (ReceiptNo, CustomerID, SaleDate, PaymentMethod, PaymentReference, Subtotal, VATRate, VATAmount, TotalAmount, WithholdingTax, AmountTendered, ChangeAmount, ProcessedBy)
+VALUES (N'POS-2026-0002', @Cust1, DATEADD(DAY, -6, @Now), N'GCash/Maya', N'GCASH-2026-883412', 16875.00, 12.00, 2025.00, 18900.00, 0.00, 18900.00, 0.00, @UserBilling);
 DECLARE @Sale2 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item1, 800.000, N'Sale', N'POS-2026-0002', @UserBilling, @PrimaryBatchID OUTPUT;
-INSERT INTO dbo.SaleItem (SaleID, ItemID, BatchID, PriceID, WeightKg, PricePerKg, LineTotal)
-VALUES (@Sale2, @Item1, @PrimaryBatchID, @Price1Cur, 800.000, 65.00, 52000.00);
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item12, 350.000, N'Sale', N'POS-2026-0002', @UserBilling, @PrimaryBatchID OUTPUT;
+INSERT INTO dbo.SaleItem (SaleID, ItemID, BatchID, PriceID, WeightKg, UnitPrice, LineTotal)
+VALUES (@Sale2, @Item12, @PrimaryBatchID, @Price12Cur, 350.000, 54.00, 18900.00);
+
+-- SALE 3: Credit POS Sale (Mixed Piece + Kg Cart -> Linked to INV-2026-0007 via SaleID with 1% EWT!)
+-- 20 pcs GFT-020-S20 (32,600.00) + 200 kg SCR-BLK-001 (9,600.00) = 42,200.00 VAT-inc
+INSERT INTO dbo.Sale (ReceiptNo, CustomerID, SaleDate, PaymentMethod, PaymentReference, Subtotal, VATRate, VATAmount, TotalAmount, WithholdingTax, AmountTendered, ChangeAmount, ProcessedBy)
+VALUES (N'POS-2026-0003', @Cust2, DATEADD(DAY, -5, @Now), N'Credit', N'CR-AUTH-2026-03', 37678.57, 12.00, 4521.43, 42200.00, 376.79, NULL, NULL, @UserBilling);
+DECLARE @Sale3 INT = SCOPE_IDENTITY();
+
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item1, 20.000, N'Sale', N'POS-2026-0003', @UserBilling, @PrimaryBatchID OUTPUT;
+INSERT INTO dbo.SaleItem (SaleID, ItemID, BatchID, PriceID, WeightKg, UnitPrice, LineTotal)
+VALUES (@Sale3, @Item1, @PrimaryBatchID, @Price1Cur, 20.000, 1630.00, 32600.00);
+
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item11, 200.000, N'Sale', N'POS-2026-0003', @UserBilling, @PrimaryBatchID OUTPUT;
+INSERT INTO dbo.SaleItem (SaleID, ItemID, BatchID, PriceID, WeightKg, UnitPrice, LineTotal)
+VALUES (@Sale3, @Item11, @PrimaryBatchID, @Price11Cur, 200.000, 48.00, 9600.00);
 
 -- ----------------------------------------------------------------------------
--- 7.10 Seed Invoices, InvoiceLines & InvoiceCharges (7 Invoices, 100% Exact Math)
--- Covers Paid, Partially Paid, Unpaid, Overdue across all 5 aging buckets,
--- 12.00% VAT & 0.00% VAT-Exempt (VATAmount = ROUND((Subtotal + ChargesTotal) * VATRate / 100.0, 2)),
--- plus OrderID vs SaleID SourceXOR!
+-- 7.10 Seed Sales Invoices, InvoiceLines & Optional Charges (7 Invoices, 100% Exact v2 Math)
+-- 12% VAT-Inclusive (V8), 0% VAT-Exempt Government (V10), 1% EWT Goods on Invoice (V11),
+-- ReleaseID 1-to-1 per DR (V15), DueDate = DRDate + CreditTermDays (V16),
+-- plus OrderID+ReleaseID XOR SaleID!
 -- ----------------------------------------------------------------------------
 
--- INV-2026-0001 (Order 1 | Cust 3, 30d, 12.00% VAT | Paid via EWT + Bank Transfer)
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, SaleID, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, IssuedBy)
-VALUES (N'INV-2026-0001', @Cust3, @Ord1, NULL, DATEADD(DAY, -60, @Today), DATEADD(DAY, -30, @Today), 125000.00, 3500.00, 12.00, 15420.00, 143920.00, @UserBilling);
+-- INV-2026-0001 (Ord1 / DR-2026-0001 | Cust3, 30d, 12% VAT-Inc, 1% EWT | Paid)
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0001', @Cust3, @Ord1, @Rel1, NULL, DATEADD(DAY, -61, @Today), DATEADD(DAY, -60, @Today), DATEADD(DAY, -31, @Today), 139285.71, 0.00, 12.00, 16714.29, 156000.00, 1392.86, @UserBilling);
 DECLARE @Inv1 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, QuantityKg, PricePerKg, LineTotal)
-VALUES (@Inv1, @Item1, @RI1_1, @Price1Old, 2000.000, 62.50, 125000.00);
+INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
+VALUES (@Inv1, @Item1, @RI1_1, @Price1Old, 100.000, 1560.00, 156000.00);
 
-INSERT INTO dbo.InvoiceCharge (InvoiceID, ChargeType, [Description], Amount)
-VALUES (@Inv1, N'Delivery', N'Trucking delivery to Sta. Maria, Bulacan', 3500.00);
-
--- INV-2026-0002 (Order 2 | Cust 4, 30d, 12.00% VAT | Overdue 108d [90+ Days], partial Check payment)
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, SaleID, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, IssuedBy)
-VALUES (N'INV-2026-0002', @Cust4, @Ord2, NULL, DATEADD(DAY, -138, @Today), DATEADD(DAY, -108, @Today), 159750.00, 2250.00, 12.00, 19440.00, 181440.00, @UserBilling);
+-- INV-2026-0002 (Ord2 / DR-2026-0002 | Cust4, 30d, 12% VAT-Inc, 5% Discount on Line 1 | Overdue 109d [90+ Days])
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0002', @Cust4, @Ord2, @Rel2, NULL, DATEADD(DAY, -139, @Today), DATEADD(DAY, -138, @Today), DATEADD(DAY, -109, @Today), 193589.29, 2500.00, 12.00, 23230.71, 216820.00, 0.00, @UserBilling);
 DECLARE @Inv2 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, QuantityKg, PricePerKg, LineTotal)
+INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
 VALUES
-    (@Inv2, @Item1, @RI2_1, @Price1Old, 1500.000, 62.50, 93750.00),
-    (@Inv2, @Item2, @RI2_2, @Price2Old, 1000.000, 66.00, 66000.00);
+    (@Inv2, @Item1, @RI2_1, @Price1Old, 60.000, 1482.00,  88920.00),
+    (@Inv2, @Item2, @RI2_2, @Price2Old, 30.000, 4180.00, 125400.00);
 
 INSERT INTO dbo.InvoiceCharge (InvoiceID, ChargeType, [Description], Amount)
-VALUES (@Inv2, N'Handling', N'Overhead crane loading and steel strapping', 2250.00);
+VALUES (@Inv2, N'Handling', N'Overhead crane loading and steel bundle strapping', 2500.00);
 
--- INV-2026-0003 (Order 3 | Cust 5, 60d, 0.00% PEZA VAT-Exempt | Overdue 73d [61-90 Days], Resolved Dispute + Credit Memo)
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, SaleID, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, IssuedBy)
-VALUES (N'INV-2026-0003', @Cust5, @Ord3, NULL, DATEADD(DAY, -133, @Today), DATEADD(DAY, -73, @Today), 142000.00, 8000.00, 0.00, 0.00, 150000.00, @UserBilling);
+-- INV-2026-0003 (Ord3 / DR-2026-0003 | Cust5 DPWH Government 0% VAT-Exempt, 60d, 1% EWT | Overdue 74d [61-90 Days])
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0003', @Cust5, @Ord3, @Rel3, NULL, DATEADD(DAY, -134, @Today), DATEADD(DAY, -133, @Today), DATEADD(DAY, -74, @Today), 242000.00, 0.00, 0.00, 0.00, 242000.00, 2420.00, @UserBilling);
 DECLARE @Inv3 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, QuantityKg, PricePerKg, LineTotal)
-VALUES (@Inv3, @Item3, @RI3_1, @Price3Old, 2000.000, 71.00, 142000.00);
+INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
+VALUES (@Inv3, @Item7, @RI3_1, @Price7Old, 40.000, 6050.00, 242000.00);
 
-INSERT INTO dbo.InvoiceCharge (InvoiceID, ChargeType, [Description], Amount)
-VALUES (@Inv3, N'Delivery', N'Flatbed delivery to Clark Freeport Zone, Pampanga', 8000.00);
-
--- INV-2026-0004 (Order 4 | Cust 3, 30d, 12.00% VAT | Overdue 44d [31-60 Days], Open Price Dispute)
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, SaleID, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, IssuedBy)
-VALUES (N'INV-2026-0004', @Cust3, @Ord4, NULL, DATEADD(DAY, -74, @Today), DATEADD(DAY, -44, @Today), 143000.00, 2000.00, 12.00, 17400.00, 162400.00, @UserBilling);
+-- INV-2026-0004 (Ord4 / DR-2026-0004 | Cust3, 30d, 12% VAT-Inc, 2% Discount on Line 1 | Overdue 45d [31-60 Days], Open Dispute)
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0004', @Cust3, @Ord4, @Rel4, NULL, DATEADD(DAY, -75, @Today), DATEADD(DAY, -74, @Today), DATEADD(DAY, -45, @Today), 155630.36, 0.00, 12.00, 18675.64, 174306.00, 0.00, @UserBilling);
 DECLARE @Inv4 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, QuantityKg, PricePerKg, LineTotal)
+INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
 VALUES
-    (@Inv4, @Item5, @RI4_1, @Price5Old, 1200.000, 76.50, 91800.00),
-    (@Inv4, @Item7, @RI4_2, @Price7Cur,  800.000, 64.00, 51200.00);
+    (@Inv4, @Item6, @RI4_1, @Price6Old, 60.000, 1955.10, 117306.00),
+    (@Inv4, @Item3, @RI4_2, @Price3Old, 50.000, 1140.00,  57000.00);
 
-INSERT INTO dbo.InvoiceCharge (InvoiceID, ChargeType, [Description], Amount)
-VALUES (@Inv4, N'Delivery', N'Standard delivery to Sta. Maria fabrication yard', 2000.00);
-
--- INV-2026-0005 (Order 5 | Cust 2, 15d, 12.00% VAT | Overdue 12d [1-30 Days], Debit Memo)
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, SaleID, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, IssuedBy)
-VALUES (N'INV-2026-0005', @Cust2, @Ord5, NULL, DATEADD(DAY, -27, @Today), DATEADD(DAY, -12, @Today), 74100.00, 1900.00, 12.00, 9120.00, 85120.00, @UserBilling);
+-- INV-2026-0005 (Ord5 / DR-2026-0005 | Cust2, 15d, 12% VAT-Inc | Overdue 13d [1-30 Days], Debit Memo)
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0005', @Cust2, @Ord5, @Rel5, NULL, DATEADD(DAY, -28, @Today), DATEADD(DAY, -27, @Today), DATEADD(DAY, -13, @Today), 90982.14, 1800.00, 12.00, 10917.86, 101900.00, 0.00, @UserBilling);
 DECLARE @Inv5 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, QuantityKg, PricePerKg, LineTotal)
-VALUES (@Inv5, @Item4, @RI5_1, @Price4Cur, 950.000, 78.00, 74100.00);
+INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
+VALUES (@Inv5, @Item5, @RI5_1, @Price5Cur, 65.000, 1540.00, 100100.00);
 
 INSERT INTO dbo.InvoiceCharge (InvoiceID, ChargeType, [Description], Amount)
-VALUES (@Inv5, N'Service', N'Custom pipe end beveling and threading', 1900.00);
+VALUES (@Inv5, N'Service', N'Custom pipe end threading and beveling', 1800.00);
 
--- INV-2026-0006 (Order 6 | Cust 6, 60d, 12.00% VAT | Current, Partially Paid with EWT)
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, SaleID, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, IssuedBy)
-VALUES (N'INV-2026-0006', @Cust6, @Ord6, NULL, DATEADD(DAY, -15, @Today), DATEADD(DAY, 45, @Today), 166500.00, 4500.00, 12.00, 20520.00, 191520.00, @UserBilling);
+-- INV-2026-0006 (Ord6 / Partial DR #1 DR-2026-0006A | Cust6, 60d, 12% VAT-Inc, 3% Discount, 1% EWT | Current, Partially Paid)
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0006', @Cust6, @Ord6, @Rel6A, NULL, DATEADD(DAY, -16, @Today), DATEADD(DAY, -15, @Today), DATEADD(DAY, 44, @Today), 153710.36, 0.00, 12.00, 18445.24, 172155.60, 1537.10, @UserBilling);
 DECLARE @Inv6 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, QuantityKg, PricePerKg, LineTotal)
+INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
 VALUES
-    (@Inv6, @Item6, @RI6_1, @Price6Cur, 1200.000, 82.50, 99000.00),
-    (@Inv6, @Item8, @RI6_2, @Price8Cur, 1000.000, 67.50, 67500.00);
+    (@Inv6, @Item8,  @RI6A_1, @Price8Cur,  50.000, 1503.50, 75175.00),
+    (@Inv6, @Item10, @RI6A_2, @Price10Cur, 20.000, 4849.03, 96980.60);
 
-INSERT INTO dbo.InvoiceCharge (InvoiceID, ChargeType, [Description], Amount)
-VALUES (@Inv6, N'Delivery', N'10-wheeler flatbed delivery to Quezon City job site', 4500.00);
-
--- INV-2026-0007 (Sale 2 — Credit POS Sale | Cust 2, 15d, 12.00% VAT | Current, Unpaid; OrderID IS NULL!)
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, SaleID, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, IssuedBy)
-VALUES (N'INV-2026-0007', @Cust2, NULL, @Sale2, DATEADD(DAY, -5, @Today), DATEADD(DAY, 10, @Today), 52000.00, 0.00, 12.00, 6240.00, 58240.00, @UserBilling);
+-- INV-2026-0007 (Sale3 Credit POS Sale | Cust2, 15d, 12% VAT-Inc, 1% EWT | Current, Unpaid; OrderID & ReleaseID NULL!)
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0007', @Cust2, NULL, NULL, @Sale3, NULL, DATEADD(DAY, -5, @Today), DATEADD(DAY, 10, @Today), 37678.57, 0.00, 12.00, 4521.43, 42200.00, 376.79, @UserBilling);
 DECLARE @Inv7 INT = SCOPE_IDENTITY();
 
-INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, QuantityKg, PricePerKg, LineTotal)
-VALUES (@Inv7, @Item1, NULL, @Price1Cur, 800.000, 65.00, 52000.00);
+INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
+VALUES
+    (@Inv7, @Item1,  NULL, @Price1Cur,   20.000, 1630.00, 32600.00),
+    (@Inv7, @Item11, NULL, @Price11Cur, 200.000,   48.00,  9600.00);
 
 -- ----------------------------------------------------------------------------
--- 7.11 Seed Payments (Including BIR Form 2307 Expanded Withholding Tax / EWT)
+-- 7.11 Seed Payments Covering ALL 6 Client-Validated Payment Methods (V17, S4)
+-- Methods: Bank Transfer, Dated Check, PDC, GCash/Maya, Cash, Other
 -- ----------------------------------------------------------------------------
 INSERT INTO dbo.Payment (InvoiceID, PaymentDate, AmountReceived, WithholdingTax, PaymentMethod, ReferenceNo, RecordedBy)
 VALUES
-    -- Full settlement of INV-2026-0001 (142,635.00 cash + 1,285.00 1% EWT = 143,920.00)
-    (@Inv1, DATEADD(DAY,  -35, @Today), 142635.00, 1285.00, N'Bank Transfer', N'BDO-TR-88412 / BIR2307-0411', @UserAccounting),
-    -- Partial check payment against INV-2026-0002 (leaves 131,440.00 overdue 90+ days)
-    (@Inv2, DATEADD(DAY, -100, @Today),  50000.00,    0.00, N'Check',         N'MBTC-CHK-44102',              @UserAccounting),
-    -- Partial payment + 1% EWT against INV-2026-0006 (leaves 99,810.00 current)
-    (@Inv6, DATEADD(DAY,   -5, @Today),  90000.00, 1710.00, N'Bank Transfer', N'BPI-FT-99301 / BIR2307-0589', @UserAccounting);
+    -- 1. Bank Transfer: Full settlement of INV-2026-0001 (154,607.14 + 1,392.86 Invoice EWT = 156,000.00 -> Paid!)
+    (@Inv1, DATEADD(DAY,  -35, @Today), 154607.14, 0.00, N'Bank Transfer', N'BDO-TR-88412 / BIR2307-0411', @UserAccounting),
+    -- 2. Dated Check: Partial payment against INV-2026-0002 (leaves 151,820.00 overdue 109d [90+ Days])
+    (@Inv2, DATEADD(DAY, -100, @Today),  65000.00, 0.00, N'Dated Check',   N'MBTC-DCHK-44102',             @UserAccounting),
+    -- 3. PDC: Cleared post-dated check against INV-2026-0003 (leaves 127,480.00 overdue 74d [61-90 Days])
+    (@Inv3, DATEADD(DAY,  -80, @Today), 100000.00, 0.00, N'PDC',           N'LBP-PDC-77219',               @UserAccounting),
+    -- 4. GCash/Maya: Partial digital payment against INV-2026-0004 (leaves 134,306.00 overdue 45d [31-60 Days])
+    (@Inv4, DATEADD(DAY,  -50, @Today),  40000.00, 0.00, N'GCash/Maya',    N'MAYA-REF-902341',             @UserAccounting),
+    -- 5. Cash: Partial counter payment against INV-2026-0005 (leaves 78,400.00 overdue 13d [1-30 Days])
+    (@Inv5, DATEADD(DAY,  -18, @Today),  25000.00, 0.00, N'Cash',          N'OR-CASH-2026-0118',           @UserAccounting),
+    -- 6. Other: Treasury manager's check / wire credit against INV-2026-0006 (leaves 90,618.50 Current, Partially Paid)
+    (@Inv6, DATEADD(DAY,   -5, @Today),  80000.00, 0.00, N'Other',         N'BPI-MC-99301 / BIR2307-0589', @UserAccounting);
 
 -- ----------------------------------------------------------------------------
--- 7.12 Seed Billing Disputes (1 Resolved, 1 Open) & Adjustment Memos (1 Credit, 1 Debit)
+-- 7.12 Seed Billing Disputes & Adjustment Memos (Issued by Accounting Staff per V14!)
 -- ----------------------------------------------------------------------------
 INSERT INTO dbo.BillingDispute (InvoiceID, DisputeType, [Description], [Status], DateFiled, DateResolved, RecordedBy)
 VALUES (
     @Inv3,
     N'Quantity',
-    N'Customer weighbridge recorded 1,950.000 kg vs invoiced 2,000.000 kg (50.000 kg shortage confirmed against Clark Freeport gate scale slip).',
+    N'DPWH site engineer rejected 2 pcs of 4" Heavy Gauge G.I. Tube due to transit galvanizing scrape (2 pcs x PHP 6,050.00 = PHP 12,100.00 verified on return slip).',
     N'Resolved',
     DATEADD(DAY, -120, @Today),
     DATEADD(DAY, -115, @Today),
-    @UserAccounting
+    @UserBilling
 );
 DECLARE @Disp1 INT = SCOPE_IDENTITY();
 
@@ -2215,28 +2447,28 @@ INSERT INTO dbo.BillingDispute (InvoiceID, DisputeType, [Description], [Status],
 VALUES (
     @Inv4,
     N'Price',
-    N'Customer claims agreed verbal discount of PHP 1.50/kg on 2" Sch 40 GI Pipe; escalated to Admin / Management for price list verification.',
+    N'Customer requests 4% negotiated dealer discount instead of applied 2% discount on GI-LG-020-S40; logged by Billing Clerk and awaiting Accounting / Management review.',
     N'Open',
     DATEADD(DAY, -20, @Today),
     NULL,
-    @UserAccounting
+    @UserBilling
 );
 
--- Credit Memo linked to Resolved Dispute 1 (50 kg x 71.00 = 3,550.00)
+-- Credit Memo linked to Resolved Dispute 1 — issued by Accounting Staff per V14!
 INSERT INTO dbo.AdjustmentMemo (MemoNo, InvoiceID, DisputeID, MemoType, Amount, Reason, IssueDate, IssuedBy)
 VALUES (
     N'CM-2026-0001',
     @Inv3,
     @Disp1,
     N'Credit',
-    3550.00,
-    N'Approved credit for verified 50.000 kg delivery shortage on INV-2026-0003 (PEZA VAT-Exempt).',
+    12100.00,
+    N'Approved Accounting credit for 2 pcs rejected 4" G.I. Heavy Gauge Tube on INV-2026-0003 (DPWH VAT-Exempt).',
     DATEADD(DAY, -115, @Today),
     @UserAccounting
 );
 DECLARE @Memo1 INT = SCOPE_IDENTITY();
 
--- Debit Memo on INV-2026-0005 (overtime staging fee)
+-- Debit Memo on INV-2026-0005 — issued by Accounting Staff per V14!
 INSERT INTO dbo.AdjustmentMemo (MemoNo, InvoiceID, DisputeID, MemoType, Amount, Reason, IssueDate, IssuedBy)
 VALUES (
     N'DM-2026-0001',
@@ -2244,7 +2476,7 @@ VALUES (
     NULL,
     N'Debit',
     1500.00,
-    N'Additional overtime crane staging requested during customer pickup.',
+    N'Additional overtime crane staging fee requested during customer yard pickup.',
     DATEADD(DAY, -22, @Today),
     @UserAccounting
 );
@@ -2256,28 +2488,28 @@ VALUES (
     N'OverdueInvoice',
     NULL,
     NULL,
-    N'Overdue receivables alert: INV-2026-0002 (Caloocan Infrastructure & Piping Corp.) has PHP 131,440.00 past due by more than 90 days.',
+    N'Overdue receivables alert: INV-2026-0002 (Caloocan Infrastructure & Piping Corp.) has PHP 151,820.00 past due by more than 90 days.',
     0,
     DATEADD(HOUR, -6, @Now)
 );
 
 -- ----------------------------------------------------------------------------
--- 7.13 Seed AuditLog & AIQueryLog Samples
+-- 7.13 Seed AuditLog & AIQueryLog Samples (v2 Column References)
 -- ----------------------------------------------------------------------------
 INSERT INTO dbo.AuditLog (UserID, TableName, RecordID, ActionType, OldValue, NewValue, ChangedAt)
 VALUES
-    (@UserAdmin,      N'PriceList',         @Price1Cur, N'Insert', NULL, N'{"ItemCode":"BSP-020-S40","PricePerKg":65.00}', DATEADD(DAY, -31, @Now)),
-    (@UserWarehouse,  N'InventoryMovement', @AdjMov1,   N'Insert', NULL, N'{"MovementType":"Adjust","BatchNo":"B-2026-0012","QuantityKg":-25.000,"Reason":"Physical cycle count reconciliation - edge trim scrap variance"}', DATEADD(DAY, -20, @Now)),
-    (@UserBilling,    N'CustomerOrder',     @Ord6,      N'Update', N'{"Status":"Verified"}', N'{"Status":"Confirmed"}', DATEADD(DAY, -15, @Now)),
-    (@UserAccounting, N'AdjustmentMemo',    @Memo1,     N'Insert', NULL, N'{"MemoNo":"CM-2026-0001","MemoType":"Credit","Amount":3550.00}', DATEADD(DAY, -115, @Now));
+    (@UserAdmin,      N'PriceList',         @Price1Cur, N'Insert', NULL, N'{"ItemCode":"GFT-020-S20","UnitPrice":1630.00,"BillingUnit":"Piece","VATInclusive":true}', DATEADD(DAY, -7, @Now)),
+    (@UserWarehouse,  N'InventoryMovement', @AdjMov1,   N'Insert', NULL, N'{"MovementType":"Adjust","BatchNo":"B-2026-0014","QuantityKg":-45.500,"BillingUnit":"Kg","Reason":"Physical cycle count reconciliation - scrap yard weighbridge variance"}', DATEADD(DAY, -20, @Now)),
+    (@UserBilling,    N'CustomerOrder',     @Ord6,      N'Update', N'{"Status":"Verified"}', N'{"Status":"Confirmed","PartialDRs":["DR-2026-0006A","DR-2026-0006B"]}', DATEADD(DAY, -15, @Now)),
+    (@UserAccounting, N'AdjustmentMemo',    @Memo1,     N'Insert', NULL, N'{"MemoNo":"CM-2026-0001","MemoType":"Credit","Amount":12100.00,"ApprovedByRole":"Accounting Staff"}', DATEADD(DAY, -115, @Now));
 
 INSERT INTO dbo.AIQueryLog (UserID, QuestionText, GeneratedSQL, WasExecuted, ResultRowCount, AskedAt)
 VALUES
     (@UserAdmin,      N'Show all overdue invoices grouped by aging bucket and total remaining balance.',
                       N'SELECT AgingBucket, COUNT(*) AS InvoiceCount, SUM(RemainingBalance) AS TotalBalance FROM dbo.vw_ReceivablesAging WHERE DaysOverdue > 0 GROUP BY AgingBucket ORDER BY TotalBalance DESC;',
                       1, 4, DATEADD(HOUR, -5, @Now)),
-    (@UserWarehouse,  N'Which steel pipe items are currently at or below their reorder level?',
-                      N'SELECT ItemCode, ItemName, StockKg, ReorderLevelKg, OldestActiveBatchNo FROM dbo.vw_AI_Warehouse WHERE IsLowStock = 1 ORDER BY StockKg ASC;',
+    (@UserWarehouse,  N'Which steel pipes or scrap items are currently at or below their reorder level?',
+                      N'SELECT ItemCode, ItemName, BillingUnit, StockQty, ReorderLevel, OldestActiveBatchNo FROM dbo.vw_AI_Warehouse WHERE IsLowStock = 1 ORDER BY StockQty ASC;',
                       1, 2, DATEADD(HOUR, -3, @Now)),
     (@UserAccounting, N'List customers with open billing disputes and their current remaining balances.',
                       N'SELECT CustomerName, InvoiceNo, RemainingBalance, DaysOverdue, OpenDisputeCount FROM dbo.vw_AI_Accounting WHERE OpenDisputeCount > 0 ORDER BY DaysOverdue DESC;',
@@ -2297,26 +2529,36 @@ DECLARE @FKCount      INT = (SELECT COUNT(*) FROM sys.foreign_keys WHERE schema_
 DECLARE @ViewCount    INT = (SELECT COUNT(*) FROM sys.views WHERE schema_id = SCHEMA_ID(N'dbo'));
 DECLARE @ProcCount    INT = (SELECT COUNT(*) FROM sys.procedures WHERE schema_id = SCHEMA_ID(N'dbo'));
 DECLARE @TriggerCount INT = (SELECT COUNT(*) FROM sys.triggers WHERE parent_class = 1);
+DECLARE @IndexCount   INT = (
+    SELECT COUNT(*)
+    FROM sys.indexes AS ix
+    INNER JOIN sys.tables AS t ON t.object_id = ix.object_id
+    WHERE t.schema_id = SCHEMA_ID(N'dbo')
+      AND ix.is_primary_key = 0
+      AND ix.is_unique_constraint = 0
+      AND ix.type = 2
+);
 DECLARE @StockMismatches INT = (
     SELECT COUNT(*)
     FROM dbo.SteelItem AS s
     LEFT JOIN (
-        SELECT ItemID, SUM(RemainingKg) AS BatchSumKg
+        SELECT ItemID, SUM(RemainingKg) AS BatchSumQty
         FROM dbo.StockBatch
         GROUP BY ItemID
     ) AS b ON b.ItemID = s.ItemID
-    WHERE s.StockKg <> ISNULL(b.BatchSumKg, 0)
+    WHERE s.StockQty <> ISNULL(b.BatchSumQty, 0)
 );
 
 PRINT N'========================================================================';
-PRINT N'  KiloBillDB Deployment Summary (Mayer Steel Pipe Corporation)';
+PRINT N'  KiloBillDB v2 Deployment Summary (Mayer Steel Pipe Corporation)';
 PRINT N'========================================================================';
-PRINT CONCAT(N'  Tables          : ', @TableCount,   N' (Expected: 23)');
-PRINT CONCAT(N'  Foreign Keys    : ', @FKCount,      N' (Expected: 46)');
-PRINT CONCAT(N'  Views           : ', @ViewCount,    N' (Expected: 14)');
-PRINT CONCAT(N'  Stored Procs    : ', @ProcCount,    N' (Expected: 1)');
-PRINT CONCAT(N'  Triggers        : ', @TriggerCount, N' (Expected: 4)');
-PRINT CONCAT(N'  Stock Mismatches: ', @StockMismatches, N' (Expected: 0 — SteelItem.StockKg == SUM(StockBatch.RemainingKg))');
+PRINT CONCAT(N'  Tables          : ', @TableCount,      N' (Expected: 23)');
+PRINT CONCAT(N'  Foreign Keys    : ', @FKCount,         N' (Expected: 47)');
+PRINT CONCAT(N'  Views           : ', @ViewCount,       N' (Expected: 14)');
+PRINT CONCAT(N'  Stored Procs    : ', @ProcCount,       N' (Expected: 1)');
+PRINT CONCAT(N'  Triggers        : ', @TriggerCount,    N' (Expected: 4)');
+PRINT CONCAT(N'  Custom Indexes  : ', @IndexCount,      N' (Expected: >= 22)');
+PRINT CONCAT(N'  Stock Mismatches: ', @StockMismatches, N' (Expected: 0 — SteelItem.StockQty == SUM(StockBatch.RemainingKg))');
 PRINT N'========================================================================';
 
 SELECT
@@ -2325,5 +2567,6 @@ SELECT
     @ViewCount       AS ViewCount,
     @ProcCount       AS StoredProcCount,
     @TriggerCount    AS TriggerCount,
+    @IndexCount      AS CustomIndexCount,
     @StockMismatches AS StockBalanceMismatches;
 GO

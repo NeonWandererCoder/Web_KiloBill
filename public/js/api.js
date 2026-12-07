@@ -352,31 +352,111 @@
     }) + ' kg';
   }
 
+  function getBillingUnit(unitOrItem) {
+    if (unitOrItem && typeof unitOrItem === 'object') {
+      const u = unitOrItem.BillingUnit ?? unitOrItem.billingUnit ?? unitOrItem.unit ?? '';
+      return String(u).toLowerCase().startsWith('p') ? 'Piece' : 'Kg';
+    }
+    const s = String(unitOrItem || '').trim().toLowerCase();
+    return (s === 'piece' || s === 'pieces' || s === 'pc' || s === 'pcs') ? 'Piece' : 'Kg';
+  }
+
+  function isPieceUnit(unitOrItem) {
+    return getBillingUnit(unitOrItem) === 'Piece';
+  }
+
+  function unitShort(unitOrItem) {
+    return isPieceUnit(unitOrItem) ? 'pcs' : 'kg';
+  }
+
+  function unitPerLabel(unitOrItem) {
+    return isPieceUnit(unitOrItem) ? '/pc' : '/kg';
+  }
+
+  function unitBadge(unitOrItem) {
+    const piece = isPieceUnit(unitOrItem);
+    return piece
+      ? '<span class="badge badge-navy" style="font-size:10.5px;padding:1px 7px;">Piece</span>'
+      : '<span class="badge badge-copper" style="font-size:10.5px;padding:1px 7px;">Kg</span>';
+  }
+
+  function fmtQtyPlain(num, unitOrItem) {
+    const val = toNumber(num);
+    if (isPieceUnit(unitOrItem)) {
+      if (Math.abs(val - Math.round(val)) < 0.0005) {
+        return Math.round(val).toLocaleString('en-PH');
+      }
+      return Number(val.toFixed(3)).toLocaleString('en-PH', { maximumFractionDigits: 3 });
+    }
+    return val.toLocaleString('en-PH', {
+      minimumFractionDigits: 3,
+      maximumFractionDigits: 3
+    });
+  }
+
+  function fmtQty(num, unitOrItem) {
+    return `${fmtQtyPlain(num, unitOrItem)} ${unitShort(unitOrItem)}`;
+  }
+
+  function fmtUnitPrice(num, unitOrItem) {
+    return `${fmtPeso(num)} / ${isPieceUnit(unitOrItem) ? 'pc' : 'kg'}`;
+  }
+
+  function fmtCreditLimit(limit) {
+    if (limit === null || limit === undefined || limit === '') return 'No Fixed Limit';
+    return fmtPeso(limit);
+  }
+
+  function computeVatInclusive(grossAmount, isVatExempt) {
+    const gross = Math.round((toNumber(grossAmount) + Number.EPSILON) * 100) / 100;
+    if (isVatExempt) {
+      return {
+        gross,
+        vatableSales: gross,
+        subtotal: gross,
+        vatRate: 0,
+        vatAmount: 0,
+        totalAmount: gross
+      };
+    }
+    const subtotal = Math.round(((gross / 1.12) + Number.EPSILON) * 100) / 100;
+    const vatAmount = Math.round(((gross - subtotal) + Number.EPSILON) * 100) / 100;
+    return {
+      gross,
+      vatableSales: subtotal,
+      subtotal,
+      vatRate: 12,
+      vatAmount,
+      totalAmount: gross
+    };
+  }
+
   function fmtSteelSpecs(item) {
-    if (!item || typeof item !== 'object') return 'Standard Plate / Fitting';
+    if (!item || typeof item !== 'object') return 'Standard Steel Spec';
+    const nom = item.NominalSize ?? item.nominalSize;
+    const sch = item.ScheduleGauge ?? item.scheduleGauge;
+    const end = item.EndType ?? item.endType;
+    const len = item.LengthM ?? item.lengthM;
+    const stdWt = item.StandardWeightKg ?? item.standardWeightKg;
+
+    const parts = [];
+    if (nom && String(nom).trim()) parts.push(String(nom).trim());
+    if (sch && String(sch).trim()) parts.push(String(sch).trim());
+    if (end && String(end).trim() && String(end).trim().toUpperCase() !== 'N/A') parts.push(String(end).trim());
+    if (len !== null && len !== undefined && len !== '' && Number(len) > 0) parts.push(`${fmtNum(len, 2)}m`);
+    if (stdWt !== null && stdWt !== undefined && stdWt !== '' && Number(stdWt) > 0) parts.push(`${fmtNum(stdWt, 1)} kg/pc`);
+
+    if (parts.length) return parts.join(' · ');
+
+    // Legacy fallback if older dimension fields are present
     const od = item.OuterDiameterMm ?? item.outerDiameterMm;
     const wt = item.WallThicknessMm ?? item.wallThicknessMm;
-    const len = item.LengthM ?? item.lengthM;
     const hasOd = od !== null && od !== undefined && od !== '' && Number(od) > 0;
     const hasWt = wt !== null && wt !== undefined && wt !== '' && Number(wt) > 0;
-    const hasLen = len !== null && len !== undefined && len !== '' && Number(len) > 0;
-
-    if (hasOd && hasWt && hasLen) {
-      return `OD ${fmtNum(od, 1)}mm × ${fmtNum(wt, 2)}mm × ${fmtNum(len, 1)}m`;
-    }
-    if (!hasOd && hasWt && hasLen) {
-      return `Thickness ${fmtNum(wt, 2)}mm × ${fmtNum(len, 1)}m`;
-    }
-    if (hasOd && hasWt) {
-      return `OD ${fmtNum(od, 1)}mm × ${fmtNum(wt, 2)}mm`;
-    }
-    if (hasOd && hasLen) {
-      return `OD ${fmtNum(od, 1)}mm × ${fmtNum(len, 1)}m`;
-    }
+    if (hasOd && hasWt) return `OD ${fmtNum(od, 1)}mm × ${fmtNum(wt, 2)}mm`;
     if (hasOd) return `OD ${fmtNum(od, 1)}mm`;
     if (hasWt) return `Thickness ${fmtNum(wt, 2)}mm`;
-    if (hasLen) return `Length ${fmtNum(len, 1)}m`;
-    return 'Standard Plate / Fitting';
+    return 'Standard Steel Spec';
   }
 
   function fmtDate(iso) {
@@ -428,21 +508,22 @@
     let cls = 'badge-neutral';
     if (['paid', 'in stock', 'active', 'resolved', 'verified', 'match', 'receive', 'received', 'produce', 'produced', 'insert', 'completed'].includes(key)) {
       cls = 'badge-success';
-    } else if (['overdue', 'flagged', 'mismatch', 'weightmismatch', 'cancelled', 'canceled', 'inactive', 'delete', 'blocked', 'out of stock', 'overdueinvoice'].includes(key)) {
+    } else if (['overdue', 'flagged', 'mismatch', 'weightmismatch', 'quantitymismatch', 'cancelled', 'canceled', 'inactive', 'delete', 'blocked', 'out of stock', 'overdueinvoice'].includes(key)) {
       cls = 'badge-danger';
-    } else if (['partially paid', 'partial', 'low stock', 'lowstock', 'requires production', 'open', 'pending', 'adjust', 'warning'].includes(key)) {
+    } else if (['partially paid', 'partial', 'partially invoiced', 'partially released', 'low stock', 'lowstock', 'requires production', 'open', 'pending', 'adjust', 'warning', 'pdc'].includes(key)) {
       cls = 'badge-warning';
-    } else if (['released', 'confirmed', 'invoiced', 'order invoice', 'unpaid', 'check', 'bank transfer', 'update', 'delivery'].includes(key)) {
+    } else if (['released', 'confirmed', 'invoiced', 'order invoice', 'unpaid', 'check', 'dated check', 'bank transfer', 'update', 'delivery', 'piece'].includes(key)) {
       cls = 'badge-navy';
-    } else if (['credit', 'credit memo', 'debit', 'debit memo', 'pickup', 'vat-exempt', 'sale', 'pos sale', 'release'].includes(key)) {
+    } else if (['credit', 'credit memo', 'debit', 'debit memo', 'pickup', 'vat-exempt', 'sale', 'pos sale', 'release', 'kg', 'other'].includes(key)) {
       cls = 'badge-copper';
-    } else if (['cash', '12% vat', 'info', 'scheduled'].includes(key)) {
+    } else if (['cash', 'gcash/maya', '12% vat', '12% vat-inclusive', 'no fixed limit', 'info', 'scheduled'].includes(key)) {
       cls = 'badge-info';
     }
 
     const displayMap = {
       'lowstock': 'Low Stock',
-      'weightmismatch': 'Weight Mismatch',
+      'weightmismatch': 'Qty/Weight Mismatch',
+      'quantitymismatch': 'Qty/Weight Mismatch',
       'overdueinvoice': 'Overdue Invoice'
     };
     const label = displayMap[key] || raw;
@@ -674,6 +755,16 @@
     clearSession,
     fmtPeso,
     fmtKg,
+    getBillingUnit,
+    isPieceUnit,
+    unitShort,
+    unitPerLabel,
+    unitBadge,
+    fmtQtyPlain,
+    fmtQty,
+    fmtUnitPrice,
+    fmtCreditLimit,
+    computeVatInclusive,
     fmtSteelSpecs,
     fmtNum,
     fmtDate,

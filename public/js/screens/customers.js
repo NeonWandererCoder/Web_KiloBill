@@ -106,9 +106,9 @@
       }
 
       const rawLimit = get(idxLimit).replace(/[₱,\s]/g, '');
-      const creditLimit = rawLimit === '' ? 0 : parseFloat(rawLimit);
-      if (Number.isNaN(creditLimit) || creditLimit < 0) {
-        errors.push(`Row ${r + 1} (${name}): CreditLimit "${get(idxLimit)}" must be >= 0.`);
+      const creditLimit = rawLimit === '' ? null : parseFloat(rawLimit);
+      if (creditLimit !== null && (Number.isNaN(creditLimit) || creditLimit < 0)) {
+        errors.push(`Row ${r + 1} (${name}): CreditLimit "${get(idxLimit)}" must be blank or >= 0.`);
         continue;
       }
 
@@ -135,6 +135,16 @@
   function renderCreditBar(unpaid, limit) {
     const kb = KB();
     const bal = Math.max(0, Number(unpaid) || 0);
+    if (limit === null || limit === undefined || limit === '') {
+      return `
+        <div class="credit-cell" style="min-width:190px;">
+          <div class="flex justify-between items-center gap-1">
+            <span class="num font-semibold text-navy">${kb.fmtPeso(bal)}</span>
+            <span class="badge badge-info" style="font-size:10px;padding:1px 6px;">No Fixed Limit</span>
+          </div>
+          <div class="text-muted text-xs mt-1">Open account (limit optional · V18)</div>
+        </div>`;
+    }
     const lim = Math.max(0, Number(limit) || 0);
     if (lim <= 0) {
       return `
@@ -185,10 +195,10 @@
         <div class="screen-guide-bar">
           <div class="screen-guide-text">
             <strong>Customer Master &amp; Credit Exposure:</strong>
-            Maintain steel buyers, credit terms (Cash / 15 / 30 / 60 days), credit limits with live utilization from <code>vw_InvoiceBalance</code>, BIR VAT classification (12% VAT vs. 0% VAT-Exempt), and bulk Excel/CSV customer import.
+            Maintain Mayer Steel buyers (hardware, contractors, government &amp; walk-in individuals), credit terms (Cash / 15 / 30 / 60 days), optional credit limits (<em>blank = No Fixed Limit</em> per V18), BIR VAT-Exempt classification (V10), and bulk Excel/CSV import.
           </div>
           <div class="screen-guide-badges">
-            <span class="req-pill">REQ001–REQ006</span>
+            <span class="req-pill">V10 · V18 · S3</span>
             <span class="req-pill copper">REQ076 CSV Import</span>
           </div>
         </div>
@@ -264,7 +274,9 @@
       const total = list.length;
       const activeCount = list.filter((c) => Boolean(c.IsActive)).length;
       const totalUnpaid = list.reduce((s, c) => s + (Number(c.CurrentUnpaidBalance) || 0), 0);
+      const noLimitCount = list.filter((c) => c.CreditLimit === null || c.CreditLimit === undefined || c.CreditLimit === '').length;
       const nearLimitCount = list.filter((c) => {
+        if (c.CreditLimit === null || c.CreditLimit === undefined || c.CreditLimit === '') return false;
         const lim = Number(c.CreditLimit) || 0;
         const bal = Number(c.CurrentUnpaidBalance) || 0;
         return lim > 0 && bal / lim >= 0.9;
@@ -275,7 +287,7 @@
         <div class="kpi-card">
           <div class="kpi-label">Total Customers</div>
           <div class="kpi-value num">${total}</div>
-          <div class="kpi-sub">${activeCount} active &bull; ${total - activeCount} inactive</div>
+          <div class="kpi-sub">${activeCount} active &bull; ${noLimitCount} no fixed limit</div>
         </div>
         <div class="kpi-card accent-copper">
           <div class="kpi-label">Total Unpaid Exposure</div>
@@ -285,12 +297,12 @@
         <div class="kpi-card ${nearLimitCount > 0 ? 'accent-danger' : 'accent-success'}">
           <div class="kpi-label">Near / Over Credit Limit</div>
           <div class="kpi-value num">${nearLimitCount}</div>
-          <div class="kpi-sub">&ge; 90% of approved limit</div>
+          <div class="kpi-sub">&ge; 90% of fixed limit (optional)</div>
         </div>
         <div class="kpi-card accent-info">
           <div class="kpi-label">VAT-Exempt Accounts</div>
           <div class="kpi-value num">${vatExemptCount}</div>
-          <div class="kpi-sub">0% BIR VAT classification</div>
+          <div class="kpi-sub">Government Project / Exempt (0% VAT)</div>
         </div>
       `;
     }
@@ -322,8 +334,8 @@
             <td>${renderCreditBar(c.CurrentUnpaidBalance, c.CreditLimit)}</td>
             <td>
               ${vatExempt
-                ? '<span class="badge badge-warning">0% VAT-Exempt</span>'
-                : '<span class="badge badge-info">12% BIR VAT</span>'}
+                ? '<span class="badge badge-warning">VAT-Exempt (Govt / Exempt)</span>'
+                : '<span class="badge badge-info">12% VAT-Inclusive</span>'}
             </td>
             <td>${kb.statusBadge(active ? 'Active' : 'Inactive')}</td>
             <td class="text-right">
@@ -354,7 +366,8 @@
         const orders = data.recentOrders || data.orders || [];
         const invoices = data.recentInvoices || data.invoices || [];
         const unpaid = Number(c.CurrentUnpaidBalance ?? data.currentUnpaidBalance ?? 0);
-        const limit = Number(c.CreditLimit) || 0;
+        const hasFixedLimit = c.CreditLimit !== null && c.CreditLimit !== undefined && c.CreditLimit !== '';
+        const limitNum = hasFixedLimit ? Number(c.CreditLimit) : null;
         const canSeeSoa = kb.hasRole('Accounting Staff', 'Admin / Management');
 
         const bodyHtml = `
@@ -365,7 +378,7 @@
               <div class="text-xs num" style="margin-top:2px;">Code: <strong>${kb.esc(c.CustomerCode)}</strong> &bull; TIN: ${kb.esc(c.TIN || 'N/A')}</div>
               <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">
                 ${kb.statusBadge(c.IsActive ? 'Active' : 'Inactive')}
-                <span class="badge ${c.IsVATExempt ? 'badge-warning' : 'badge-info'}">${c.IsVATExempt ? '0% VAT-Exempt' : '12% BIR VAT'}</span>
+                <span class="badge ${c.IsVATExempt ? 'badge-warning' : 'badge-info'}">${c.IsVATExempt ? 'VAT-Exempt (Government Project / Exempt)' : '12% VAT-Inclusive'}</span>
                 <span class="badge badge-navy">${kb.esc(fmtTerms(c.CreditTermDays))}</span>
               </div>
             </div>
@@ -378,10 +391,10 @@
             </div>
             <div class="card" style="padding:14px;background:#F8FAFC;margin:0;">
               <div class="text-xs text-muted">Credit Exposure</div>
-              <div style="margin-top:6px;">${renderCreditBar(unpaid, limit)}</div>
-              ${limit > 0 && unpaid > limit ? `
+              <div style="margin-top:6px;">${renderCreditBar(unpaid, c.CreditLimit)}</div>
+              ${hasFixedLimit && limitNum > 0 && unpaid > limitNum ? `
                 <div class="alert alert-danger" style="margin-top:8px;margin-bottom:0;padding:6px 10px;font-size:12px;">
-                  Credit limit exceeded by ${kb.fmtPeso(unpaid - limit)}
+                  Credit limit exceeded by ${kb.fmtPeso(unpaid - limitNum)}
                 </div>
               ` : ''}
             </div>
@@ -538,15 +551,17 @@
             </select>
           </div>
           <div class="form-group">
-            <label>Credit Limit (₱ PHP) <span class="req">*</span></label>
-            <input type="number" name="CreditLimit" class="form-control num" step="0.01" min="0" required
-              value="${existing ? Number(existing.CreditLimit).toFixed(2) : '0.00'}" />
+            <label>Credit Limit (₱ PHP) <span class="text-muted text-xs">(Optional)</span></label>
+            <input type="number" name="CreditLimit" class="form-control num" step="0.01" min="0"
+              placeholder="Leave blank for No Fixed Limit"
+              value="${existing && existing.CreditLimit !== null && existing.CreditLimit !== undefined && existing.CreditLimit !== '' ? Number(existing.CreditLimit).toFixed(2) : ''}" />
+            <div class="form-hint">Leave blank for No Fixed Limit (V18).</div>
           </div>
           <div class="form-group" style="grid-column:span 2;display:flex;align-items:center;gap:10px;padding:10px 12px;background:#FFF4EB;border:1px solid #F3D1B0;border-radius:8px;flex-direction:row;">
             <input type="checkbox" id="chk-vat-exempt" name="IsVATExempt" ${existing?.IsVATExempt ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--copper);" />
             <label for="chk-vat-exempt" style="margin:0;cursor:pointer;">
-              <strong>BIR VAT-Exempt Customer (0% VAT)</strong>
-              <span class="text-muted text-xs" style="display:block;">Unchecked applies standard Philippine 12% BIR VAT on Invoices and POS Sales.</span>
+              <strong>VAT-Exempt (Government Project / Exempt)</strong>
+              <span class="text-muted text-xs" style="display:block;">Check for Government projects or BIR VAT-exempt clients (0% VAT per V10). Unchecked uses 12% VAT-inclusive pricing (V8).</span>
             </label>
           </div>
         </form>
@@ -566,6 +581,8 @@
           saveBtn.addEventListener('click', async () => {
             if (!form.reportValidity()) return;
             const fd = new FormData(form);
+            const rawLimit = (fd.get('CreditLimit') || '').trim();
+            const parsedLimit = rawLimit === '' ? null : Number(rawLimit);
             const payload = {
               CustomerCode: (fd.get('CustomerCode') || '').trim() || undefined,
               CustomerName: (fd.get('CustomerName') || '').trim(),
@@ -575,7 +592,7 @@
               Address: (fd.get('Address') || '').trim() || null,
               TIN: (fd.get('TIN') || '').trim() || null,
               CreditTermDays: Number(fd.get('CreditTermDays')),
-              CreditLimit: Number(fd.get('CreditLimit')) || 0,
+              CreditLimit: parsedLimit,
               IsVATExempt: modalEl.querySelector('#chk-vat-exempt').checked
             };
             saveBtn.disabled = true;
@@ -605,13 +622,13 @@
         'Email', 'Address', 'TIN', 'CreditTermDays', 'CreditLimit', 'IsVATExempt'
       ];
       const templateRows = [
-        ['', 'North Luzon Pipe & Hardware Inc.', 'Engr. Paolo Cruz', '0917-555-0191', 'paolo@northluzonpipe.ph', 'McArthur Hwy, Meycauayan, Bulacan', '234-567-890-000', '30', '350000', '0'],
-        ['', 'PEZA Metal Fabricators Corp.', 'Maria Elena Bautista', '0918-555-0144', 'ap@pezametalfab.ph', 'Valenzuela Industrial Park, Valenzuela City', '456-789-012-000', '60', '600000', '1']
+        ['', 'North Luzon Pipe & Hardware Inc.', 'Engr. Paolo Cruz', '0917-555-0191', 'paolo@northluzonpipe.ph', 'McArthur Hwy, Meycauayan, Bulacan', '234-567-890-000', '30', '', '0'],
+        ['', 'DPWH Region III Infrastructure Project', 'Engr. Maria Elena Bautista', '0918-555-0144', 'ap@dpwh-r3.gov.ph', 'San Fernando, Pampanga', '456-789-012-000', '60', '600000', '1']
       ];
       const sampleCsv = [
         templateHeaders.join(','),
-        ',North Luzon Pipe & Hardware Inc.,Engr. Paolo Cruz,0917-555-0191,paolo@northluzonpipe.ph,"McArthur Hwy, Meycauayan, Bulacan",234-567-890-000,30,350000,0',
-        ',PEZA Metal Fabricators Corp.,Maria Elena Bautista,0918-555-0144,ap@pezametalfab.ph,"Valenzuela Industrial Park, Valenzuela City",456-789-012-000,60,600000,1'
+        ',North Luzon Pipe & Hardware Inc.,Engr. Paolo Cruz,0917-555-0191,paolo@northluzonpipe.ph,"McArthur Hwy, Meycauayan, Bulacan",234-567-890-000,30,,0',
+        ',DPWH Region III Infrastructure Project,Engr. Maria Elena Bautista,0918-555-0144,ap@dpwh-r3.gov.ph,"San Fernando, Pampanga",456-789-012-000,60,600000,1'
       ].join('\n');
 
       const bodyHtml = `
@@ -692,8 +709,8 @@
                         <td><strong>${kb.esc(c.CustomerName)}</strong></td>
                         <td class="num">${kb.esc(c.TIN || '—')}</td>
                         <td>${kb.esc(fmtTerms(c.CreditTermDays))}</td>
-                        <td class="num text-right">${kb.fmtPeso(c.CreditLimit)}</td>
-                        <td>${c.IsVATExempt ? '<span class="badge badge-warning">0% Exempt</span>' : '<span class="badge badge-info">12% VAT</span>'}</td>
+                        <td class="num text-right">${c.CreditLimit === null ? '<span class="badge badge-info">No Fixed Limit</span>' : kb.fmtPeso(c.CreditLimit)}</td>
+                        <td>${c.IsVATExempt ? '<span class="badge badge-warning">VAT-Exempt (Govt / Exempt)</span>' : '<span class="badge badge-info">12% VAT-Inc</span>'}</td>
                       </tr>
                     `).join('')}
                   </tbody>

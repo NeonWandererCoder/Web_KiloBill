@@ -5,7 +5,45 @@ const router = express.Router();
 const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
-const ALLOWED_PAYMENT_METHODS = new Set(['Cash', 'Check', 'Bank Transfer', 'Credit']);
+const ALLOWED_PAYMENT_METHODS = new Set([
+  'Cash',
+  'Dated Check',
+  'PDC',
+  'Bank Transfer',
+  'GCash/Maya',
+  'Credit',
+  'Other',
+]);
+
+function parseBool(val, defaultVal = false) {
+  if (val === undefined || val === null || val === '') return defaultVal;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  const s = String(val).trim().toLowerCase();
+  if (['1', 'true', 'yes', 'y'].includes(s)) return true;
+  if (['0', 'false', 'no', 'n'].includes(s)) return false;
+  return defaultVal;
+}
+
+function computeVatInclusive(grossAmount, isVatExempt) {
+  const gross = round2(grossAmount);
+  if (isVatExempt) {
+    return {
+      vatRate: 0.0,
+      subtotal: gross,
+      vatAmount: 0.0,
+      totalAmount: gross,
+    };
+  }
+  const subtotal = round2(gross / 1.12);
+  const vatAmount = round2(gross - subtotal);
+  return {
+    vatRate: 12.0,
+    subtotal,
+    vatAmount,
+    totalAmount: gross,
+  };
+}
 
 function pick(obj, ...keys) {
   for (const k of keys) {
@@ -126,7 +164,7 @@ router.get(
   async (req, res) => {
     try {
       const q = cleanStr(req.query.q, 100);
-      const paymentMethodRaw = cleanStr(req.query.paymentMethod, 20);
+      const paymentMethodRaw = cleanStr(req.query.paymentMethod, 25);
       const paymentMethod =
         paymentMethodRaw && paymentMethodRaw.toLowerCase() !== 'all' ? paymentMethodRaw : null;
       const fromDate = cleanStr(req.query.from, 10);
@@ -138,7 +176,7 @@ router.get(
           SELECT
             SaleID,
             COUNT(*) AS ItemCount,
-            CAST(SUM(WeightKg) AS DECIMAL(12,3)) AS TotalWeightKg
+            CAST(SUM(WeightKg) AS DECIMAL(12,3)) AS TotalQty
           FROM dbo.SaleItem
           GROUP BY SaleID
         )
@@ -155,12 +193,15 @@ router.get(
           s.VATRate,
           s.VATAmount,
           s.TotalAmount,
+          s.WithholdingTax,
+          CAST(s.TotalAmount - s.WithholdingTax AS DECIMAL(14,2)) AS NetDue,
           s.AmountTendered,
           s.ChangeAmount,
           s.ProcessedBy,
           u.FullName AS ProcessedByName,
           ISNULL(sa.ItemCount, 0) AS ItemCount,
-          ISNULL(sa.TotalWeightKg, CAST(0.000 AS DECIMAL(12,3))) AS TotalWeightKg,
+          ISNULL(sa.TotalQty, CAST(0.000 AS DECIMAL(12,3))) AS TotalQty,
+          ISNULL(sa.TotalQty, CAST(0.000 AS DECIMAL(12,3))) AS TotalWeightKg,
           inv.InvoiceID AS LinkedInvoiceID,
           inv.InvoiceNo AS LinkedInvoiceNo
         FROM dbo.Sale AS s
@@ -192,7 +233,9 @@ router.get(
       const summary = {
         count: sales.length,
         totalAmount: round2(sales.reduce((acc, s) => acc + Number(s.TotalAmount || 0), 0)),
-        totalWeightKg: round3(sales.reduce((acc, s) => acc + Number(s.TotalWeightKg || 0), 0)),
+        totalWithholding: round2(sales.reduce((acc, s) => acc + Number(s.WithholdingTax || 0), 0)),
+        totalQty: round3(sales.reduce((acc, s) => acc + Number(s.TotalQty || 0), 0)),
+        totalWeightKg: round3(sales.reduce((acc, s) => acc + Number(s.TotalQty || 0), 0)),
         cashCount: sales.filter((s) => s.PaymentMethod === 'Cash').length,
         creditCount: sales.filter((s) => s.PaymentMethod === 'Credit').length,
       };
@@ -257,14 +300,18 @@ router.get(
           st.ItemCode,
           st.ItemName,
           cat.CategoryName,
-          st.OuterDiameterMm,
-          st.WallThicknessMm,
+          st.BillingUnit,
+          st.NominalSize,
+          st.ScheduleGauge,
+          st.EndType,
           st.LengthM,
+          st.StandardWeightKg,
           si.BatchID,
           sb.BatchNo,
           si.PriceID,
           si.WeightKg,
-          si.PricePerKg,
+          si.WeightKg AS Quantity,
+          si.UnitPrice,
           si.LineTotal
         FROM dbo.SaleItem AS si
         INNER JOIN dbo.SteelItem AS st ON st.ItemID = si.ItemID
@@ -299,7 +346,7 @@ router.get(
   }
 );
 
-// POST /api/pos/sales (Billing Clerk ONLY — REQ044–REQ050, REQ092)
+// POST /api/pos/sales (Billing Clerk ONLY — V8 VAT-Inclusive, V11 1% EWT, V17/S4 Payment Methods, Dual-Unit)
 router.post(
   '/sales',
   requireAuth,
@@ -311,15 +358,21 @@ router.post(
         rawCustomerId === undefined || rawCustomerId === null || rawCustomerId === ''
           ? null
           : Number(rawCustomerId);
-      const paymentMethod = cleanStr(pick(req.body, 'paymentMethod', 'PaymentMethod'), 15);
+      const paymentMethod = cleanStr(pick(req.body, 'paymentMethod', 'PaymentMethod'), 25);
       const paymentReference = cleanStr(pick(req.body, 'paymentReference', 'PaymentReference'), 50);
       const rawAmountTendered = pick(req.body, 'amountTendered', 'AmountTendered');
+      const applyEwt = parseBool(pick(req.body, 'applyEwt', 'applyEWT', 'ApplyEWT'), false);
+      const rawWht = pick(req.body, 'withholdingTax', 'WithholdingTax');
+      const hasExplicitWht =
+        rawWht !== undefined && rawWht !== null && String(rawWht).trim() !== '';
+      const explicitWht = hasExplicitWht ? round2(Number(rawWht)) : null;
       const rawItems = pick(req.body, 'items', 'Items');
 
       if (!ALLOWED_PAYMENT_METHODS.has(paymentMethod)) {
-        return res
-          .status(400)
-          .json({ error: 'PaymentMethod must be Cash, Check, Bank Transfer, or Credit.' });
+        return res.status(400).json({
+          error:
+            'PaymentMethod must be Cash, Dated Check, PDC, Bank Transfer, GCash/Maya, Credit, or Other.',
+        });
       }
       if (customerId !== null && (!Number.isInteger(customerId) || customerId <= 0)) {
         return res.status(400).json({ error: 'Invalid customerId.' });
@@ -327,24 +380,29 @@ router.post(
       if (paymentMethod === 'Credit' && !customerId) {
         return res.status(400).json({ error: 'A registered customer is required for Credit POS sales.' });
       }
+      if (hasExplicitWht && (!Number.isFinite(explicitWht) || explicitWht < 0)) {
+        return res.status(400).json({ error: 'WithholdingTax must be a non-negative number.' });
+      }
       if (!Array.isArray(rawItems) || rawItems.length === 0) {
         return res.status(400).json({ error: 'At least one steel item is required for a POS sale.' });
       }
 
       const normalizedItems = rawItems.map((it, idx) => {
         const itemId = Number(pick(it, 'itemId', 'ItemID'));
-        const weightKg = round3(Number(pick(it, 'weightKg', 'WeightKg')));
+        const qty = round3(
+          Number(pick(it, 'quantity', 'Quantity', 'qty', 'Qty', 'weightKg', 'WeightKg'))
+        );
         if (!Number.isInteger(itemId) || itemId <= 0) {
           const err = new Error(`Cart line ${idx + 1}: valid itemId is required.`);
           err.statusCode = 400;
           throw err;
         }
-        if (!Number.isFinite(weightKg) || weightKg <= 0) {
-          const err = new Error(`Cart line ${idx + 1}: weightKg must be greater than 0.`);
+        if (!Number.isFinite(qty) || qty <= 0) {
+          const err = new Error(`Cart line ${idx + 1}: quantity must be greater than 0.`);
           err.statusCode = 400;
           throw err;
         }
-        return { itemId, weightKg };
+        return { itemId, qty };
       });
 
       const payload = await db.withTransaction(async (tx) => {
@@ -367,15 +425,15 @@ router.post(
           }
         }
 
-        // Resolve active approved prices from vw_CurrentPriceList
+        // Resolve active approved VAT-inclusive prices from vw_CurrentPriceList
         const resolvedLines = [];
         for (const line of normalizedItems) {
           const priceRes = await tx.query(
             `
             SELECT
               ItemID, ItemCode, ItemName, CategoryName,
-              OuterDiameterMm, WallThicknessMm, LengthM,
-              StockKg, PriceID, PricePerKg
+              BillingUnit, NominalSize, ScheduleGauge, EndType, LengthM, StandardWeightKg,
+              StockQty, PriceID, UnitPrice
             FROM dbo.vw_CurrentPriceList
             WHERE ItemID = @ItemID
             `,
@@ -389,44 +447,64 @@ router.post(
             throw err;
           }
           const item = priceRes.recordset[0];
-          const pricePerKg = Number(item.PricePerKg);
-          const lineTotal = round2(line.weightKg * pricePerKg);
+          const unitPrice = Number(item.UnitPrice);
+          const lineTotal = round2(line.qty * unitPrice);
 
           resolvedLines.push({
             itemId: item.ItemID,
             itemCode: item.ItemCode,
             itemName: item.ItemName,
             categoryName: item.CategoryName,
-            outerDiameterMm: item.OuterDiameterMm,
-            wallThicknessMm: item.WallThicknessMm,
+            billingUnit: item.BillingUnit,
+            nominalSize: item.NominalSize,
+            scheduleGauge: item.ScheduleGauge,
+            endType: item.EndType,
             lengthM: item.LengthM,
+            standardWeightKg: item.StandardWeightKg,
             priceId: item.PriceID,
-            weightKg: line.weightKg,
-            pricePerKg,
+            qty: line.qty,
+            unitPrice,
             lineTotal,
           });
         }
 
-        const subtotal = round2(resolvedLines.reduce((s, l) => s + l.lineTotal, 0));
-        const vatRate = customer && customer.IsVATExempt ? 0.0 : 12.0;
-        const vatAmount = round2((subtotal * vatRate) / 100);
-        const totalAmount = round2(subtotal + vatAmount);
+        // V8 / V10: 12% VAT-Inclusive calculation (0% for VAT-exempt customer)
+        const grossTotal = round2(resolvedLines.reduce((s, l) => s + l.lineTotal, 0));
+        const vat = computeVatInclusive(grossTotal, Boolean(customer && customer.IsVATExempt));
+
+        // V11: Optional 1% EWT (Goods) computed on VatableSales (Subtotal)
+        const withholdingTax = hasExplicitWht
+          ? explicitWht
+          : applyEwt
+          ? round2(vat.subtotal * 0.01)
+          : 0.0;
+
+        if (withholdingTax > vat.totalAmount) {
+          const err = new Error(
+            `WithholdingTax (PHP ${withholdingTax.toFixed(2)}) cannot exceed Total Amount (PHP ${vat.totalAmount.toFixed(2)}).`
+          );
+          err.statusCode = 400;
+          throw err;
+        }
+
+        const netDue = round2(vat.totalAmount - withholdingTax);
 
         let amountTendered = null;
         let changeAmount = null;
         if (paymentMethod === 'Cash') {
           const parsedTender = Number(rawAmountTendered);
-          if (!Number.isFinite(parsedTender) || parsedTender < totalAmount - 0.001) {
+          if (!Number.isFinite(parsedTender) || parsedTender < netDue - 0.001) {
             const err = new Error(
-              `Amount tendered (PHP ${Number.isFinite(parsedTender) ? parsedTender.toFixed(2) : '0.00'}) must be at least Total Amount (PHP ${totalAmount.toFixed(2)}).`
+              `Amount tendered (PHP ${Number.isFinite(parsedTender) ? parsedTender.toFixed(2) : '0.00'}) must be at least Net Due (PHP ${netDue.toFixed(2)}).`
             );
             err.statusCode = 400;
             throw err;
           }
           amountTendered = round2(parsedTender);
-          changeAmount = Math.max(0, round2(amountTendered - totalAmount));
+          changeAmount = Math.max(0, round2(amountTendered - netDue));
         }
 
+        // V18: Credit limit warning triggers ONLY when CreditLimit IS NOT NULL AND CreditLimit > 0
         let creditWarning = null;
         if (paymentMethod === 'Credit' && customer) {
           const balRes = await tx.query(
@@ -438,14 +516,20 @@ router.post(
             { CustomerID: customer.CustomerID }
           );
           const currentUnpaid = round2(Number(balRes.recordset[0]?.CurrentUnpaid || 0));
-          const projectedTotal = round2(currentUnpaid + totalAmount);
-          const creditLimit = round2(Number(customer.CreditLimit || 0));
-          const exceeded = creditLimit > 0 ? projectedTotal > creditLimit : projectedTotal > 0;
+          const projectedTotal = round2(currentUnpaid + netDue);
+          const hasCreditLimit =
+            customer.CreditLimit !== null &&
+            customer.CreditLimit !== undefined &&
+            Number(customer.CreditLimit) > 0;
+          const creditLimit = hasCreditLimit ? round2(Number(customer.CreditLimit)) : null;
+          const exceeded = hasCreditLimit && projectedTotal > creditLimit;
 
           creditWarning = {
             exceeded,
+            hasCreditLimit,
             currentUnpaid,
-            saleTotal: totalAmount,
+            saleTotal: vat.totalAmount,
+            netDue,
             projectedTotal,
             creditLimit,
             message: exceeded
@@ -460,16 +544,17 @@ router.post(
           `
           INSERT INTO dbo.Sale (
             ReceiptNo, CustomerID, PaymentMethod, PaymentReference,
-            Subtotal, VATRate, VATAmount, TotalAmount,
+            Subtotal, VATRate, VATAmount, TotalAmount, WithholdingTax,
             AmountTendered, ChangeAmount, ProcessedBy
           )
-          OUTPUT INSERTED.*
+          OUTPUT INSERTED.*, CONVERT(VARCHAR(10), CAST(INSERTED.SaleDate AS DATE), 23) AS SaleDateStr
           VALUES (
             @ReceiptNo, @CustomerID, @PaymentMethod, @PaymentReference,
             CAST(@Subtotal AS DECIMAL(14,2)),
             CAST(@VATRate AS DECIMAL(5,2)),
             CAST(@VATAmount AS DECIMAL(14,2)),
             CAST(@TotalAmount AS DECIMAL(14,2)),
+            CAST(@WithholdingTax AS DECIMAL(14,2)),
             CAST(@AmountTendered AS DECIMAL(14,2)),
             CAST(@ChangeAmount AS DECIMAL(14,2)),
             @ProcessedBy
@@ -480,22 +565,24 @@ router.post(
             CustomerID: customer ? customer.CustomerID : null,
             PaymentMethod: paymentMethod,
             PaymentReference: paymentReference,
-            Subtotal: subtotal,
-            VATRate: vatRate,
-            VATAmount: vatAmount,
-            TotalAmount: totalAmount,
+            Subtotal: vat.subtotal,
+            VATRate: vat.vatRate,
+            VATAmount: vat.vatAmount,
+            TotalAmount: vat.totalAmount,
+            WithholdingTax: withholdingTax,
             AmountTendered: amountTendered,
             ChangeAmount: changeAmount,
             ProcessedBy: req.user.userId,
           }
         );
         const sale = saleInsert.recordset[0];
+        const saleDateStr = sale.SaleDateStr || todayIsoDate();
 
         const insertedItems = [];
         for (const l of resolvedLines) {
           const fifo = await tx.execFIFO({
             itemId: l.itemId,
-            quantityKg: l.weightKg,
+            quantityKg: l.qty,
             movementType: 'Sale',
             referenceNo: receiptNo,
             movedBy: req.user.userId,
@@ -504,13 +591,13 @@ router.post(
           const siRes = await tx.query(
             `
             INSERT INTO dbo.SaleItem (
-              SaleID, ItemID, BatchID, PriceID, WeightKg, PricePerKg, LineTotal
+              SaleID, ItemID, BatchID, PriceID, WeightKg, UnitPrice, LineTotal
             )
             OUTPUT INSERTED.*
             VALUES (
               @SaleID, @ItemID, @BatchID, @PriceID,
               CAST(@WeightKg AS DECIMAL(12,3)),
-              CAST(@PricePerKg AS DECIMAL(10,2)),
+              CAST(@UnitPrice AS DECIMAL(10,2)),
               CAST(@LineTotal AS DECIMAL(14,2))
             )
             `,
@@ -519,8 +606,8 @@ router.post(
               ItemID: l.itemId,
               BatchID: fifo.primaryBatchId,
               PriceID: l.priceId,
-              WeightKg: l.weightKg,
-              PricePerKg: l.pricePerKg,
+              WeightKg: l.qty,
+              UnitPrice: l.unitPrice,
               LineTotal: l.lineTotal,
             }
           );
@@ -531,40 +618,48 @@ router.post(
 
           insertedItems.push({
             ...siRes.recordset[0],
+            Quantity: l.qty,
             ItemCode: l.itemCode,
             ItemName: l.itemName,
             CategoryName: l.categoryName,
-            OuterDiameterMm: l.outerDiameterMm,
-            WallThicknessMm: l.wallThicknessMm,
+            BillingUnit: l.billingUnit,
+            NominalSize: l.nominalSize,
+            ScheduleGauge: l.scheduleGauge,
+            EndType: l.endType,
             LengthM: l.lengthM,
+            StandardWeightKg: l.standardWeightKg,
             BatchNo: primaryBatch?.BatchNo || null,
             fifoBatches: fifo.batches || [],
           });
         }
 
-        // CRITICAL (REQ049 & CK_Invoice_SourceXOR): Credit POS sales automatically issue an Invoice (OrderID = NULL, SaleID = sale.SaleID)
+        // CRITICAL (REQ049 & CK_Invoice_SourceXOR): Credit POS sales automatically issue an Invoice (OrderID=NULL, ReleaseID=NULL, SaleID=sale.SaleID)
         let createdInvoice = null;
         if (paymentMethod === 'Credit' && customer) {
           const invoiceNo = await generateInvoiceNo(tx);
           const invRes = await tx.query(
             `
             INSERT INTO dbo.Invoice (
-              InvoiceNo, CustomerID, OrderID, SaleID, InvoiceDate, DueDate,
-              Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, IssuedBy
+              InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID,
+              DRDate, InvoiceDate, DueDate,
+              Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy
             )
             OUTPUT INSERTED.*
             VALUES (
               @InvoiceNo,
               @CustomerID,
               NULL,
+              NULL,
               @SaleID,
-              CAST(GETDATE() AS DATE),
-              DATEADD(DAY, @CreditTermDays, CAST(GETDATE() AS DATE)),
+              NULL,
+              CAST(@SaleDate AS DATE),
+              DATEADD(DAY, @CreditTermDays, CAST(@SaleDate AS DATE)),
               CAST(@Subtotal AS DECIMAL(14,2)),
               CAST(0.00 AS DECIMAL(14,2)),
               CAST(@VATRate AS DECIMAL(5,2)),
               CAST(@VATAmount AS DECIMAL(14,2)),
               CAST(@TotalAmount AS DECIMAL(14,2)),
+              CAST(@WithholdingTax AS DECIMAL(14,2)),
               @IssuedBy
             )
             `,
@@ -572,11 +667,13 @@ router.post(
               InvoiceNo: invoiceNo,
               CustomerID: customer.CustomerID,
               SaleID: sale.SaleID,
+              SaleDate: saleDateStr,
               CreditTermDays: Number(customer.CreditTermDays || 0),
-              Subtotal: subtotal,
-              VATRate: vatRate,
-              VATAmount: vatAmount,
-              TotalAmount: totalAmount,
+              Subtotal: vat.subtotal,
+              VATRate: vat.vatRate,
+              VATAmount: vat.vatAmount,
+              TotalAmount: vat.totalAmount,
+              WithholdingTax: withholdingTax,
               IssuedBy: req.user.userId,
             }
           );
@@ -586,12 +683,12 @@ router.post(
             await tx.query(
               `
               INSERT INTO dbo.InvoiceLine (
-                InvoiceID, ItemID, ReleaseItemID, PriceID, QuantityKg, PricePerKg, LineTotal
+                InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal
               )
               VALUES (
                 @InvoiceID, @ItemID, NULL, @PriceID,
-                CAST(@QuantityKg AS DECIMAL(12,3)),
-                CAST(@PricePerKg AS DECIMAL(10,2)),
+                CAST(@Quantity AS DECIMAL(12,3)),
+                CAST(@UnitPrice AS DECIMAL(10,2)),
                 CAST(@LineTotal AS DECIMAL(14,2))
               )
               `,
@@ -599,8 +696,8 @@ router.post(
                 InvoiceID: inv.InvoiceID,
                 ItemID: l.itemId,
                 PriceID: l.priceId,
-                QuantityKg: l.weightKg,
-                PricePerKg: l.pricePerKg,
+                Quantity: l.qty,
+                UnitPrice: l.unitPrice,
                 LineTotal: l.lineTotal,
               }
             );
@@ -619,7 +716,8 @@ router.post(
                 SaleID: sale.SaleID,
                 ReceiptNo: sale.ReceiptNo,
                 CustomerCode: customer.CustomerCode,
-                TotalAmount: totalAmount,
+                TotalAmount: vat.totalAmount,
+                WithholdingTax: withholdingTax,
               },
             },
             tx
@@ -640,7 +738,8 @@ router.post(
               ReceiptNo: sale.ReceiptNo,
               CustomerID: sale.CustomerID,
               PaymentMethod: paymentMethod,
-              TotalAmount: totalAmount,
+              TotalAmount: vat.totalAmount,
+              WithholdingTax: withholdingTax,
               ItemCount: insertedItems.length,
               LinkedInvoiceNo: createdInvoice?.InvoiceNo || null,
             },
@@ -651,11 +750,13 @@ router.post(
         return {
           sale: {
             ...sale,
+            NetDue: netDue,
             CustomerCode: customer ? customer.CustomerCode : 'WALK-IN',
             CustomerName: customer ? customer.CustomerName : 'Walk-In Customer',
             CustomerAddress: customer ? customer.Address : null,
             CustomerTIN: customer ? customer.TIN : null,
             TIN: customer ? customer.TIN : null,
+            IsVATExempt: Boolean(customer && customer.IsVATExempt),
             ProcessedByName: req.user.fullName,
             LinkedInvoiceID: createdInvoice?.InvoiceID || null,
             LinkedInvoiceNo: createdInvoice?.InvoiceNo || null,

@@ -120,6 +120,8 @@
     const totalBilled = Number(summary.totalInvoiced ?? invoices.reduce((s, i) => s + Number(i.TotalAmount || 0), 0));
     const totalPaid = Number(summary.totalPaid ?? invoices.reduce((s, i) => s + Number(i.PaidTotal || 0), 0));
     const totalEwt = Number(summary.totalWithholding ?? invoices.reduce((s, i) => s + Number(i.WithholdingTotal || 0), 0));
+    const totalInvEwt = Number(summary.totalInvoiceWithholding ?? invoices.reduce((s, i) => s + Number(i.InvoiceWithholdingTax || 0), 0));
+    const totalPayEwt = Number(summary.totalPaymentWithholding ?? invoices.reduce((s, i) => s + Number(i.PaymentWithholdingTotal || 0), 0));
 
     const header = kb.buildCompanyHeaderHtml(
       'STATEMENT OF ACCOUNT',
@@ -144,8 +146,8 @@
           <div class="print-box" style="display:flex;flex-direction:column;justify-content:space-between;">
             <div>
               <div class="text-xs text-muted font-bold" style="text-transform:uppercase;">Account Summary</div>
-              <div class="text-sm mt-1">Credit Terms: <strong>${Number(cust.CreditTermDays || 0) === 0 ? 'Cash (0d)' : `${cust.CreditTermDays} Days`}</strong> &bull; Limit: <strong class="num">${kb.fmtPeso(cust.CreditLimit || 0)}</strong></div>
-              <div class="text-xs text-muted num mt-1">Billed: ${kb.fmtPeso(totalBilled)} &bull; Paid: ${kb.fmtPeso(totalPaid)} &bull; EWT: ${kb.fmtPeso(totalEwt)}</div>
+              <div class="text-sm mt-1">Credit Terms: <strong>${Number(cust.CreditTermDays || 0) === 0 ? 'Cash (0d)' : `${cust.CreditTermDays} Days`}</strong> &bull; Limit: <strong class="num">${kb.fmtCreditLimit(cust.CreditLimit)}</strong></div>
+              <div class="text-xs text-muted num mt-1">Billed: ${kb.fmtPeso(totalBilled)} &bull; Paid: ${kb.fmtPeso(totalPaid)} &bull; EWT: ${kb.fmtPeso(totalEwt)}${(totalInvEwt > 0 || totalPayEwt > 0) ? ` (Inv ${kb.fmtPeso(totalInvEwt)} + Pay ${kb.fmtPeso(totalPayEwt)})` : ''}</div>
             </div>
             <div style="margin-top:8px;padding-top:8px;border-top:1px solid #CBD5E1;display:flex;justify-content:space-between;align-items:baseline;">
               <span class="text-xs font-bold" style="text-transform:uppercase;color:#1B365D;">Total Outstanding</span>
@@ -189,7 +191,7 @@
               const netMemo = Number(inv.DebitMemoTotal || 0) - Number(inv.CreditMemoTotal || 0);
               return `
                 <tr>
-                  <td class="num font-semibold">${kb.esc(inv.InvoiceNo)}</td>
+                  <td class="num font-semibold">${kb.esc(inv.InvoiceNo)}${inv.DeliveryReceiptNo ? `<div style="font-size:10px;color:#64748B;">DR: ${kb.esc(inv.DeliveryReceiptNo)}</div>` : ''}</td>
                   <td class="num">${kb.fmtDate(inv.InvoiceDate)}</td>
                   <td class="num">${kb.fmtDate(inv.DueDate)}</td>
                   <td class="num text-right">${kb.fmtPeso(inv.TotalAmount)}</td>
@@ -295,11 +297,11 @@
       <div class="screen-section" id="receivables-screen">
         <div class="screen-guide-bar guide-success">
           <div class="screen-guide-text">
-            <strong>Receivables, Payments, EWT &amp; Aging:</strong>
-            Track live open balances from <code>vw_InvoiceBalance</code>, record partial or full payments with BIR Expanded Withholding Tax (Form 2307), analyze 5-bucket Receivables Aging charts, and print Customer Statements of Account (SOA).
+            <strong>Receivables, 6-Channel Payments, EWT &amp; Aging:</strong>
+            Track live open balances from <code>vw_InvoiceBalance</code> (including Invoice EWT + Payment EWT), record settlements across <strong>Cash, Dated Check, PDC, Bank Transfer, GCash/Maya &amp; Other</strong> (V17/S4), analyze 5-bucket Aging, and print Customer SOAs.
           </div>
           <div class="screen-guide-badges">
-            <span class="req-pill success">REQ033–REQ039</span>
+            <span class="req-pill success">V11 · V17 · S4</span>
             <span class="req-pill copper">Step 5 of 5</span>
           </div>
         </div>
@@ -371,7 +373,11 @@
 
     async function openRecordPaymentModal(inv) {
       const rem = Math.max(0, Number(inv.RemainingBalance || 0));
-      const preVatBase = Number(inv.Subtotal || 0) + Number(inv.ChargesTotal || 0);
+      const invEwt = Number(inv.InvoiceWithholdingTax || 0);
+      const payEwtPrior = Number(inv.PaymentWithholdingTotal || 0);
+      const totalEwtPrior = Number(inv.WithholdingTotal ?? (invEwt + payEwtPrior));
+      // Subtotal in v2 is already VatableSales (Net of 12% VAT)
+      const preVatBase = Number(inv.Subtotal || 0);
       const ewt1 = Math.round(preVatBase * 0.01 * 100) / 100;
       const ewt2 = Math.round(preVatBase * 0.02 * 100) / 100;
 
@@ -379,17 +385,29 @@
         <div class="card" style="padding:14px;background:var(--surface-alt);margin-bottom:14px;">
           <div class="flex justify-between items-center flex-wrap gap-2">
             <div>
-              <div class="text-xs text-muted">Target Invoice</div>
+              <div class="text-xs text-muted">Target Invoice${inv.DeliveryReceiptNo ? ` · DR ${kb.esc(inv.DeliveryReceiptNo)}` : ''}</div>
               <div class="font-bold text-navy num" style="font-size:15px;">${kb.esc(inv.InvoiceNo)} — ${kb.esc(inv.CustomerName)}</div>
               <div class="text-xs text-muted">Due: <span class="num">${kb.fmtDate(inv.DueDate)}</span> &bull; ${kb.statusBadge(inv.PaymentStatus)}</div>
             </div>
             <div class="text-right">
               <div class="text-xs text-muted">Live Remaining Balance</div>
               <div class="num font-bold" style="font-size:20px;color:var(--copper);">${kb.fmtPeso(rem)}</div>
-              <div class="text-xs text-muted num">Billed: ${kb.fmtPeso(inv.TotalAmount)} &bull; Paid: ${kb.fmtPeso(inv.PaidTotal || 0)} &bull; EWT: ${kb.fmtPeso(inv.WithholdingTotal || 0)}</div>
+              <div class="text-xs text-muted num">
+                Billed: ${kb.fmtPeso(inv.TotalAmount)} &bull; Paid: ${kb.fmtPeso(inv.PaidTotal || 0)}
+              </div>
+              <div class="text-xs text-muted num">
+                Inv EWT: <strong>${kb.fmtPeso(invEwt)}</strong> + Pay EWT: <strong>${kb.fmtPeso(payEwtPrior)}</strong> = Total EWT: <strong>${kb.fmtPeso(totalEwtPrior)}</strong>
+              </div>
             </div>
           </div>
         </div>
+
+        ${invEwt > 0 ? `
+          <div class="alert alert-info" style="font-size:12.5px;margin-bottom:12px;">
+            <strong>Invoice EWT Already Applied (V11):</strong>
+            This invoice already has <strong class="num">${kb.fmtPeso(invEwt)}</strong> in 1% EWT deducted on issuance (already reflected in Remaining Balance above). Leave Payment EWT at <strong>₱0.00</strong> unless additional withholding tax is deducted on collection.
+          </div>
+        ` : ''}
 
         <form id="pay-form" class="form-grid-2">
           <div class="form-group">
@@ -397,16 +415,19 @@
             <input type="date" name="paymentDate" class="form-control num" value="${kb.todayISO()}" required />
           </div>
           <div class="form-group">
-            <label>Payment Method <span class="req">*</span></label>
-            <select name="paymentMethod" class="form-control" required>
+            <label>Payment Method (V17 / S4) <span class="req">*</span></label>
+            <select id="pay-method-sel" name="paymentMethod" class="form-control" required>
               <option value="Bank Transfer">Bank Transfer</option>
-              <option value="Check">Check</option>
               <option value="Cash">Cash</option>
+              <option value="Dated Check">Dated Check</option>
+              <option value="PDC">PDC (Post-Dated Check)</option>
+              <option value="GCash/Maya">GCash/Maya</option>
+              <option value="Other">Other</option>
             </select>
           </div>
 
           <div class="form-group">
-            <label for="pay-amt">Cash / Check / Bank Received (₱) <span class="req">*</span></label>
+            <label for="pay-amt">Amount Received (₱) <span class="req">*</span></label>
             <input type="number" id="pay-amt" name="amountReceived" class="form-control num" step="0.01" min="0"
               value="${rem.toFixed(2)}" required />
             <div class="flex gap-1 mt-1 flex-wrap">
@@ -416,25 +437,25 @@
           </div>
 
           <div class="form-group">
-            <label for="pay-ewt">Withholding Tax / EWT (₱) <span class="text-muted text-xs">(BIR 2307)</span></label>
+            <label for="pay-ewt">Payment EWT Withheld (₱) <span class="text-muted text-xs">(BIR Form 2307)</span></label>
             <input type="number" id="pay-ewt" name="withholdingTax" class="form-control num" step="0.01" min="0" value="0.00" />
             <div class="flex gap-1 mt-1 flex-wrap">
               <button type="button" class="btn btn-xs btn-outline" id="btn-ewt-1"
-                title="BIR Expanded Withholding Tax — 1% for purchase of goods (steel pipes/plates) computed on pre-VAT base (${kb.fmtPeso(preVatBase)})">
+                title="BIR 1% EWT for goods computed on Vatable Sales (${kb.fmtPeso(preVatBase)})">
                 1% Goods (${kb.fmtPeso(ewt1)})
               </button>
               <button type="button" class="btn btn-xs btn-outline" id="btn-ewt-2"
-                title="BIR Expanded Withholding Tax — 2% for services/fabrication computed on pre-VAT base (${kb.fmtPeso(preVatBase)})">
+                title="BIR 2% EWT for services computed on Vatable Sales (${kb.fmtPeso(preVatBase)})">
                 2% Services (${kb.fmtPeso(ewt2)})
               </button>
-              <button type="button" class="btn btn-xs btn-ghost" id="btn-ewt-clear" title="Clear EWT back to ₱0.00">₱0</button>
+              <button type="button" class="btn btn-xs btn-ghost" id="btn-ewt-clear" title="Clear Payment EWT back to ₱0.00">₱0</button>
             </div>
-            <div class="form-hint">BIR EWT is computed on pre-VAT sales (${kb.fmtPeso(preVatBase)}); both Cash/Bank + EWT reduce the remaining balance.</div>
+            <div class="form-hint">Computed on Vatable Sales (${kb.fmtPeso(preVatBase)}); both Amount Received + Payment EWT reduce Remaining Balance.</div>
           </div>
 
           <div class="form-group" style="grid-column:span 2;">
-            <label>Reference No. (Check No / Bank Ref / BIR 2307 Ref)</label>
-            <input type="text" name="referenceNo" class="form-control" maxlength="50" placeholder="e.g. BDO-2026-08812 / CHK-004921" />
+            <label id="pay-ref-lbl">Reference No. (Bank Ref / Check No / PDC Maturity / GCash Ref / 2307)</label>
+            <input type="text" id="pay-ref-inp" name="referenceNo" class="form-control" maxlength="50" placeholder="e.g. BDO-2026-08812 / CHK-004921 / GCASH-992104" />
           </div>
         </form>
 
@@ -451,10 +472,24 @@
         `,
         onMount: (modalEl) => {
           const form = modalEl.querySelector('#pay-form');
+          const methodSel = modalEl.querySelector('#pay-method-sel');
+          const refInp = modalEl.querySelector('#pay-ref-inp');
           const amtInp = modalEl.querySelector('#pay-amt');
           const ewtInp = modalEl.querySelector('#pay-ewt');
           const previewEl = modalEl.querySelector('#pay-live-preview');
           const saveBtn = modalEl.querySelector('#btn-save-payment');
+
+          const refPlaceholders = {
+            'Bank Transfer': 'e.g. BDO-2026-08812 / BPI Instapay Ref',
+            'Cash': 'e.g. Cash Receipt / CR-2026-0115 (optional)',
+            'Dated Check': 'e.g. BPI CHK-004921 (Dated Check)',
+            'PDC': 'e.g. MBTC PDC-008312 · Due 2027-01-15',
+            'GCash/Maya': 'e.g. GCASH-1029384756 / MAYA-882104',
+            'Other': 'e.g. Remittance / Wire / Offsetting Ref'
+          };
+          methodSel.addEventListener('change', () => {
+            refInp.placeholder = refPlaceholders[methodSel.value] || refPlaceholders['Other'];
+          });
 
           function updatePreview() {
             const amt = Math.max(0, parseFloat(amtInp.value) || 0);
@@ -627,21 +662,27 @@
           const credit = Number(inv.CreditMemoTotal || 0);
           const debit = Number(inv.DebitMemoTotal || 0);
           const netMemo = debit - credit;
+          const invEwt = Number(inv.InvoiceWithholdingTax || 0);
+          const payEwt = Number(inv.PaymentWithholdingTotal || 0);
+          const totalEwt = Number(inv.WithholdingTotal ?? (invEwt + payEwt));
           return `
             <tr class="${inv.PaymentStatus === 'Overdue' ? 'row-flagged' : ''}">
               <td>
                 <button type="button" class="btn-link num font-bold btn-rec-jump-inv" data-inv-id="${inv.InvoiceID}">${kb.esc(inv.InvoiceNo)}</button>
-                <div class="text-xs text-muted">${kb.esc(inv.CustomerName)}</div>
+                <div class="text-xs text-muted">${kb.esc(inv.CustomerName)}${inv.DeliveryReceiptNo ? ` · DR ${kb.esc(inv.DeliveryReceiptNo)}` : ''}</div>
               </td>
               <td class="num">
                 <div>${kb.fmtDate(inv.DueDate)}</div>
                 ${Number(inv.DaysOverdue) > 0
                   ? `<span class="badge badge-danger" style="font-size:10px;padding:1px 6px;">${inv.DaysOverdue}d overdue</span>`
-                  : `<span class="text-xs text-muted">Issued ${kb.fmtDate(inv.InvoiceDate)}</span>`}
+                  : `<span class="text-xs text-muted">${inv.DRDate ? 'DR ' + kb.fmtDate(inv.DRDate) : 'Issued ' + kb.fmtDate(inv.InvoiceDate)}</span>`}
               </td>
               <td class="num text-right">${kb.fmtPeso(inv.TotalAmount)}</td>
               <td class="num text-right text-success">${kb.fmtPeso(inv.PaidTotal || 0)}</td>
-              <td class="num text-right">${kb.fmtPeso(inv.WithholdingTotal || 0)}</td>
+              <td class="num text-right">
+                <div>${kb.fmtPeso(totalEwt)}</div>
+                ${(invEwt > 0 || payEwt > 0) ? `<div class="text-xs text-muted">Inv ${kb.fmtPeso(invEwt)} + Pay ${kb.fmtPeso(payEwt)}</div>` : ''}
+              </td>
               <td class="num text-right">
                 ${netMemo === 0 ? '<span class="text-muted">₱0.00</span>'
                   : `<span style="color:${netMemo < 0 ? '#0F766E' : '#C86D1F'};">${netMemo > 0 ? '+' : ''}${kb.fmtPeso(netMemo)}</span>`}
@@ -683,7 +724,75 @@
       tbody.addEventListener('click', (e) => {
         const invBtn = e.target.closest('.btn-rec-jump-inv');
         if (invBtn && invBtn.dataset.invId) {
-          kb.navigateTo('invoices', { openId: Number(invBtn.dataset.invId) });
+          const invId = Number(invBtn.dataset.invId);
+          if (kb.hasRole('Billing Clerk')) {
+            kb.navigateTo('invoices', { openId: invId });
+          } else {
+            // Accounting / Admin quick invoice ledger preview modal
+            const invObj = state.invoices.find((i) => Number(i.InvoiceID) === invId);
+            kb.openModal({
+              title: `Invoice Summary — ${invObj?.InvoiceNo || '#' + invId}`,
+              size: 'md',
+              bodyHtml: '<div class="loading-box"><div class="spinner"></div><span>Loading invoice ledger...</span></div>'
+            });
+            kb.api('GET', `/invoices/${invId}`).then((d) => {
+              const iv = d.invoice || d;
+              const lns = d.lines || [];
+              const invEwt = Number(iv.InvoiceWithholdingTax || 0);
+              const payEwt = Number(iv.PaymentWithholdingTotal || 0);
+              kb.openModal({
+                title: `Invoice Ledger — ${iv.InvoiceNo}`,
+                subtitle: `${iv.CustomerName}${iv.DeliveryReceiptNo ? ' · DR ' + iv.DeliveryReceiptNo : ''} · Due ${kb.fmtDate(iv.DueDate)}`,
+                size: 'lg',
+                bodyHtml: `
+                  <div class="balance-preview-box" style="margin-top:0;">
+                    <div class="balance-preview-col">
+                      <div class="balance-preview-label">Invoice Total (${Number(iv.VATRate) === 0 ? 'VAT-Exempt' : '12% VAT-Inc'})</div>
+                      <div class="balance-preview-value num">${kb.fmtPeso(iv.TotalAmount)}</div>
+                      <div class="balance-preview-sub">Vatable ${kb.fmtPeso(iv.Subtotal)} · VAT ${kb.fmtPeso(iv.VATAmount)}</div>
+                    </div>
+                    <div class="balance-preview-col">
+                      <div class="balance-preview-label">Paid + EWT Applied</div>
+                      <div class="balance-preview-value num is-credit">${kb.fmtPeso(Number(iv.PaidTotal || 0) + Number(iv.WithholdingTotal || 0))}</div>
+                      <div class="balance-preview-sub">Paid ${kb.fmtPeso(iv.PaidTotal || 0)} · Inv EWT ${kb.fmtPeso(invEwt)} · Pay EWT ${kb.fmtPeso(payEwt)}</div>
+                    </div>
+                    <div class="balance-preview-col is-highlight">
+                      <div class="balance-preview-label">Remaining Balance</div>
+                      <div class="balance-preview-value num">${kb.fmtPeso(Math.max(0, Number(iv.RemainingBalance || 0)))}</div>
+                      <div class="balance-preview-sub">${kb.esc(iv.PaymentStatus)}</div>
+                    </div>
+                  </div>
+                  <div class="table-wrap">
+                    <table class="data-table">
+                      <thead><tr><th>Steel Item</th><th>Unit</th><th class="text-right">Qty</th><th class="text-right">Unit Price</th><th class="text-right">Line Total</th></tr></thead>
+                      <tbody>
+                        ${lns.map((ln) => `
+                          <tr>
+                            <td><strong>${kb.esc(ln.ItemCode)}</strong> — ${kb.esc(ln.ItemName)}</td>
+                            <td>${kb.unitBadge(ln)}</td>
+                            <td class="num text-right">${kb.fmtQty(ln.Quantity ?? ln.QuantityKg, ln)}</td>
+                            <td class="num text-right">${kb.fmtUnitPrice(ln.UnitPrice ?? ln.PricePerKg, ln)}</td>
+                            <td class="num text-right font-semibold">${kb.fmtPeso(ln.LineTotal)}</td>
+                          </tr>
+                        `).join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                `,
+                footerHtml: `
+                  ${isAccounting && Number(iv.RemainingBalance || 0) > 0 ? `<button class="btn btn-primary" id="btn-quick-inv-pay">Record Payment</button>` : ''}
+                  <button class="btn btn-secondary" onclick="window.KiloBill.closeModal()">Close</button>
+                `,
+                onMount: (mEl) => {
+                  const pBtn = mEl.querySelector('#btn-quick-inv-pay');
+                  if (pBtn) pBtn.addEventListener('click', () => openRecordPaymentModal(iv));
+                }
+              });
+            }).catch((err) => {
+              kb.closeModal();
+              kb.toast(err.message, 'error');
+            });
+          }
           return;
         }
         const payBtn = e.target.closest('.btn-record-pay');
@@ -726,7 +835,7 @@
             CustomerCode: r.CustomerCode || '',
             CustomerName: r.CustomerName || 'Unknown',
             CreditTermDays: Number(r.CreditTermDays || 0),
-            CreditLimit: Number(r.CreditLimit || 0),
+            CreditLimit: (r.CreditLimit !== null && r.CreditLimit !== undefined && r.CreditLimit !== '') ? Number(r.CreditLimit) : null,
             CurrentBucket: 0,
             Bucket1To30: 0,
             Bucket31To60: 0,
@@ -822,10 +931,10 @@
         kc.renderBarChart(contentEl.querySelector('#aging-customers-bar'), {
           items: topCust.map((c) => ({
             label: c.CustomerName,
-            sublabel: c.CustomerCode,
+            sublabel: c.CreditLimit === null ? `${c.CustomerCode} · No Fixed Limit` : c.CustomerCode,
             value: c.TotalOpen,
-            threshold: c.CreditLimit > 0 ? c.CreditLimit : null,
-            color: (c.CreditLimit > 0 && c.TotalOpen > c.CreditLimit) ? '#DC2626' : '#1B365D'
+            threshold: (c.CreditLimit !== null && c.CreditLimit > 0) ? c.CreditLimit : null,
+            color: (c.CreditLimit !== null && c.CreditLimit > 0 && c.TotalOpen > c.CreditLimit) ? '#DC2626' : '#1B365D'
           })),
           valuePrefix: '₱',
           horizontal: true,

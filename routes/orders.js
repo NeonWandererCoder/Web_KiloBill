@@ -104,8 +104,12 @@ router.get(
           SELECT
             oi.OrderID,
             COUNT(*) AS ItemCount,
-            CAST(SUM(oi.OrderedKg) AS DECIMAL(12,3)) AS TotalOrderedKg,
-            CAST(SUM(ROUND(oi.OrderedKg * p.PricePerKg, 2)) AS DECIMAL(14,2)) AS EstimatedSubtotal
+            CAST(SUM(oi.OrderedQty) AS DECIMAL(12,3)) AS TotalOrderedQty,
+            CAST(AVG(oi.DiscountPct) AS DECIMAL(5,2)) AS AvgDiscountPct,
+            CAST(
+              SUM(ROUND(oi.OrderedQty * ROUND(p.UnitPrice * (1.0 - (oi.DiscountPct / 100.0)), 2), 2))
+              AS DECIMAL(14,2)
+            ) AS EstimatedGross
           FROM dbo.OrderItem AS oi
           INNER JOIN dbo.PriceList AS p ON p.PriceID = oi.PriceID
           GROUP BY oi.OrderID
@@ -114,14 +118,27 @@ router.get(
           SELECT
             wr.OrderID,
             COUNT(DISTINCT wr.ReleaseID) AS ReleaseCount,
+            COUNT(DISTINCT inv.InvoiceID) AS InvoicedReleaseCount,
             COUNT(ri.ReleaseItemID) AS ReleaseItemCount,
-            CAST(ISNULL(SUM(ri.ReportedKg), 0) AS DECIMAL(12,3)) AS TotalReportedKg,
-            CAST(ISNULL(SUM(ri.VerifiedKg), 0) AS DECIMAL(12,3)) AS TotalVerifiedKg,
+            CAST(ISNULL(SUM(ri.ReportedKg), 0) AS DECIMAL(12,3)) AS TotalReportedQty,
+            CAST(ISNULL(SUM(ri.VerifiedKg), 0) AS DECIMAL(12,3)) AS TotalVerifiedQty,
             SUM(CASE WHEN ri.IsFlagged = 1 THEN 1 ELSE 0 END) AS FlaggedMismatchCount,
             SUM(CASE WHEN ri.VerifiedKg IS NOT NULL AND ri.IsFlagged = 0 THEN 1 ELSE 0 END) AS VerifiedItemCount
           FROM dbo.WarehouseRelease AS wr
           LEFT JOIN dbo.ReleaseItem AS ri ON ri.ReleaseID = wr.ReleaseID
+          LEFT JOIN dbo.Invoice AS inv ON inv.ReleaseID = wr.ReleaseID
           GROUP BY wr.OrderID
+        ),
+        InvoiceAgg AS (
+          SELECT
+            OrderID,
+            COUNT(*) AS InvoiceCount,
+            STRING_AGG(CAST(InvoiceNo AS NVARCHAR(MAX)), N', ') WITHIN GROUP (ORDER BY InvoiceID ASC) AS InvoiceNos,
+            MAX(InvoiceID) AS LatestInvoiceID,
+            CAST(ISNULL(SUM(TotalAmount), 0) AS DECIMAL(14,2)) AS TotalInvoicedAmount
+          FROM dbo.Invoice
+          WHERE OrderID IS NOT NULL
+          GROUP BY OrderID
         )
         SELECT
           o.OrderID,
@@ -139,17 +156,21 @@ router.get(
           u.FullName AS CreatedByName,
           o.ConfirmedAt,
           ISNULL(oa.ItemCount, 0) AS ItemCount,
-          ISNULL(oa.TotalOrderedKg, CAST(0.000 AS DECIMAL(12,3))) AS TotalOrderedKg,
-          ISNULL(oa.EstimatedSubtotal, CAST(0.00 AS DECIMAL(14,2))) AS EstimatedSubtotal,
-          CAST(ROUND(ISNULL(oa.EstimatedSubtotal, 0) * CASE WHEN c.IsVATExempt = 1 THEN 0.00 ELSE 0.12 END, 2) AS DECIMAL(14,2)) AS EstimatedVAT,
-          CAST(
-            ISNULL(oa.EstimatedSubtotal, 0)
-            + ROUND(ISNULL(oa.EstimatedSubtotal, 0) * CASE WHEN c.IsVATExempt = 1 THEN 0.00 ELSE 0.12 END, 2)
-            AS DECIMAL(14,2)
-          ) AS EstimatedTotal,
+          ISNULL(oa.TotalOrderedQty, CAST(0.000 AS DECIMAL(12,3))) AS TotalOrderedQty,
+          ISNULL(oa.AvgDiscountPct, CAST(0.00 AS DECIMAL(5,2))) AS AvgDiscountPct,
+          CASE
+            WHEN c.IsVATExempt = 1 THEN ISNULL(oa.EstimatedGross, CAST(0.00 AS DECIMAL(14,2)))
+            ELSE CAST(ROUND(ISNULL(oa.EstimatedGross, 0.00) / 1.12, 2) AS DECIMAL(14,2))
+          END AS EstimatedSubtotal,
+          CASE
+            WHEN c.IsVATExempt = 1 THEN CAST(0.00 AS DECIMAL(14,2))
+            ELSE CAST(ISNULL(oa.EstimatedGross, 0.00) - ROUND(ISNULL(oa.EstimatedGross, 0.00) / 1.12, 2) AS DECIMAL(14,2))
+          END AS EstimatedVAT,
+          ISNULL(oa.EstimatedGross, CAST(0.00 AS DECIMAL(14,2))) AS EstimatedTotal,
           ISNULL(ra.ReleaseCount, 0) AS ReleaseCount,
-          ISNULL(ra.TotalReportedKg, CAST(0.000 AS DECIMAL(12,3))) AS TotalReportedKg,
-          ISNULL(ra.TotalVerifiedKg, CAST(0.000 AS DECIMAL(12,3))) AS TotalVerifiedKg,
+          ISNULL(ra.InvoicedReleaseCount, 0) AS InvoicedReleaseCount,
+          ISNULL(ra.TotalReportedQty, CAST(0.000 AS DECIMAL(12,3))) AS TotalReportedQty,
+          ISNULL(ra.TotalVerifiedQty, CAST(0.000 AS DECIMAL(12,3))) AS TotalVerifiedQty,
           ISNULL(ra.FlaggedMismatchCount, 0) AS FlaggedMismatchCount,
           CASE
             WHEN ISNULL(ra.ReleaseItemCount, 0) > 0
@@ -158,14 +179,16 @@ router.get(
             THEN CAST(1 AS BIT)
             ELSE CAST(0 AS BIT)
           END AS AllReleaseItemsVerified,
-          inv.InvoiceID,
-          inv.InvoiceNo
+          ISNULL(ia.InvoiceCount, 0) AS InvoiceCount,
+          ia.LatestInvoiceID AS InvoiceID,
+          ia.InvoiceNos AS InvoiceNo,
+          ISNULL(ia.TotalInvoicedAmount, CAST(0.00 AS DECIMAL(14,2))) AS TotalInvoicedAmount
         FROM dbo.CustomerOrder AS o
         INNER JOIN dbo.Customer AS c ON c.CustomerID = o.CustomerID
         INNER JOIN dbo.UserAccount AS u ON u.UserID = o.CreatedBy
         LEFT JOIN OrderAgg AS oa ON oa.OrderID = o.OrderID
         LEFT JOIN ReleaseAgg AS ra ON ra.OrderID = o.OrderID
-        LEFT JOIN dbo.Invoice AS inv ON inv.OrderID = o.OrderID
+        LEFT JOIN InvoiceAgg AS ia ON ia.OrderID = o.OrderID
         WHERE (@Status IS NULL OR o.[Status] = @Status)
           AND (@CustomerID IS NULL OR o.CustomerID = @CustomerID)
           AND (
@@ -173,7 +196,7 @@ router.get(
             OR o.OrderNo LIKE N'%' + @Query + N'%'
             OR c.CustomerName LIKE N'%' + @Query + N'%'
             OR c.CustomerCode LIKE N'%' + @Query + N'%'
-            OR inv.InvoiceNo LIKE N'%' + @Query + N'%'
+            OR ia.InvoiceNos LIKE N'%' + @Query + N'%'
           )
         ORDER BY o.OrderDate DESC, o.OrderID DESC
         `,
@@ -242,17 +265,11 @@ router.get(
           o.[Status],
           o.CreatedBy,
           u.FullName AS CreatedByName,
-          o.ConfirmedAt,
-          inv.InvoiceID,
-          inv.InvoiceNo,
-          inv.TotalAmount AS InvoiceTotalAmount,
-          inv.RemainingBalance AS InvoiceRemainingBalance,
-          inv.PaymentStatus AS InvoicePaymentStatus
+          o.ConfirmedAt
         FROM dbo.CustomerOrder AS o
         INNER JOIN dbo.Customer AS c ON c.CustomerID = o.CustomerID
         INNER JOIN dbo.UserAccount AS u ON u.UserID = o.CreatedBy
         LEFT JOIN CustBal AS cb ON cb.CustomerID = c.CustomerID
-        LEFT JOIN dbo.vw_InvoiceBalance AS inv ON inv.OrderID = o.OrderID
         WHERE o.OrderID = @OrderID
         `,
         { OrderID: orderId }
@@ -263,9 +280,19 @@ router.get(
       }
       const order = orderRes.recordset[0];
 
-      const [itemsRes, releasesRes, releaseItemsRes] = await Promise.all([
+      const [itemsRes, releasesRes, releaseItemsRes, invoicesRes] = await Promise.all([
         db.query(
           `
+          WITH ReleasedByOrderItem AS (
+            SELECT
+              ri.OrderItemID,
+              CAST(ISNULL(SUM(ri.ReportedKg), 0) AS DECIMAL(12,3)) AS ReleasedQty,
+              CAST(ISNULL(SUM(ISNULL(ri.VerifiedKg, 0)), 0) AS DECIMAL(12,3)) AS VerifiedQty
+            FROM dbo.ReleaseItem AS ri
+            INNER JOIN dbo.WarehouseRelease AS wr ON wr.ReleaseID = ri.ReleaseID
+            WHERE wr.OrderID = @OrderID
+            GROUP BY ri.OrderItemID
+          )
           SELECT
             oi.OrderItemID,
             oi.OrderID,
@@ -273,22 +300,40 @@ router.get(
             s.ItemCode,
             s.ItemName,
             cat.CategoryName,
-            s.OuterDiameterMm,
-            s.WallThicknessMm,
+            s.BillingUnit,
+            s.NominalSize,
+            s.ScheduleGauge,
+            s.EndType,
             s.LengthM,
-            s.StockKg,
-            s.ReorderLevelKg,
-            oi.OrderedKg,
+            s.StandardWeightKg,
+            s.StockQty,
+            s.ReorderLevel,
+            oi.OrderedQty,
+            oi.DiscountPct,
+            ISNULL(rbi.ReleasedQty, CAST(0.000 AS DECIMAL(12,3))) AS ReleasedQty,
+            ISNULL(rbi.VerifiedQty, CAST(0.000 AS DECIMAL(12,3))) AS VerifiedQty,
+            CAST(
+              CASE
+                WHEN oi.OrderedQty - ISNULL(rbi.ReleasedQty, 0) > 0
+                THEN oi.OrderedQty - ISNULL(rbi.ReleasedQty, 0)
+                ELSE 0.000
+              END
+              AS DECIMAL(12,3)
+            ) AS RemainingToReleaseQty,
             oi.PriceID,
-            p.PricePerKg,
+            p.UnitPrice,
+            CAST(ROUND(p.UnitPrice * (1.0 - (oi.DiscountPct / 100.0)), 2) AS DECIMAL(10,2)) AS NetUnitPrice,
             p.EffectiveDate AS PriceEffectiveDate,
             pa.FullName AS PriceApprovedByName,
             oi.PriceSelectedBy,
             ps.FullName AS PriceSelectedByName,
             psr.RoleName AS PriceSelectedByRole,
             CASE WHEN psr.RoleName = N'Admin / Management' THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsPriceOverridden,
-            CAST(ROUND(oi.OrderedKg * p.PricePerKg, 2) AS DECIMAL(14,2)) AS EstimatedLineTotal,
-            CASE WHEN s.StockKg >= oi.OrderedKg THEN N'In Stock' ELSE N'Requires Production' END AS StockAvailability
+            CAST(
+              ROUND(oi.OrderedQty * ROUND(p.UnitPrice * (1.0 - (oi.DiscountPct / 100.0)), 2), 2)
+              AS DECIMAL(14,2)
+            ) AS EstimatedLineTotal,
+            CASE WHEN s.StockQty >= oi.OrderedQty THEN N'In Stock' ELSE N'Requires Production' END AS StockAvailability
           FROM dbo.OrderItem AS oi
           INNER JOIN dbo.SteelItem AS s ON s.ItemID = oi.ItemID
           INNER JOIN dbo.ItemCategory AS cat ON cat.CategoryID = s.CategoryID
@@ -296,6 +341,7 @@ router.get(
           INNER JOIN dbo.UserAccount AS pa ON pa.UserID = p.ApprovedBy
           LEFT JOIN dbo.UserAccount AS ps ON ps.UserID = oi.PriceSelectedBy
           LEFT JOIN dbo.[Role] AS psr ON psr.RoleID = ps.RoleID
+          LEFT JOIN ReleasedByOrderItem AS rbi ON rbi.OrderItemID = oi.OrderItemID
           WHERE oi.OrderID = @OrderID
           ORDER BY oi.OrderItemID ASC
           `,
@@ -307,11 +353,16 @@ router.get(
             wr.ReleaseID,
             wr.OrderID,
             wr.ReleaseDate,
+            CAST(wr.ReleaseDate AS DATE) AS DRDate,
             wr.DeliveryReceiptNo,
             wr.ReleasedBy,
-            u.FullName AS ReleasedByName
+            u.FullName AS ReleasedByName,
+            inv.InvoiceID,
+            inv.InvoiceNo,
+            CASE WHEN inv.InvoiceID IS NOT NULL THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsInvoiced
           FROM dbo.WarehouseRelease AS wr
           INNER JOIN dbo.UserAccount AS u ON u.UserID = wr.ReleasedBy
+          LEFT JOIN dbo.Invoice AS inv ON inv.ReleaseID = wr.ReleaseID
           WHERE wr.OrderID = @OrderID
           ORDER BY wr.ReleaseDate ASC, wr.ReleaseID ASC
           `,
@@ -326,7 +377,11 @@ router.get(
             oi.ItemID,
             s.ItemCode,
             s.ItemName,
-            oi.OrderedKg,
+            s.BillingUnit,
+            s.NominalSize,
+            s.ScheduleGauge,
+            oi.OrderedQty,
+            oi.DiscountPct,
             ri.BatchID,
             sb.BatchNo,
             ri.ReportedKg,
@@ -343,6 +398,31 @@ router.get(
           `,
           { OrderID: orderId }
         ),
+        db.query(
+          `
+          SELECT
+            InvoiceID,
+            InvoiceNo,
+            ReleaseID,
+            DeliveryReceiptNo,
+            DRDate,
+            InvoiceDate,
+            DueDate,
+            Subtotal,
+            ChargesTotal,
+            VATRate,
+            VATAmount,
+            TotalAmount,
+            InvoiceWithholdingTax,
+            WithholdingTotal,
+            RemainingBalance,
+            PaymentStatus
+          FROM dbo.vw_InvoiceBalance
+          WHERE OrderID = @OrderID
+          ORDER BY InvoiceDate ASC, InvoiceID ASC
+          `,
+          { OrderID: orderId }
+        ),
       ]);
 
       const relItemMap = new Map();
@@ -351,22 +431,42 @@ router.get(
         relItemMap.get(ri.ReleaseID).push(ri);
       }
 
-      const releases = releasesRes.recordset.map((r) => ({
-        ...r,
-        items: relItemMap.get(r.ReleaseID) || [],
-      }));
+      const releases = releasesRes.recordset.map((r) => {
+        const rItems = relItemMap.get(r.ReleaseID) || [];
+        const flaggedCount = rItems.filter((i) => i.IsFlagged).length;
+        const verifiedCount = rItems.filter((i) => i.VerifiedKg !== null && !i.IsFlagged).length;
+        let verificationStatus = 'Pending Verification';
+        if (flaggedCount > 0) verificationStatus = 'Flagged';
+        else if (rItems.length > 0 && verifiedCount === rItems.length) verificationStatus = 'Verified';
+
+        return {
+          ...r,
+          verificationStatus,
+          allVerified: rItems.length > 0 && verifiedCount === rItems.length && flaggedCount === 0,
+          items: rItems,
+        };
+      });
 
       const items = itemsRes.recordset;
-      const estimatedSubtotal = round2(
+      const invoices = invoicesRes.recordset;
+      const estimatedTotal = round2(
         items.reduce((sum, it) => sum + Number(it.EstimatedLineTotal || 0), 0)
       );
       const vatRate = order.IsVATExempt ? 0 : 12;
-      const estimatedVAT = round2((estimatedSubtotal * vatRate) / 100);
-      const estimatedTotal = round2(estimatedSubtotal + estimatedVAT);
+      const estimatedSubtotal = vatRate > 0 ? round2(estimatedTotal / 1.12) : estimatedTotal;
+      const estimatedVAT = round2(estimatedTotal - estimatedSubtotal);
+
+      const latestInv = invoices.length ? invoices[invoices.length - 1] : null;
 
       return res.json({
         order: {
           ...order,
+          InvoiceCount: invoices.length,
+          InvoiceID: latestInv ? latestInv.InvoiceID : null,
+          InvoiceNo: invoices.length ? invoices.map((i) => i.InvoiceNo).join(', ') : null,
+          InvoiceTotalAmount: round2(invoices.reduce((s, i) => s + Number(i.TotalAmount || 0), 0)),
+          InvoiceRemainingBalance: round2(invoices.reduce((s, i) => s + Number(i.RemainingBalance || 0), 0)),
+          InvoicePaymentStatus: latestInv ? latestInv.PaymentStatus : null,
           EstimatedSubtotal: estimatedSubtotal,
           VATRate: vatRate,
           EstimatedVAT: estimatedVAT,
@@ -374,6 +474,7 @@ router.get(
         },
         items,
         releases,
+        invoices,
       });
     } catch (err) {
       return handleError(res, err, 'Failed to load order details.');
@@ -408,18 +509,31 @@ router.post(
 
       const normalizedItems = rawItems.map((it, idx) => {
         const itemId = Number(pick(it, 'itemId', 'ItemID'));
-        const orderedKg = round3(Number(pick(it, 'orderedKg', 'OrderedKg')));
+        const orderedQty = round3(
+          Number(pick(it, 'orderedQty', 'OrderedQty', 'quantity', 'Quantity', 'orderedKg', 'OrderedKg'))
+        );
+        const rawDiscount = pick(it, 'discountPct', 'DiscountPct');
+        const discountPct =
+          rawDiscount === undefined || rawDiscount === null || String(rawDiscount).trim() === ''
+            ? 0
+            : round2(Number(rawDiscount));
+
         if (!Number.isInteger(itemId) || itemId <= 0) {
           const err = new Error(`Line ${idx + 1}: valid itemId is required.`);
           err.statusCode = 400;
           throw err;
         }
-        if (!Number.isFinite(orderedKg) || orderedKg <= 0) {
-          const err = new Error(`Line ${idx + 1}: orderedKg must be greater than 0.`);
+        if (!Number.isFinite(orderedQty) || orderedQty <= 0) {
+          const err = new Error(`Line ${idx + 1}: orderedQty must be greater than 0.`);
           err.statusCode = 400;
           throw err;
         }
-        return { itemId, orderedKg };
+        if (!Number.isFinite(discountPct) || discountPct < 0 || discountPct > 100) {
+          const err = new Error(`Line ${idx + 1}: discountPct must be between 0 and 100.`);
+          err.statusCode = 400;
+          throw err;
+        }
+        return { itemId, orderedQty, discountPct };
       });
 
       const payload = await db.withTransaction(async (tx) => {
@@ -439,11 +553,18 @@ router.post(
           throw err;
         }
 
-        // Resolve steel items & active approved price as of OrderDate (REQ022)
+        // Resolve steel items & active approved price as of OrderDate (REQ022, V5/S5, V8)
         const resolvedLines = [];
         for (const line of normalizedItems) {
           const itemRes = await tx.query(
-            `SELECT ItemID, ItemCode, ItemName, StockKg, ReorderLevelKg, IsActive FROM dbo.SteelItem WHERE ItemID = @ItemID`,
+            `
+            SELECT
+              ItemID, ItemCode, ItemName, BillingUnit,
+              NominalSize, ScheduleGauge, EndType, LengthM, StandardWeightKg,
+              StockQty, ReorderLevel, IsActive
+            FROM dbo.SteelItem
+            WHERE ItemID = @ItemID
+            `,
             { ItemID: line.itemId }
           );
           if (!itemRes.recordset.length) {
@@ -460,7 +581,7 @@ router.post(
 
           const priceRes = await tx.query(
             `
-            SELECT TOP (1) PriceID, PricePerKg, EffectiveDate
+            SELECT TOP (1) PriceID, UnitPrice, EffectiveDate
             FROM dbo.PriceList
             WHERE ItemID = @ItemID
               AND EffectiveDate <= CAST(@OrderDate AS DATE)
@@ -476,23 +597,33 @@ router.post(
             throw err;
           }
           const price = priceRes.recordset[0];
-          const lineTotal = round2(line.orderedKg * Number(price.PricePerKg));
+          const unitPrice = Number(price.UnitPrice);
+          const netUnitPrice = round2(unitPrice * (1 - line.discountPct / 100));
+          const lineTotal = round2(line.orderedQty * netUnitPrice);
 
           resolvedLines.push({
             itemId: item.ItemID,
             itemCode: item.ItemCode,
             itemName: item.ItemName,
-            stockKg: Number(item.StockKg),
-            orderedKg: line.orderedKg,
+            billingUnit: item.BillingUnit,
+            nominalSize: item.NominalSize,
+            scheduleGauge: item.ScheduleGauge,
+            endType: item.EndType,
+            lengthM: item.LengthM,
+            standardWeightKg: item.StandardWeightKg,
+            stockQty: Number(item.StockQty),
+            orderedQty: line.orderedQty,
+            discountPct: line.discountPct,
             priceId: price.PriceID,
-            pricePerKg: Number(price.PricePerKg),
+            unitPrice,
+            netUnitPrice,
             effectiveDate: price.EffectiveDate,
             lineTotal,
-            stockAvailability: Number(item.StockKg) >= line.orderedKg ? 'In Stock' : 'Requires Production',
+            stockAvailability: Number(item.StockQty) >= line.orderedQty ? 'In Stock' : 'Requires Production',
           });
         }
 
-        // Live unpaid balance & credit limit check (REQ004)
+        // Live unpaid balance & optional credit limit check (V18: triggers ONLY when CreditLimit IS NOT NULL AND CreditLimit > 0)
         const balRes = await tx.query(
           `
           SELECT CAST(ISNULL(SUM(CASE WHEN RemainingBalance > 0 THEN RemainingBalance ELSE 0.00 END), 0.00) AS DECIMAL(14,2)) AS CurrentUnpaid
@@ -502,15 +633,19 @@ router.post(
           { CustomerID: customerId }
         );
         const currentUnpaid = round2(Number(balRes.recordset[0]?.CurrentUnpaid || 0));
-        const estimatedSubtotal = round2(resolvedLines.reduce((acc, l) => acc + l.lineTotal, 0));
+        // V8: PriceList.UnitPrice is 12% VAT-Inclusive
+        const orderEstimate = round2(resolvedLines.reduce((acc, l) => acc + l.lineTotal, 0));
         const vatRate = customer.IsVATExempt ? 0 : 12;
-        const estimatedVAT = round2((estimatedSubtotal * vatRate) / 100);
-        const orderEstimate = round2(estimatedSubtotal + estimatedVAT);
+        const estimatedSubtotal = vatRate > 0 ? round2(orderEstimate / 1.12) : orderEstimate;
+        const estimatedVAT = round2(orderEstimate - estimatedSubtotal);
         const projectedTotal = round2(currentUnpaid + orderEstimate);
-        const creditLimit = round2(Number(customer.CreditLimit || 0));
-        const exceeded =
-          (creditLimit > 0 && projectedTotal > creditLimit) ||
-          (Number(customer.CreditTermDays) > 0 && creditLimit === 0 && projectedTotal > 0);
+
+        const hasCreditLimit =
+          customer.CreditLimit !== null &&
+          customer.CreditLimit !== undefined &&
+          Number(customer.CreditLimit) > 0;
+        const creditLimit = hasCreditLimit ? round2(Number(customer.CreditLimit)) : null;
+        const exceeded = hasCreditLimit && projectedTotal > creditLimit;
 
         const orderNo = await generateOrderNo(tx, orderDate);
 
@@ -534,14 +669,22 @@ router.post(
         for (const l of resolvedLines) {
           const oiRes = await tx.query(
             `
-            INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedKg, PriceID, PriceSelectedBy)
+            INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
             OUTPUT INSERTED.*
-            VALUES (@OrderID, @ItemID, CAST(@OrderedKg AS DECIMAL(12,3)), @PriceID, @PriceSelectedBy)
+            VALUES (
+              @OrderID,
+              @ItemID,
+              CAST(@OrderedQty AS DECIMAL(12,3)),
+              CAST(@DiscountPct AS DECIMAL(5,2)),
+              @PriceID,
+              @PriceSelectedBy
+            )
             `,
             {
               OrderID: order.OrderID,
               ItemID: l.itemId,
-              OrderedKg: l.orderedKg,
+              OrderedQty: l.orderedQty,
+              DiscountPct: l.discountPct,
               PriceID: l.priceId,
               PriceSelectedBy: req.user.userId,
             }
@@ -550,15 +693,23 @@ router.post(
             ...oiRes.recordset[0],
             ItemCode: l.itemCode,
             ItemName: l.itemName,
-            PricePerKg: l.pricePerKg,
+            BillingUnit: l.billingUnit,
+            NominalSize: l.nominalSize,
+            ScheduleGauge: l.scheduleGauge,
+            EndType: l.endType,
+            LengthM: l.lengthM,
+            StandardWeightKg: l.standardWeightKg,
+            UnitPrice: l.unitPrice,
+            NetUnitPrice: l.netUnitPrice,
             EstimatedLineTotal: l.lineTotal,
-            StockKg: l.stockKg,
+            StockQty: l.stockQty,
             StockAvailability: l.stockAvailability,
           });
         }
 
         const creditWarning = {
           exceeded,
+          hasCreditLimit,
           currentUnpaid,
           orderEstimate,
           projectedTotal,
@@ -809,9 +960,10 @@ router.patch(
       const result = await db.withTransaction(async (tx) => {
         const orderRes = await tx.query(
           `
-          SELECT o.*, inv.InvoiceID
+          SELECT
+            o.*,
+            (SELECT TOP (1) InvoiceID FROM dbo.Invoice WHERE OrderID = o.OrderID) AS ExistingInvoiceID
           FROM dbo.CustomerOrder AS o
-          LEFT JOIN dbo.Invoice AS inv ON inv.OrderID = o.OrderID
           WHERE o.OrderID = @OrderID
           `,
           { OrderID: orderId }
@@ -822,8 +974,8 @@ router.patch(
           throw err;
         }
         const order = orderRes.recordset[0];
-        if (order.Status === 'Invoiced' || order.InvoiceID) {
-          const err = new Error('Cannot override price on an already invoiced order.');
+        if (order.Status === 'Invoiced' || order.ExistingInvoiceID) {
+          const err = new Error('Cannot override price on an order that already has an issued invoice.');
           err.statusCode = 400;
           throw err;
         }
@@ -835,7 +987,7 @@ router.patch(
 
         const itemRes = await tx.query(
           `
-          SELECT oi.*, p.PricePerKg AS OldPricePerKg, p.EffectiveDate AS OldEffectiveDate, s.ItemCode
+          SELECT oi.*, p.UnitPrice AS OldUnitPrice, p.EffectiveDate AS OldEffectiveDate, s.ItemCode, s.BillingUnit
           FROM dbo.OrderItem AS oi
           INNER JOIN dbo.PriceList AS p ON p.PriceID = oi.PriceID
           INNER JOIN dbo.SteelItem AS s ON s.ItemID = oi.ItemID
@@ -890,28 +1042,34 @@ router.patch(
               OrderNo: order.OrderNo,
               ItemCode: orderItem.ItemCode,
               PriceID: orderItem.PriceID,
-              PricePerKg: Number(orderItem.OldPricePerKg),
+              UnitPrice: Number(orderItem.OldUnitPrice),
               PriceSelectedBy: orderItem.PriceSelectedBy,
             },
             newValue: {
               OrderNo: order.OrderNo,
               ItemCode: orderItem.ItemCode,
               PriceID: newPrice.PriceID,
-              PricePerKg: Number(newPrice.PricePerKg),
+              UnitPrice: Number(newPrice.UnitPrice),
               PriceSelectedBy: req.user.userId,
             },
           },
           tx
         );
 
+        const netUnitPrice = round2(
+          Number(newPrice.UnitPrice) * (1 - Number(orderItem.DiscountPct || 0) / 100)
+        );
+
         return {
           orderItem: {
             ...updateRes.recordset[0],
-            PricePerKg: Number(newPrice.PricePerKg),
+            BillingUnit: orderItem.BillingUnit,
+            UnitPrice: Number(newPrice.UnitPrice),
+            NetUnitPrice: netUnitPrice,
             EffectiveDate: newPrice.EffectiveDate,
           },
-          oldPrice: { PriceID: orderItem.PriceID, PricePerKg: Number(orderItem.OldPricePerKg) },
-          newPrice: { PriceID: newPrice.PriceID, PricePerKg: Number(newPrice.PricePerKg) },
+          oldPrice: { PriceID: orderItem.PriceID, UnitPrice: Number(orderItem.OldUnitPrice) },
+          newPrice: { PriceID: newPrice.PriceID, UnitPrice: Number(newPrice.UnitPrice) },
         };
       });
 

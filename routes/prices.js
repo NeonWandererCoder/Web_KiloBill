@@ -44,6 +44,9 @@ router.get('/current', requireAuth, async (req, res) => {
   try {
     const q = cleanStr(req.query.q, 100);
     const categoryId = req.query.categoryId ? Number(req.query.categoryId) : null;
+    const billingUnitRaw = cleanStr(req.query.billingUnit, 10);
+    const billingUnit =
+      billingUnitRaw && ['Piece', 'Kg'].includes(billingUnitRaw) ? billingUnitRaw : null;
 
     const result = await db.query(
       `
@@ -51,7 +54,7 @@ router.get('/current', requireAuth, async (req, res) => {
         SELECT
           p.ItemID,
           p.PriceID AS NextPriceID,
-          p.PricePerKg AS NextPricePerKg,
+          p.UnitPrice AS NextUnitPrice,
           p.EffectiveDate AS NextEffectiveDate,
           ROW_NUMBER() OVER (PARTITION BY p.ItemID ORDER BY p.EffectiveDate ASC, p.PriceID DESC) AS rn
         FROM dbo.PriceList AS p
@@ -63,34 +66,41 @@ router.get('/current', requireAuth, async (req, res) => {
         cp.ItemName,
         cp.CategoryID,
         cp.CategoryName,
-        cp.OuterDiameterMm,
-        cp.WallThicknessMm,
+        cp.BillingUnit,
+        cp.NominalSize,
+        cp.ScheduleGauge,
+        cp.EndType,
         cp.LengthM,
-        cp.StockKg,
-        cp.ReorderLevelKg,
-        CASE WHEN cp.StockKg <= cp.ReorderLevelKg THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsLowStock,
+        cp.StandardWeightKg,
+        cp.StockQty,
+        cp.ReorderLevel,
+        CASE WHEN cp.StockQty <= cp.ReorderLevel THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsLowStock,
         cp.PriceID,
-        cp.PricePerKg,
+        cp.UnitPrice,
         cp.EffectiveDate,
         cp.ApprovedBy,
         cp.ApprovedByName,
         cp.PriceCreatedAt,
         fp.NextPriceID,
-        fp.NextPricePerKg,
+        fp.NextUnitPrice,
         fp.NextEffectiveDate
       FROM dbo.vw_CurrentPriceList AS cp
       LEFT JOIN FuturePrice AS fp ON fp.ItemID = cp.ItemID AND fp.rn = 1
       WHERE (@CategoryID IS NULL OR cp.CategoryID = @CategoryID)
+        AND (@BillingUnit IS NULL OR cp.BillingUnit = @BillingUnit)
         AND (
           @Query IS NULL
           OR cp.ItemCode LIKE N'%' + @Query + N'%'
           OR cp.ItemName LIKE N'%' + @Query + N'%'
           OR cp.CategoryName LIKE N'%' + @Query + N'%'
+          OR cp.NominalSize LIKE N'%' + @Query + N'%'
+          OR cp.ScheduleGauge LIKE N'%' + @Query + N'%'
         )
       ORDER BY cp.CategoryName ASC, cp.ItemCode ASC
       `,
       {
         CategoryID: Number.isInteger(categoryId) && categoryId > 0 ? categoryId : null,
+        BillingUnit: billingUnit,
         Query: q,
       }
     );
@@ -117,8 +127,11 @@ router.get(
           p.ItemID,
           s.ItemCode,
           s.ItemName,
+          s.BillingUnit,
+          s.NominalSize,
+          s.ScheduleGauge,
           c.CategoryName,
-          p.PricePerKg,
+          p.UnitPrice,
           p.EffectiveDate,
           p.ApprovedBy,
           u.FullName AS ApprovedByName,
@@ -145,8 +158,9 @@ router.get(
           priceId: r.PriceID,
           itemId: r.ItemID,
           itemCode: r.ItemCode,
+          billingUnit: r.BillingUnit,
           effectiveDate: r.EffectiveDate,
-          pricePerKg: Number(r.PricePerKg),
+          unitPrice: Number(r.UnitPrice),
           approvedByName: r.ApprovedByName,
         }));
 
@@ -157,7 +171,7 @@ router.get(
   }
 );
 
-// POST /api/prices (Admin / Management ONLY — REQ020, REQ021, REQ090)
+// POST /api/prices (Admin / Management ONLY — REQ020, REQ021, REQ090, V4/V7/V8)
 router.post(
   '/',
   requireAuth,
@@ -165,15 +179,15 @@ router.post(
   async (req, res) => {
     try {
       const itemId = Number(pick(req.body, 'itemId', 'ItemID'));
-      const pricePerKg = round2(Number(pick(req.body, 'pricePerKg', 'PricePerKg')));
+      const unitPrice = round2(Number(pick(req.body, 'unitPrice', 'UnitPrice', 'pricePerKg', 'PricePerKg')));
       const effectiveDate =
         cleanStr(pick(req.body, 'effectiveDate', 'EffectiveDate'), 10) || todayIsoDate();
 
       if (!Number.isInteger(itemId) || itemId <= 0) {
         return res.status(400).json({ error: 'Valid itemId is required.' });
       }
-      if (!Number.isFinite(pricePerKg) || pricePerKg <= 0) {
-        return res.status(400).json({ error: 'PricePerKg must be greater than 0.' });
+      if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
+        return res.status(400).json({ error: 'UnitPrice must be greater than 0.' });
       }
       if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
         return res.status(400).json({ error: 'EffectiveDate must be in YYYY-MM-DD format.' });
@@ -181,7 +195,7 @@ router.post(
 
       const created = await db.withTransaction(async (tx) => {
         const itemRes = await tx.query(
-          `SELECT ItemID, ItemCode, ItemName FROM dbo.SteelItem WHERE ItemID = @ItemID`,
+          `SELECT ItemID, ItemCode, ItemName, BillingUnit FROM dbo.SteelItem WHERE ItemID = @ItemID`,
           { ItemID: itemId }
         );
         if (!itemRes.recordset.length) {
@@ -193,7 +207,7 @@ router.post(
 
         const prevRes = await tx.query(
           `
-          SELECT TOP (1) PriceID, PricePerKg, EffectiveDate
+          SELECT TOP (1) PriceID, UnitPrice, EffectiveDate
           FROM dbo.PriceList
           WHERE ItemID = @ItemID
           ORDER BY EffectiveDate DESC, CreatedAt DESC, PriceID DESC
@@ -204,13 +218,13 @@ router.post(
 
         const insRes = await tx.query(
           `
-          INSERT INTO dbo.PriceList (ItemID, PricePerKg, EffectiveDate, ApprovedBy)
+          INSERT INTO dbo.PriceList (ItemID, UnitPrice, EffectiveDate, ApprovedBy)
           OUTPUT INSERTED.*
-          VALUES (@ItemID, CAST(@PricePerKg AS DECIMAL(10,2)), CAST(@EffectiveDate AS DATE), @ApprovedBy)
+          VALUES (@ItemID, CAST(@UnitPrice AS DECIMAL(10,2)), CAST(@EffectiveDate AS DATE), @ApprovedBy)
           `,
           {
             ItemID: itemId,
-            PricePerKg: pricePerKg,
+            UnitPrice: unitPrice,
             EffectiveDate: effectiveDate,
             ApprovedBy: req.user.userId,
           }
@@ -226,8 +240,9 @@ router.post(
             oldValue: prevPrice
               ? {
                   ItemCode: item.ItemCode,
+                  BillingUnit: item.BillingUnit,
                   PreviousPriceID: prevPrice.PriceID,
-                  PreviousPricePerKg: Number(prevPrice.PricePerKg),
+                  PreviousUnitPrice: Number(prevPrice.UnitPrice),
                   PreviousEffectiveDate: prevPrice.EffectiveDate,
                 }
               : null,
@@ -236,7 +251,8 @@ router.post(
               ItemID: item.ItemID,
               ItemCode: item.ItemCode,
               ItemName: item.ItemName,
-              PricePerKg: Number(row.PricePerKg),
+              BillingUnit: item.BillingUnit,
+              UnitPrice: Number(row.UnitPrice),
               EffectiveDate: effectiveDate,
             },
           },
@@ -247,6 +263,7 @@ router.post(
           ...row,
           ItemCode: item.ItemCode,
           ItemName: item.ItemName,
+          BillingUnit: item.BillingUnit,
           ApprovedByName: req.user.fullName,
         };
       });
@@ -278,9 +295,10 @@ router.get(
             c.CustomerName
           FROM dbo.CustomerOrder AS o
           INNER JOIN dbo.Customer AS c ON c.CustomerID = o.CustomerID
-          LEFT JOIN dbo.Invoice AS inv ON inv.OrderID = o.OrderID
           WHERE o.[Status] NOT IN (N'Invoiced', N'Cancelled')
-            AND inv.InvoiceID IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM dbo.Invoice AS inv WHERE inv.OrderID = o.OrderID
+            )
           ORDER BY o.OrderDate DESC, o.OrderID DESC
         `),
         db.query(`
@@ -290,9 +308,14 @@ router.get(
             oi.ItemID,
             s.ItemCode,
             s.ItemName,
-            oi.OrderedKg,
+            s.BillingUnit,
+            s.NominalSize,
+            s.ScheduleGauge,
+            oi.OrderedQty,
+            oi.DiscountPct,
             oi.PriceID,
-            p.PricePerKg,
+            p.UnitPrice,
+            CAST(ROUND(p.UnitPrice * (1.0 - (oi.DiscountPct / 100.0)), 2) AS DECIMAL(10,2)) AS NetUnitPrice,
             p.EffectiveDate AS PriceEffectiveDate,
             oi.PriceSelectedBy,
             u.FullName AS PriceSelectedByName,
@@ -303,16 +326,17 @@ router.get(
           INNER JOIN dbo.PriceList AS p ON p.PriceID = oi.PriceID
           LEFT JOIN dbo.UserAccount AS u ON u.UserID = oi.PriceSelectedBy
           LEFT JOIN dbo.[Role] AS r ON r.RoleID = u.RoleID
-          LEFT JOIN dbo.Invoice AS inv ON inv.OrderID = o.OrderID
           WHERE o.[Status] NOT IN (N'Invoiced', N'Cancelled')
-            AND inv.InvoiceID IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM dbo.Invoice AS inv WHERE inv.OrderID = o.OrderID
+            )
           ORDER BY oi.OrderID DESC, oi.OrderItemID ASC
         `),
         db.query(`
           SELECT
             p.PriceID,
             p.ItemID,
-            p.PricePerKg,
+            p.UnitPrice,
             p.EffectiveDate,
             u.FullName AS ApprovedByName
           FROM dbo.PriceList AS p

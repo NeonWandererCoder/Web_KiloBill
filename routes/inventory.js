@@ -6,6 +6,11 @@ const db = require('../db');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
 const ALLOWED_SOURCE_TYPES = new Set(['Received', 'Produced']);
+const ALLOWED_BILLING_UNITS = new Set(['Piece', 'Kg']);
+
+function unitLabel(billingUnit) {
+  return billingUnit === 'Piece' ? 'pcs' : 'kg';
+}
 
 function pick(obj, ...keys) {
   for (const k of keys) {
@@ -118,7 +123,9 @@ router.get('/categories', requireAuth, async (req, res) => {
         c.CategoryID,
         c.CategoryName,
         COUNT(s.ItemID) AS ItemCount,
-        CAST(ISNULL(SUM(s.StockKg), 0) AS DECIMAL(12,3)) AS TotalStockKg
+        CAST(ISNULL(SUM(s.StockQty), 0) AS DECIMAL(12,3)) AS TotalStockQty,
+        CAST(ISNULL(SUM(CASE WHEN s.BillingUnit = N'Piece' THEN s.StockQty ELSE 0 END), 0) AS DECIMAL(12,3)) AS TotalStockPieces,
+        CAST(ISNULL(SUM(CASE WHEN s.BillingUnit = N'Kg' THEN s.StockQty ELSE 0 END), 0) AS DECIMAL(12,3)) AS TotalStockKg
       FROM dbo.ItemCategory AS c
       LEFT JOIN dbo.SteelItem AS s ON s.CategoryID = c.CategoryID
       GROUP BY c.CategoryID, c.CategoryName
@@ -245,6 +252,9 @@ router.get('/items', requireAuth, async (req, res) => {
   try {
     const q = cleanStr(req.query.q, 100);
     const categoryId = req.query.categoryId ? Number(req.query.categoryId) : null;
+    const billingUnitRaw = cleanStr(req.query.billingUnit, 10);
+    const billingUnit =
+      billingUnitRaw && ALLOWED_BILLING_UNITS.has(billingUnitRaw) ? billingUnitRaw : null;
     const activeParam = String(req.query.active ?? 'all').trim().toLowerCase();
     const lowStockOnly = req.query.lowStock === '1' || req.query.lowStock === 'true';
 
@@ -268,15 +278,18 @@ router.get('/items', requireAuth, async (req, res) => {
         c.CategoryName,
         s.ItemCode,
         s.ItemName,
-        s.OuterDiameterMm,
-        s.WallThicknessMm,
+        s.BillingUnit,
+        s.NominalSize,
+        s.ScheduleGauge,
+        s.EndType,
         s.LengthM,
-        s.StockKg,
-        s.ReorderLevelKg,
+        s.StandardWeightKg,
+        s.StockQty,
+        s.ReorderLevel,
         s.IsActive,
-        CASE WHEN s.IsActive = 1 AND s.StockKg <= s.ReorderLevelKg THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsLowStock,
+        CASE WHEN s.IsActive = 1 AND s.StockQty <= s.ReorderLevel THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsLowStock,
         cp.PriceID,
-        cp.PricePerKg,
+        cp.UnitPrice,
         cp.EffectiveDate AS PriceEffectiveDate,
         ISNULL(bs.ActiveBatchCount, 0) AS ActiveBatchCount,
         bs.OldestBatchDate
@@ -285,18 +298,22 @@ router.get('/items', requireAuth, async (req, res) => {
       LEFT JOIN dbo.vw_CurrentPriceList AS cp ON cp.ItemID = s.ItemID
       LEFT JOIN BatchStats AS bs ON bs.ItemID = s.ItemID
       WHERE (@CategoryID IS NULL OR s.CategoryID = @CategoryID)
+        AND (@BillingUnit IS NULL OR s.BillingUnit = @BillingUnit)
         AND (@ActiveFilter IS NULL OR s.IsActive = @ActiveFilter)
-        AND (@LowStockOnly = 0 OR (s.IsActive = 1 AND s.StockKg <= s.ReorderLevelKg))
+        AND (@LowStockOnly = 0 OR (s.IsActive = 1 AND s.StockQty <= s.ReorderLevel))
         AND (
           @Query IS NULL
           OR s.ItemCode LIKE N'%' + @Query + N'%'
           OR s.ItemName LIKE N'%' + @Query + N'%'
           OR c.CategoryName LIKE N'%' + @Query + N'%'
+          OR s.NominalSize LIKE N'%' + @Query + N'%'
+          OR s.ScheduleGauge LIKE N'%' + @Query + N'%'
         )
       ORDER BY s.IsActive DESC, c.CategoryName ASC, s.ItemCode ASC
       `,
       {
         CategoryID: Number.isInteger(categoryId) && categoryId > 0 ? categoryId : null,
+        BillingUnit: billingUnit,
         ActiveFilter: activeFilter,
         LowStockOnly: lowStockOnly ? 1 : 0,
         Query: q,
@@ -307,8 +324,16 @@ router.get('/items', requireAuth, async (req, res) => {
     const summary = {
       totalItems: items.length,
       activeItems: items.filter((i) => i.IsActive).length,
+      pieceItems: items.filter((i) => i.BillingUnit === 'Piece').length,
+      kgItems: items.filter((i) => i.BillingUnit === 'Kg').length,
       lowStockCount: items.filter((i) => i.IsLowStock).length,
-      totalStockKg: round3(items.reduce((s, i) => s + Number(i.StockKg || 0), 0)),
+      totalStockPieces: round3(
+        items.filter((i) => i.BillingUnit === 'Piece').reduce((s, i) => s + Number(i.StockQty || 0), 0)
+      ),
+      totalStockKg: round3(
+        items.filter((i) => i.BillingUnit === 'Kg').reduce((s, i) => s + Number(i.StockQty || 0), 0)
+      ),
+      totalStockQty: round3(items.reduce((s, i) => s + Number(i.StockQty || 0), 0)),
       totalActiveBatches: items.reduce((s, i) => s + Number(i.ActiveBatchCount || 0), 0),
     };
 
@@ -327,20 +352,20 @@ router.post(
     try {
       const categoryId = Number(pick(req.body, 'categoryId', 'CategoryID'));
       const itemCode = cleanStr(pick(req.body, 'itemCode', 'ItemCode'), 30);
-      const itemName = cleanStr(pick(req.body, 'itemName', 'ItemName'), 100);
-      const outerDiameterMm = parseOptionalPositiveNum(
-        pick(req.body, 'outerDiameterMm', 'OuterDiameterMm'),
-        'OuterDiameterMm',
-        2
-      );
-      const wallThicknessMm = parseOptionalPositiveNum(
-        pick(req.body, 'wallThicknessMm', 'WallThicknessMm'),
-        'WallThicknessMm',
-        2
-      );
+      const itemName = cleanStr(pick(req.body, 'itemName', 'ItemName'), 150);
+      const rawBillingUnit = cleanStr(pick(req.body, 'billingUnit', 'BillingUnit'), 10);
+      const billingUnit = rawBillingUnit || 'Piece';
+      const nominalSize = cleanStr(pick(req.body, 'nominalSize', 'NominalSize'), 20);
+      const scheduleGauge = cleanStr(pick(req.body, 'scheduleGauge', 'ScheduleGauge'), 30);
+      const endType = cleanStr(pick(req.body, 'endType', 'EndType'), 25);
       const lengthM = parseOptionalPositiveNum(pick(req.body, 'lengthM', 'LengthM'), 'LengthM', 2);
-      const rawReorder = pick(req.body, 'reorderLevelKg', 'ReorderLevelKg');
-      const reorderLevelKg =
+      const standardWeightKg = parseOptionalPositiveNum(
+        pick(req.body, 'standardWeightKg', 'StandardWeightKg'),
+        'StandardWeightKg',
+        3
+      );
+      const rawReorder = pick(req.body, 'reorderLevel', 'ReorderLevel', 'reorderLevelKg', 'ReorderLevelKg');
+      const reorderLevel =
         rawReorder === undefined || rawReorder === null || String(rawReorder).trim() === ''
           ? 0
           : round3(Number(rawReorder));
@@ -354,8 +379,11 @@ router.post(
       if (!itemName) {
         return res.status(400).json({ error: 'ItemName is required.' });
       }
-      if (!Number.isFinite(reorderLevelKg) || reorderLevelKg < 0) {
-        return res.status(400).json({ error: 'ReorderLevelKg must be >= 0.' });
+      if (!ALLOWED_BILLING_UNITS.has(billingUnit)) {
+        return res.status(400).json({ error: 'BillingUnit must be Piece or Kg.' });
+      }
+      if (!Number.isFinite(reorderLevel) || reorderLevel < 0) {
+        return res.status(400).json({ error: 'ReorderLevel must be >= 0.' });
       }
 
       const created = await db.withTransaction(async (tx) => {
@@ -372,18 +400,18 @@ router.post(
         const insRes = await tx.query(
           `
           INSERT INTO dbo.SteelItem (
-            CategoryID, ItemCode, ItemName,
-            OuterDiameterMm, WallThicknessMm, LengthM,
-            StockKg, ReorderLevelKg, IsActive
+            CategoryID, ItemCode, ItemName, BillingUnit,
+            NominalSize, ScheduleGauge, EndType, LengthM, StandardWeightKg,
+            StockQty, ReorderLevel, IsActive
           )
           OUTPUT INSERTED.*
           VALUES (
-            @CategoryID, @ItemCode, @ItemName,
-            CAST(@OuterDiameterMm AS DECIMAL(8,2)),
-            CAST(@WallThicknessMm AS DECIMAL(6,2)),
+            @CategoryID, @ItemCode, @ItemName, @BillingUnit,
+            @NominalSize, @ScheduleGauge, @EndType,
             CAST(@LengthM AS DECIMAL(6,2)),
+            CAST(@StandardWeightKg AS DECIMAL(10,3)),
             CAST(0.000 AS DECIMAL(12,3)),
-            CAST(@ReorderLevelKg AS DECIMAL(12,3)),
+            CAST(@ReorderLevel AS DECIMAL(12,3)),
             1
           )
           `,
@@ -391,10 +419,13 @@ router.post(
             CategoryID: categoryId,
             ItemCode: itemCode,
             ItemName: itemName,
-            OuterDiameterMm: outerDiameterMm,
-            WallThicknessMm: wallThicknessMm,
+            BillingUnit: billingUnit,
+            NominalSize: nominalSize,
+            ScheduleGauge: scheduleGauge,
+            EndType: endType,
             LengthM: lengthM,
-            ReorderLevelKg: reorderLevelKg,
+            StandardWeightKg: standardWeightKg,
+            ReorderLevel: reorderLevel,
           }
         );
         const item = insRes.recordset[0];
@@ -421,7 +452,7 @@ router.post(
   }
 );
 
-// PUT /api/inventory/items/:id (Warehouse Staff ONLY — REQ052; StockKg is NEVER direct-edited!)
+// PUT /api/inventory/items/:id (Warehouse Staff ONLY — REQ052; StockQty is NEVER direct-edited!)
 router.put(
   '/items/:id',
   requireAuth,
@@ -435,20 +466,19 @@ router.put(
 
       const categoryId = Number(pick(req.body, 'categoryId', 'CategoryID'));
       const itemCode = cleanStr(pick(req.body, 'itemCode', 'ItemCode'), 30);
-      const itemName = cleanStr(pick(req.body, 'itemName', 'ItemName'), 100);
-      const outerDiameterMm = parseOptionalPositiveNum(
-        pick(req.body, 'outerDiameterMm', 'OuterDiameterMm'),
-        'OuterDiameterMm',
-        2
-      );
-      const wallThicknessMm = parseOptionalPositiveNum(
-        pick(req.body, 'wallThicknessMm', 'WallThicknessMm'),
-        'WallThicknessMm',
-        2
-      );
+      const itemName = cleanStr(pick(req.body, 'itemName', 'ItemName'), 150);
+      const rawBillingUnit = cleanStr(pick(req.body, 'billingUnit', 'BillingUnit'), 10);
+      const nominalSize = cleanStr(pick(req.body, 'nominalSize', 'NominalSize'), 20);
+      const scheduleGauge = cleanStr(pick(req.body, 'scheduleGauge', 'ScheduleGauge'), 30);
+      const endType = cleanStr(pick(req.body, 'endType', 'EndType'), 25);
       const lengthM = parseOptionalPositiveNum(pick(req.body, 'lengthM', 'LengthM'), 'LengthM', 2);
-      const rawReorder = pick(req.body, 'reorderLevelKg', 'ReorderLevelKg');
-      const reorderLevelKg =
+      const standardWeightKg = parseOptionalPositiveNum(
+        pick(req.body, 'standardWeightKg', 'StandardWeightKg'),
+        'StandardWeightKg',
+        3
+      );
+      const rawReorder = pick(req.body, 'reorderLevel', 'ReorderLevel', 'reorderLevelKg', 'ReorderLevelKg');
+      const reorderLevel =
         rawReorder === undefined || rawReorder === null || String(rawReorder).trim() === ''
           ? 0
           : round3(Number(rawReorder));
@@ -463,8 +493,11 @@ router.put(
       if (!itemName) {
         return res.status(400).json({ error: 'ItemName is required.' });
       }
-      if (!Number.isFinite(reorderLevelKg) || reorderLevelKg < 0) {
-        return res.status(400).json({ error: 'ReorderLevelKg must be >= 0.' });
+      if (rawBillingUnit && !ALLOWED_BILLING_UNITS.has(rawBillingUnit)) {
+        return res.status(400).json({ error: 'BillingUnit must be Piece or Kg.' });
+      }
+      if (!Number.isFinite(reorderLevel) || reorderLevel < 0) {
+        return res.status(400).json({ error: 'ReorderLevel must be >= 0.' });
       }
 
       const updated = await db.withTransaction(async (tx) => {
@@ -489,6 +522,7 @@ router.put(
           throw err;
         }
 
+        const nextBillingUnit = rawBillingUnit || oldRow.BillingUnit;
         const nextActive =
           rawActive === undefined ? (oldRow.IsActive ? 1 : 0) : (parseBool(rawActive, true) ? 1 : 0);
 
@@ -499,10 +533,13 @@ router.put(
             CategoryID = @CategoryID,
             ItemCode = @ItemCode,
             ItemName = @ItemName,
-            OuterDiameterMm = CAST(@OuterDiameterMm AS DECIMAL(8,2)),
-            WallThicknessMm = CAST(@WallThicknessMm AS DECIMAL(6,2)),
+            BillingUnit = @BillingUnit,
+            NominalSize = @NominalSize,
+            ScheduleGauge = @ScheduleGauge,
+            EndType = @EndType,
             LengthM = CAST(@LengthM AS DECIMAL(6,2)),
-            ReorderLevelKg = CAST(@ReorderLevelKg AS DECIMAL(12,3)),
+            StandardWeightKg = CAST(@StandardWeightKg AS DECIMAL(10,3)),
+            ReorderLevel = CAST(@ReorderLevel AS DECIMAL(12,3)),
             IsActive = @IsActive
           OUTPUT INSERTED.*
           WHERE ItemID = @ItemID
@@ -512,10 +549,13 @@ router.put(
             CategoryID: categoryId,
             ItemCode: itemCode,
             ItemName: itemName,
-            OuterDiameterMm: outerDiameterMm,
-            WallThicknessMm: wallThicknessMm,
+            BillingUnit: nextBillingUnit,
+            NominalSize: nominalSize,
+            ScheduleGauge: scheduleGauge,
+            EndType: endType,
             LengthM: lengthM,
-            ReorderLevelKg: reorderLevelKg,
+            StandardWeightKg: standardWeightKg,
+            ReorderLevel: reorderLevel,
             IsActive: nextActive,
           }
         );
@@ -560,6 +600,9 @@ router.get('/batches', requireAuth, async (req, res) => {
         b.ItemID,
         s.ItemCode,
         s.ItemName,
+        s.BillingUnit,
+        s.NominalSize,
+        s.ScheduleGauge,
         c.CategoryName,
         b.BatchNo,
         b.SourceType,
@@ -596,7 +639,9 @@ router.post(
     try {
       const itemId = Number(pick(req.body, 'itemId', 'ItemID'));
       const sourceType = cleanStr(pick(req.body, 'sourceType', 'SourceType'), 10);
-      const quantityKg = round3(Number(pick(req.body, 'quantityKg', 'QuantityKg')));
+      const quantity = round3(
+        Number(pick(req.body, 'quantity', 'Quantity', 'quantityQty', 'quantityKg', 'QuantityKg'))
+      );
       const referenceNo = cleanStr(pick(req.body, 'referenceNo', 'ReferenceNo'), 30);
       const reason = cleanStr(pick(req.body, 'reason', 'Reason'), 255);
 
@@ -606,15 +651,15 @@ router.post(
       if (!ALLOWED_SOURCE_TYPES.has(sourceType)) {
         return res.status(400).json({ error: 'SourceType must be Received or Produced.' });
       }
-      if (!Number.isFinite(quantityKg) || quantityKg <= 0) {
-        return res.status(400).json({ error: 'QuantityKg must be greater than 0.' });
+      if (!Number.isFinite(quantity) || quantity <= 0) {
+        return res.status(400).json({ error: 'Quantity must be greater than 0.' });
       }
 
       const movementType = sourceType === 'Received' ? 'Receive' : 'Produce';
 
       const result = await db.withTransaction(async (tx) => {
         const itemRes = await tx.query(
-          `SELECT ItemID, ItemCode, ItemName, StockKg, ReorderLevelKg, IsActive FROM dbo.SteelItem WITH (UPDLOCK, ROWLOCK) WHERE ItemID = @ItemID`,
+          `SELECT ItemID, ItemCode, ItemName, BillingUnit, StockQty, ReorderLevel, IsActive FROM dbo.SteelItem WITH (UPDLOCK, ROWLOCK) WHERE ItemID = @ItemID`,
           { ItemID: itemId }
         );
         if (!itemRes.recordset.length) {
@@ -637,39 +682,39 @@ router.post(
           OUTPUT INSERTED.*
           VALUES (
             @ItemID, @BatchNo, @SourceType,
-            CAST(@QuantityKg AS DECIMAL(12,3)),
-            CAST(@QuantityKg AS DECIMAL(12,3))
+            CAST(@Quantity AS DECIMAL(12,3)),
+            CAST(@Quantity AS DECIMAL(12,3))
           )
           `,
           {
             ItemID: itemId,
             BatchNo: batchNo,
             SourceType: sourceType,
-            QuantityKg: quantityKg,
+            Quantity: quantity,
           }
         );
         const batch = batchInsert.recordset[0];
 
-        // Trigger trg_InventoryMovement_UpdateStock updates SteelItem.StockKg atomically!
+        // Trigger trg_InventoryMovement_UpdateStock updates SteelItem.StockQty atomically!
         const movInsert = await tx.query(
           `
           INSERT INTO dbo.InventoryMovement (
             ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy
           )
-          OUTPUT INSERTED.*
           VALUES (
             @ItemID, @BatchID, @MovementType,
-            CAST(@QuantityKg AS DECIMAL(12,3)),
+            CAST(@Quantity AS DECIMAL(12,3)),
             @Reason,
             @ReferenceNo,
             @MovedBy
-          )
+          );
+          SELECT * FROM dbo.InventoryMovement WHERE MovementID = SCOPE_IDENTITY();
           `,
           {
             ItemID: itemId,
             BatchID: batch.BatchID,
             MovementType: movementType,
-            QuantityKg: quantityKg,
+            Quantity: quantity,
             Reason: reason,
             ReferenceNo: referenceNo || batchNo,
             MovedBy: req.user.userId,
@@ -678,13 +723,13 @@ router.post(
         const movement = movInsert.recordset[0];
 
         const updatedItemRes = await tx.query(
-          `SELECT StockKg, ReorderLevelKg FROM dbo.SteelItem WHERE ItemID = @ItemID`,
+          `SELECT StockQty, ReorderLevel FROM dbo.SteelItem WHERE ItemID = @ItemID`,
           { ItemID: itemId }
         );
-        const updatedStockKg = Number(updatedItemRes.recordset[0]?.StockKg || 0);
+        const updatedStockQty = Number(updatedItemRes.recordset[0]?.StockQty || 0);
 
         // If stock is now safely above reorder level, clear unread LowStock alerts for this item
-        if (updatedStockKg > Number(item.ReorderLevelKg)) {
+        if (updatedStockQty > Number(item.ReorderLevel)) {
           await tx.query(
             `
             UPDATE dbo.[Notification]
@@ -703,25 +748,28 @@ router.post(
             tableName: 'StockBatch',
             recordId: batch.BatchID,
             actionType: 'Insert',
-            oldValue: { ItemCode: item.ItemCode, StockKg: Number(item.StockKg) },
+            oldValue: { ItemCode: item.ItemCode, BillingUnit: item.BillingUnit, StockQty: Number(item.StockQty) },
             newValue: {
               BatchID: batch.BatchID,
               BatchNo: batch.BatchNo,
               ItemCode: item.ItemCode,
+              BillingUnit: item.BillingUnit,
               SourceType: sourceType,
               MovementType: movementType,
-              QuantityKg: quantityKg,
+              Quantity: quantity,
               ReferenceNo: referenceNo || batchNo,
-              NewStockKg: updatedStockKg,
+              NewStockQty: updatedStockQty,
             },
           },
           tx
         );
 
         return {
-          batch: { ...batch, ItemCode: item.ItemCode, ItemName: item.ItemName },
+          batch: { ...batch, ItemCode: item.ItemCode, ItemName: item.ItemName, BillingUnit: item.BillingUnit },
           movement,
-          updatedStockKg,
+          billingUnit: item.BillingUnit,
+          updatedStockQty,
+          updatedStockKg: updatedStockQty,
         };
       });
 
@@ -745,7 +793,9 @@ router.post(
         rawBatchId === undefined || rawBatchId === null || String(rawBatchId).trim() === ''
           ? null
           : Number(rawBatchId);
-      const quantityKg = round3(Number(pick(req.body, 'quantityKg', 'QuantityKg')));
+      const quantity = round3(
+        Number(pick(req.body, 'quantity', 'Quantity', 'quantityQty', 'quantityKg', 'QuantityKg'))
+      );
       const reason = cleanStr(pick(req.body, 'reason', 'Reason'), 255);
       const referenceNo = cleanStr(pick(req.body, 'referenceNo', 'ReferenceNo'), 30);
 
@@ -755,8 +805,8 @@ router.post(
       if (batchId !== null && (!Number.isInteger(batchId) || batchId <= 0)) {
         return res.status(400).json({ error: 'Invalid batchId.' });
       }
-      if (!Number.isFinite(quantityKg) || quantityKg === 0) {
-        return res.status(400).json({ error: 'QuantityKg must be a non-zero number.' });
+      if (!Number.isFinite(quantity) || quantity === 0) {
+        return res.status(400).json({ error: 'Quantity must be a non-zero number.' });
       }
       if (!reason) {
         return res.status(400).json({ error: 'A mandatory Reason is required for stock adjustments (REQ060).' });
@@ -764,7 +814,7 @@ router.post(
 
       const result = await db.withTransaction(async (tx) => {
         const itemRes = await tx.query(
-          `SELECT ItemID, ItemCode, ItemName, StockKg, ReorderLevelKg FROM dbo.SteelItem WITH (UPDLOCK, ROWLOCK) WHERE ItemID = @ItemID`,
+          `SELECT ItemID, ItemCode, ItemName, BillingUnit, StockQty, ReorderLevel FROM dbo.SteelItem WITH (UPDLOCK, ROWLOCK) WHERE ItemID = @ItemID`,
           { ItemID: itemId }
         );
         if (!itemRes.recordset.length) {
@@ -773,10 +823,11 @@ router.post(
           throw err;
         }
         const item = itemRes.recordset[0];
+        const unit = unitLabel(item.BillingUnit);
         const movements = [];
 
-        if (quantityKg < 0) {
-          const absQty = round3(-quantityKg);
+        if (quantity < 0) {
+          const absQty = round3(-quantity);
 
           if (batchId !== null) {
             const bRes = await tx.query(
@@ -796,7 +847,7 @@ router.post(
             }
             if (Number(b.RemainingKg) + 0.0001 < absQty) {
               const err = new Error(
-                `Insufficient remaining weight in batch ${b.BatchNo} (Available: ${Number(b.RemainingKg).toFixed(3)} kg).`
+                `Insufficient remaining quantity in batch ${b.BatchNo} (Available: ${Number(b.RemainingKg).toFixed(item.BillingUnit === 'Piece' ? 0 : 3)} ${unit}).`
               );
               err.statusCode = 400;
               throw err;
@@ -812,10 +863,10 @@ router.post(
               INSERT INTO dbo.InventoryMovement (
                 ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy
               )
-              OUTPUT INSERTED.*
               VALUES (
                 @ItemID, @BatchID, N'Adjust', CAST(@Qty AS DECIMAL(12,3)), @Reason, @ReferenceNo, @MovedBy
-              )
+              );
+              SELECT * FROM dbo.InventoryMovement WHERE MovementID = SCOPE_IDENTITY();
               `,
               {
                 ItemID: itemId,
@@ -828,7 +879,7 @@ router.post(
             );
             movements.push(mRes.recordset[0]);
           } else {
-            // Deduct across oldest active FIFO batches to keep StockKg == SUM(RemainingKg)
+            // Deduct across oldest active FIFO batches to keep StockQty == SUM(RemainingKg)
             const activeRes = await tx.query(
               `
               SELECT BatchID, BatchNo, RemainingKg
@@ -844,7 +895,7 @@ router.post(
             );
             if (totalAvail + 0.0001 < absQty) {
               const err = new Error(
-                `Adjustment rejected: only ${totalAvail.toFixed(3)} kg available across active batches for ${item.ItemCode}.`
+                `Adjustment rejected: only ${totalAvail.toFixed(item.BillingUnit === 'Piece' ? 0 : 3)} ${unit} available across active batches for ${item.ItemCode}.`
               );
               err.statusCode = 400;
               throw err;
@@ -864,10 +915,10 @@ router.post(
                 INSERT INTO dbo.InventoryMovement (
                   ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy
                 )
-                OUTPUT INSERTED.*
                 VALUES (
                   @ItemID, @BatchID, N'Adjust', CAST(@Qty AS DECIMAL(12,3)), @Reason, @ReferenceNo, @MovedBy
-                )
+                );
+                SELECT * FROM dbo.InventoryMovement WHERE MovementID = SCOPE_IDENTITY();
                 `,
                 {
                   ItemID: itemId,
@@ -883,7 +934,7 @@ router.post(
             }
           }
         } else {
-          // Positive adjustment (+quantityKg): keep RemainingKg <= QuantityKg and StockKg == SUM(RemainingKg)
+          // Positive adjustment (+quantity): keep RemainingKg <= QuantityKg and StockQty == SUM(RemainingKg)
           let targetBatchId = batchId;
           let targetBatchNo = null;
 
@@ -905,7 +956,7 @@ router.post(
             }
             targetBatchNo = b.BatchNo;
 
-            const newRemaining = round3(Number(b.RemainingKg) + quantityKg);
+            const newRemaining = round3(Number(b.RemainingKg) + quantity);
             const newQuantity = Math.max(Number(b.QuantityKg), newRemaining);
 
             await tx.query(
@@ -938,7 +989,7 @@ router.post(
               {
                 ItemID: itemId,
                 BatchNo: targetBatchNo,
-                Qty: quantityKg,
+                Qty: quantity,
               }
             );
             targetBatchId = bIns.recordset[0].BatchID;
@@ -949,15 +1000,15 @@ router.post(
             INSERT INTO dbo.InventoryMovement (
               ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy
             )
-            OUTPUT INSERTED.*
             VALUES (
               @ItemID, @BatchID, N'Adjust', CAST(@Qty AS DECIMAL(12,3)), @Reason, @ReferenceNo, @MovedBy
-            )
+            );
+            SELECT * FROM dbo.InventoryMovement WHERE MovementID = SCOPE_IDENTITY();
             `,
             {
               ItemID: itemId,
               BatchID: targetBatchId,
-              Qty: quantityKg,
+              Qty: quantity,
               Reason: reason,
               ReferenceNo: referenceNo || targetBatchNo,
               MovedBy: req.user.userId,
@@ -967,12 +1018,12 @@ router.post(
         }
 
         const updatedItemRes = await tx.query(
-          `SELECT StockKg, ReorderLevelKg FROM dbo.SteelItem WHERE ItemID = @ItemID`,
+          `SELECT StockQty, ReorderLevel FROM dbo.SteelItem WHERE ItemID = @ItemID`,
           { ItemID: itemId }
         );
-        const updatedStockKg = Number(updatedItemRes.recordset[0]?.StockKg || 0);
+        const updatedStockQty = Number(updatedItemRes.recordset[0]?.StockQty || 0);
 
-        if (updatedStockKg > Number(item.ReorderLevelKg)) {
+        if (updatedStockQty > Number(item.ReorderLevel)) {
           await tx.query(
             `
             UPDATE dbo.[Notification]
@@ -991,13 +1042,14 @@ router.post(
             tableName: 'InventoryMovement',
             recordId: movements[0].MovementID,
             actionType: 'Insert',
-            oldValue: { ItemCode: item.ItemCode, StockKg: Number(item.StockKg) },
+            oldValue: { ItemCode: item.ItemCode, BillingUnit: item.BillingUnit, StockQty: Number(item.StockQty) },
             newValue: {
               MovementType: 'Adjust',
               ItemCode: item.ItemCode,
-              QuantityKg: quantityKg,
+              BillingUnit: item.BillingUnit,
+              Quantity: quantity,
               Reason: reason,
-              NewStockKg: updatedStockKg,
+              NewStockQty: updatedStockQty,
               MovementIDs: movements.map((m) => m.MovementID),
             },
           },
@@ -1006,7 +1058,9 @@ router.post(
 
         return {
           movements,
-          updatedStockKg,
+          billingUnit: item.BillingUnit,
+          updatedStockQty,
+          updatedStockKg: updatedStockQty,
           itemCode: item.ItemCode,
         };
       });
@@ -1038,6 +1092,9 @@ router.get(
           m.ItemID,
           s.ItemCode,
           s.ItemName,
+          s.BillingUnit,
+          s.NominalSize,
+          s.ScheduleGauge,
           c.CategoryName,
           m.BatchID,
           b.BatchNo,

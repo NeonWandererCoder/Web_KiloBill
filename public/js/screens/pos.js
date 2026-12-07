@@ -2,27 +2,69 @@
    KiloBill — Screen 10: Point of Sale (POS) & Official Receipt Printing
    File: public/js/screens/pos.js
    Registers: 'pos'
-   Features: 2-column POS counter, Weighing Input Panel with Manual entry
-             (REQ075) + Web Serial API Digital Scale (REQ045) + Simulate Scale
-             Read demo mode, Auto VAT switch, Credit Limit warning, Cash Change
-             / Check / Bank / Credit auto-invoice, FIFO atomic stock deduction,
-             Printable Thermal & A4 Official Receipt.
+   Client-Validated v2 (Mayer Steel Pipe Corp.):
+   - Dual-unit POS counter: Per-Piece Steel Pipes (pcs) & Per-Kg Scrap/Bulk (kg)
+   - USB Web Serial Digital Scale + Simulate Scale/Qty helper (REQ045 / REQ075)
+   - 12% VAT-Inclusive pricing (V8) with 0% VAT-Exempt Gov't auto-switch (V10)
+   - Optional 1% EWT (Goods — BIR Form 2307) deduction (V11)
+   - All 7 POS payment methods: Cash, Dated Check, PDC, Bank Transfer,
+     GCash/Maya, Credit (Auto-Invoice), Other (V17 / S4)
+   - Nullable Credit Limit ("No Fixed Limit" per V18)
+   - Printable Thermal & A4 Official Receipt
    ============================================================================ */
 (function () {
   'use strict';
 
   const KB = () => window.KiloBill;
 
-  function formatSpecs(it) {
-    if (!it) return 'Standard Steel Spec';
+  const POS_PAYMENT_METHODS = [
+    'Cash',
+    'Dated Check',
+    'PDC',
+    'Bank Transfer',
+    'GCash/Maya',
+    'Credit',
+    'Other'
+  ];
+
+  const REF_CONFIG = {
+    'Dated Check': { label: 'Check Number / Bank', placeholder: 'e.g. BDO CHK-004821', required: true },
+    PDC: { label: 'Post-Dated Check No. / Maturity Date', placeholder: 'e.g. BPI PDC-2026-0915 (Due +30d)', required: true },
+    'Bank Transfer': { label: 'Bank Transfer Reference No.', placeholder: 'e.g. BPI-2026-44109 / InstaPay Ref', required: true },
+    'GCash/Maya': { label: 'GCash / Maya Reference No.', placeholder: 'e.g. GCASH-9012847561', required: true },
+    Other: { label: 'Payment Reference / Notes (Optional)', placeholder: 'e.g. Manager approval / voucher ref', required: false }
+  };
+
+  function getItemUnit(it) {
+    return KB().getBillingUnit(it);
+  }
+
+  function getItemStock(it) {
+    return Number(it?.StockQty ?? it?.StockKg ?? 0);
+  }
+
+  function getItemReorder(it) {
+    return Number(it?.ReorderLevel ?? it?.ReorderLevelKg ?? 0);
+  }
+
+  function getItemPrice(it) {
+    return Number(it?.UnitPrice ?? it?.PricePerKg ?? 0);
+  }
+
+  function formatDualQtySummary(rows, qtyKey) {
+    const kb = KB();
+    let totalPcs = 0;
+    let totalKg = 0;
+    (rows || []).forEach((r) => {
+      const q = Number(r[qtyKey] ?? r.quantity ?? r.Quantity ?? r.WeightKg ?? 0);
+      const unit = kb.getBillingUnit(r.billingUnit || r.BillingUnit || r);
+      if (kb.isPieceUnit(unit)) totalPcs += q;
+      else totalKg += q;
+    });
     const parts = [];
-    const od = it.OuterDiameterMm != null ? Number(it.OuterDiameterMm) : null;
-    const wall = it.WallThicknessMm != null ? Number(it.WallThicknessMm) : null;
-    const len = it.LengthM != null ? Number(it.LengthM) : null;
-    if (od != null && od > 0) parts.push(`OD ${od}mm`);
-    if (wall != null && wall > 0) parts.push(`${od != null && od > 0 ? 'W' : 'Thickness'} ${wall}mm`);
-    if (len != null && len > 0) parts.push(`L ${len}m`);
-    return parts.length ? parts.join(' × ') : 'Standard Steel Spec';
+    if (totalPcs > 0) parts.push(kb.fmtQty(totalPcs, 'Piece'));
+    if (totalKg > 0) parts.push(kb.fmtQty(totalKg, 'Kg'));
+    return parts.length ? parts.join(' + ') : '0 items';
   }
 
   function triggerPulse(el) {
@@ -46,10 +88,13 @@
     const custTin = sale.CustomerTIN || sale.TIN || '';
     const vatRate = Number(sale.VATRate ?? 12);
     const isExempt = vatRate === 0;
-    const totalKg = items.reduce((s, i) => s + Number(i.WeightKg || 0), 0);
+    const totalAmount = Number(sale.TotalAmount || 0);
+    const ewtAmount = Number(sale.WithholdingTax || 0);
+    const netDue = Math.max(0, Math.round((totalAmount - ewtAmount) * 100) / 100);
+    const qtySummary = formatDualQtySummary(items, 'Quantity');
 
     return `
-      <div class="pos-receipt-doc" style="font-family:'Cascadia Code','Consolas',monospace,sans-serif;color:#0F172A;max-width:360px;margin:0 auto;padding:16px;background:#FFF;">
+      <div class="pos-receipt-doc" style="font-family:'Cascadia Code','Consolas',monospace,sans-serif;color:#0F172A;max-width:380px;margin:0 auto;padding:16px;background:#FFF;">
         <div style="text-align:center;border-bottom:2px dashed #334155;padding-bottom:10px;margin-bottom:10px;">
           <div style="font-size:15px;font-weight:800;color:#1B365D;font-family:var(--font-sans);">MAYER STEEL PIPE CORP.</div>
           <div style="font-size:11px;color:#475569;">Valenzuela City, Metro Manila, PH</div>
@@ -71,37 +116,52 @@
           <thead>
             <tr>
               <th style="text-align:left;padding:5px 2px;">Item</th>
-              <th style="text-align:right;padding:5px 2px;">Kg</th>
+              <th style="text-align:right;padding:5px 2px;">Qty</th>
               <th style="text-align:right;padding:5px 2px;">Total</th>
             </tr>
           </thead>
           <tbody>
-            ${items.map((it) => `
-              <tr>
-                <td style="padding:4px 2px;">
-                  <div style="font-weight:700;">${kb.esc(it.ItemCode || '')} ${kb.esc(it.ItemName || '')}</div>
-                  <div style="font-size:10px;color:#64748B;">@ ${kb.fmtPeso(it.PricePerKg)}/kg${it.BatchNo ? ' · ' + kb.esc(it.BatchNo) : ''}</div>
-                </td>
-                <td style="text-align:right;padding:4px 2px;vertical-align:top;">${kb.fmtNum(it.WeightKg, 3)}</td>
-                <td style="text-align:right;padding:4px 2px;vertical-align:top;font-weight:700;">${kb.fmtPeso(it.LineTotal)}</td>
-              </tr>
-            `).join('')}
+            ${items.map((it) => {
+              const unit = kb.getBillingUnit(it);
+              const qty = Number(it.Quantity ?? it.WeightKg ?? 0);
+              const rate = Number(it.UnitPrice ?? it.PricePerKg ?? 0);
+              const specs = kb.fmtSteelSpecs(it);
+              return `
+                <tr>
+                  <td style="padding:4px 2px;">
+                    <div style="font-weight:700;">${kb.esc(it.ItemCode || '')} ${kb.esc(it.ItemName || '')}</div>
+                    ${specs && specs !== 'Standard Steel Spec' ? `<div style="font-size:9.5px;color:#475569;">${kb.esc(specs)}</div>` : ''}
+                    <div style="font-size:10px;color:#64748B;">@ ${kb.fmtUnitPrice(rate, unit)}${it.BatchNo ? ' · ' + kb.esc(it.BatchNo) : ''}</div>
+                  </td>
+                  <td style="text-align:right;padding:4px 2px;vertical-align:top;white-space:nowrap;">${kb.fmtQty(qty, unit)}</td>
+                  <td style="text-align:right;padding:4px 2px;vertical-align:top;font-weight:700;white-space:nowrap;">${kb.fmtPeso(it.LineTotal)}</td>
+                </tr>
+              `;
+            }).join('')}
           </tbody>
         </table>
 
         <div style="font-size:11.5px;line-height:1.6;">
           <div style="display:flex;justify-content:space-between;">
-            <span>Total Weight:</span><span>${kb.fmtKg(totalKg)}</span>
+            <span>Total Qty:</span><span>${kb.esc(qtySummary)}</span>
           </div>
           <div style="display:flex;justify-content:space-between;">
-            <span>${isExempt ? 'VAT-Exempt Sales:' : 'VATable Sales:'}</span><span>${kb.fmtPeso(sale.Subtotal)}</span>
+            <span>${isExempt ? 'VAT-Exempt Sales (0%):' : 'Vatable Sales (Net of 12% VAT):'}</span><span>${kb.fmtPeso(sale.Subtotal)}</span>
           </div>
           <div style="display:flex;justify-content:space-between;">
-            <span>BIR VAT (${vatRate.toFixed(0)}%):</span><span>${kb.fmtPeso(sale.VATAmount)}</span>
+            <span>${isExempt ? 'BIR VAT (0% — Exempt):' : '12% VAT Included:'}</span><span>${kb.fmtPeso(sale.VATAmount)}</span>
           </div>
-          <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:800;border-top:2px solid #1B365D;margin-top:6px;padding-top:6px;color:#1B365D;">
-            <span>TOTAL:</span><span>${kb.fmtPeso(sale.TotalAmount)}</span>
+          <div style="display:flex;justify-content:space-between;font-size:${ewtAmount > 0 ? '12.5px' : '15px'};font-weight:800;border-top:2px solid #1B365D;margin-top:6px;padding-top:6px;color:#1B365D;">
+            <span>${isExempt ? 'TOTAL (VAT-EXEMPT):' : 'TOTAL (12% VAT-INCL.):'}</span><span>${kb.fmtPeso(totalAmount)}</span>
           </div>
+          ${ewtAmount > 0 ? `
+            <div style="display:flex;justify-content:space-between;color:#9A3412;">
+              <span>Less: 1% EWT (BIR Form 2307):</span><span>-${kb.fmtPeso(ewtAmount)}</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;font-size:15px;font-weight:800;border-top:1px dashed #334155;margin-top:4px;padding-top:5px;color:#1B365D;">
+              <span>NET COLLECTIBLE / DUE:</span><span>${kb.fmtPeso(netDue)}</span>
+            </div>
+          ` : ''}
           ${sale.PaymentMethod === 'Cash' && sale.AmountTendered != null ? `
             <div style="display:flex;justify-content:space-between;margin-top:4px;">
               <span>Cash Tendered:</span><span>${kb.fmtPeso(sale.AmountTendered)}</span>
@@ -113,7 +173,7 @@
         </div>
 
         <div style="text-align:center;margin-top:14px;padding-top:10px;border-top:1px dashed #334155;font-size:10px;color:#64748B;">
-          <div>FIFO Stock Deducted Automatically &middot; KiloBill POS</div>
+          <div>FIFO Stock Deducted Automatically &middot; KiloBill POS v2</div>
           <div>Thank you for your business with Mayer Steel Pipe Corp.!</div>
         </div>
       </div>
@@ -131,15 +191,17 @@
       sales: [],
       cart: [],
       selectedItemId: null,
-      weightInput: '',
+      qtyInput: '',
       customerId: '',
       paymentMethod: 'Cash',
       paymentReference: '',
       amountTendered: '',
+      applyEwt: false,
+      ewtManual: null, // null = auto 1% of Vatable Sales
       scalePort: null,
       scaleReader: null,
       scaleReading: false,
-      scaleStatusText: 'Manual Entry Ready — Type kg, connect USB scale, or click Simulate Scale Read',
+      scaleStatusText: 'Ready — Enter piece count or kg weight, connect USB scale (for Kg items), or click Simulate',
       scaleStatusTone: 'idle', // 'idle' | 'connected' | 'simulated' | 'warning'
       historySearch: '',
       historyMethod: 'All'
@@ -149,17 +211,17 @@
       <div class="screen-section" id="pos-screen">
         <div class="screen-guide-bar guide-copper">
           <div class="screen-guide-text">
-            <strong>Point of Sale &amp; Digital Scale:</strong>
-            Weigh steel items by the kilo (manual entry, USB Web Serial scale, or demo simulator), apply approved per-kg pricing with automatic 12% / 0% BIR VAT switching, deduct oldest FIFO batches atomically, and print thermal or A4 receipts.
+            <strong>Point of Sale (Dual-Unit Pipes &amp; Scrap):</strong>
+            Bill steel pipes <strong>per piece (pcs)</strong> or scrap/bulk steel <strong>per kilogram (kg)</strong> using manual entry, USB Web Serial scale, or simulator — with 12% VAT-inclusive pricing (0% for Gov't VAT-Exempt), optional 1% EWT (BIR Form 2307), all 7 payment methods, FIFO stock deduction, and thermal/A4 receipts.
           </div>
           <div class="screen-guide-badges">
-            <span class="req-pill">REQ044–REQ050</span>
-            <span class="req-pill copper">REQ075 Scale</span>
+            <span class="req-pill">V1–V17 POS v2</span>
+            <span class="req-pill copper">Piece + Kg Scale</span>
           </div>
         </div>
 
         <div class="tabs" id="pos-tabs">
-          ${isBilling ? `<button class="tab-btn ${state.tab === 'counter' ? 'active' : ''}" data-tab="counter">POS Counter &amp; Weighing Scale</button>` : ''}
+          ${isBilling ? `<button class="tab-btn ${state.tab === 'counter' ? 'active' : ''}" data-tab="counter">POS Counter (Pipes &amp; Scale)</button>` : ''}
           <button class="tab-btn ${state.tab === 'history' ? 'active' : ''}" data-tab="history">Recent POS Sales &amp; Reprint Receipt</button>
         </div>
         <div id="pos-body">
@@ -186,16 +248,22 @@
       state.scalePort = null;
     }
 
-    function getCartWeightForItem(itemId) {
+    function getCartQtyForItem(itemId) {
       const found = state.cart.find((c) => Number(c.itemId) === Number(itemId));
-      return found ? Number(found.weightKg || 0) : 0;
+      return found ? Number(found.quantity || 0) : 0;
     }
 
-    function pickBestInStockItem() {
-      const withRoom = state.catalog.find((i) => (Number(i.StockKg || 0) - getCartWeightForItem(i.ItemID)) > 0.01);
+    function pickBestInStockItem(preferUnit) {
+      const pool = preferUnit
+        ? state.catalog.filter((i) => getItemUnit(i) === preferUnit)
+        : state.catalog;
+      const withRoom = pool.find((i) => {
+        const minNeed = kb.isPieceUnit(getItemUnit(i)) ? 1 : 0.01;
+        return (getItemStock(i) - getCartQtyForItem(i.ItemID)) >= minNeed;
+      });
       if (withRoom) return withRoom;
-      const anyStock = state.catalog.find((i) => Number(i.StockKg || 0) > 0);
-      return anyStock || state.catalog[0] || null;
+      const anyStock = pool.find((i) => getItemStock(i) > 0);
+      return anyStock || pool[0] || state.catalog[0] || null;
     }
 
     async function loadData() {
@@ -278,12 +346,31 @@
 
     function getCartTotals() {
       const cust = state.customers.find((c) => Number(c.CustomerID) === Number(state.customerId)) || null;
-      const subtotal = state.cart.reduce((s, c) => s + Math.round(Number(c.weightKg) * Number(c.pricePerKg) * 100) / 100, 0);
-      const vatRate = cust?.IsVATExempt ? 0 : 12;
-      const vatAmount = Math.round(subtotal * vatRate) / 100;
-      const totalAmount = Math.round((subtotal + vatAmount) * 100) / 100;
-      const totalKg = state.cart.reduce((s, c) => s + Number(c.weightKg || 0), 0);
-      return { cust, subtotal, vatRate, vatAmount, totalAmount, totalKg };
+      const isExempt = Boolean(cust?.IsVATExempt);
+      const grossTotal = Math.round(
+        state.cart.reduce((s, c) => s + Math.round(Number(c.quantity) * Number(c.unitPrice) * 100) / 100, 0) * 100
+      ) / 100;
+      const vat = kb.computeVatInclusive(grossTotal, isExempt);
+      const autoEwt = Math.round(vat.vatableSales * 0.01 * 100) / 100;
+      const ewtAmount = state.applyEwt
+        ? (state.ewtManual !== null
+          ? Math.round(Math.min(vat.totalAmount, Math.max(0, Number(state.ewtManual) || 0)) * 100) / 100
+          : autoEwt)
+        : 0;
+      const netDue = Math.max(0, Math.round((vat.totalAmount - ewtAmount) * 100) / 100);
+      const qtySummary = formatDualQtySummary(state.cart, 'quantity');
+      return {
+        cust,
+        isExempt,
+        vatableSales: vat.vatableSales,
+        vatRate: vat.vatRate,
+        vatAmount: vat.vatAmount,
+        totalAmount: vat.totalAmount,
+        autoEwt,
+        ewtAmount,
+        netDue,
+        qtySummary
+      };
     }
 
     function scalePillStyle(tone) {
@@ -309,8 +396,8 @@
             You are currently running in an environment where <code>navigator.serial</code> is unavailable (for example, Firefox or a plain HTTP LAN IP).
           </p>
           <ul class="text-sm" style="color:var(--text-secondary);padding-left:20px;margin:0;line-height:1.6;">
-            <li><strong>Primary Entry (Always Active):</strong> Type the weighed kilograms directly in the <em>Weight (kg)</em> box (REQ075).</li>
-            <li><strong>Defense Demo Mode:</strong> Click <strong>Use Simulate Scale Read</strong> below to test instant 3-decimal scale capture without physical hardware.</li>
+            <li><strong>Primary Entry (Always Active):</strong> Type piece count (for pipes) or weighed kilograms (for Kg scrap/bulk) directly in the input box (REQ075).</li>
+            <li><strong>Demo Mode:</strong> Click <strong>Use Simulate Scale Read</strong> below to test instant scale capture without physical hardware.</li>
           </ul>
         `,
         footerHtml: `
@@ -333,95 +420,155 @@
         state.selectedItemId = selectedItem ? selectedItem.ItemID : null;
       }
 
-      const { cust, subtotal, vatRate, vatAmount, totalAmount, totalKg } = getCartTotals();
+      const selUnit = selectedItem ? getItemUnit(selectedItem) : 'Piece';
+      const selIsPiece = kb.isPieceUnit(selUnit);
+      const hasKgCatalog = state.catalog.some((i) => !kb.isPieceUnit(getItemUnit(i)));
+      const pieceItems = state.catalog.filter((i) => kb.isPieceUnit(getItemUnit(i)));
+      const kgItems = state.catalog.filter((i) => !kb.isPieceUnit(getItemUnit(i)));
+
+      const totals = getCartTotals();
+      const {
+        cust,
+        isExempt,
+        vatableSales,
+        vatRate,
+        vatAmount,
+        totalAmount,
+        autoEwt,
+        ewtAmount,
+        netDue,
+        qtySummary
+      } = totals;
 
       const cashTendered = parseFloat(state.amountTendered);
       const hasTender = !Number.isNaN(cashTendered) && state.amountTendered !== '';
-      const changeAmt = hasTender ? Math.round((cashTendered - totalAmount) * 100) / 100 : 0;
-      const creditLimitVal = Number(cust?.CreditLimit || 0);
+      const changeAmt = hasTender ? Math.round((cashTendered - netDue) * 100) / 100 : 0;
+
+      // V18: Nullable CreditLimit — only enforce/warn when a positive fixed limit is set
+      const hasFixedLimit = cust && cust.CreditLimit != null && cust.CreditLimit !== '' && Number(cust.CreditLimit) > 0;
+      const creditLimitVal = hasFixedLimit ? Number(cust.CreditLimit) : null;
       const currentUnpaidVal = Number(cust?.CurrentUnpaidBalance || 0);
       const projectedCreditVal = Math.round((currentUnpaidVal + totalAmount) * 100) / 100;
-      const creditExceeds = state.paymentMethod === 'Credit' && cust && totalAmount > 0
-        && ((creditLimitVal > 0 && projectedCreditVal > creditLimitVal) || creditLimitVal === 0);
+      const creditExceeds = state.paymentMethod === 'Credit' && hasFixedLimit && totalAmount > 0
+        && projectedCreditVal > creditLimitVal;
+
+      const refCfg = REF_CONFIG[state.paymentMethod] || null;
+
+      function renderItemOption(it) {
+        const u = getItemUnit(it);
+        const st = getItemStock(it);
+        const pr = getItemPrice(it);
+        return `
+          <option value="${it.ItemID}" ${Number(it.ItemID) === Number(selectedItem?.ItemID) ? 'selected' : ''}>
+            [${kb.esc(u)}] ${kb.esc(it.ItemCode)} — ${kb.esc(it.ItemName)} (${kb.fmtQty(st, u)} avail · ${kb.fmtUnitPrice(pr, u)})
+          </option>
+        `;
+      }
 
       bodyEl.innerHTML = `
         <div class="pos-layout">
-          <!-- LEFT COLUMN: Item Picker, Weighing Scale Panel & Cart -->
+          <!-- LEFT COLUMN: Item Picker, Dual-Unit / Scale Panel & Cart -->
           <div>
             <div class="card">
               <div class="card-header">
                 <div>
-                  <div class="card-title">1. Select Steel Item &amp; Capture Weight</div>
-                  <div class="card-subtitle">Active approved per-kg pricing &bull; Oldest FIFO batches deducted automatically at checkout</div>
+                  <div class="card-title">1. Select Product &amp; Enter Quantity / Weight</div>
+                  <div class="card-subtitle">Approved 12% VAT-inclusive weekly pricing (per Piece or per Kg) &bull; FIFO stock deducted at checkout</div>
                 </div>
+                ${selectedItem ? kb.unitBadge(selUnit) : ''}
               </div>
               <div class="card-body">
-                <div class="scale-panel mb-3">
-                  <div class="scale-panel-header">
-                    <div class="scale-panel-title">Weighing Input Panel (Digital Scale / Manual kg)</div>
-                    <div id="pos-scale-status" class="scale-status-pill ${scalePillStyle(state.scaleStatusTone)}">
-                      ${kb.esc(state.scaleStatusText)}
-                    </div>
-                  </div>
-                  <div class="scale-panel-help">
-                    Enter weight manually in kg (primary — REQ075), connect a physical USB/RS-232 digital scale via Web Serial API, or click <strong>Simulate Scale Read</strong> to demo live scale capture without hardware.
-                  </div>
-                  <div class="scale-panel-actions">
-                    <button type="button" class="btn btn-sm ${state.scaleReading ? 'btn-success' : 'btn-outline'}" id="btn-pos-serial">
-                      ${state.scaleReading ? 'USB Scale Connected (Disconnect)' : 'Connect USB Scale (Web Serial)'}
-                    </button>
-                    <button type="button" class="btn btn-sm btn-primary" id="btn-pos-sim-scale" title="Populate a realistic 3-decimal steel weight without physical hardware">
-                      Simulate Scale Read
-                    </button>
-                  </div>
-                </div>
-
                 <div class="form-grid-2" style="align-items:end;">
                   <div class="form-group">
-                    <label for="pos-item-sel">Steel Item (Approved Price Catalog)</label>
+                    <label for="pos-item-sel">Steel Product (Active Price Catalog)</label>
                     <select id="pos-item-sel" class="form-control">
-                      ${state.catalog.length ? state.catalog.map((it) => `
-                        <option value="${it.ItemID}" ${Number(it.ItemID) === Number(selectedItem?.ItemID) ? 'selected' : ''}>
-                          ${kb.esc(it.ItemCode)} — ${kb.esc(it.ItemName)} (${kb.fmtKg(it.StockKg)} avail)
-                        </option>
-                      `).join('') : '<option value="">No priced steel items available</option>'}
+                      ${state.catalog.length ? `
+                        ${pieceItems.length ? `<optgroup label="Per-Piece Steel Pipes (pcs)">${pieceItems.map(renderItemOption).join('')}</optgroup>` : ''}
+                        ${kgItems.length ? `<optgroup label="Per-Kg Scrap &amp; Bulk Steel (kg)">${kgItems.map(renderItemOption).join('')}</optgroup>` : ''}
+                      ` : '<option value="">No priced steel items available</option>'}
                     </select>
                   </div>
 
                   <div class="form-group">
-                    <label for="pos-weight-inp">Weight (kg — 3 decimal places)</label>
+                    <label for="pos-weight-inp" id="pos-qty-label">
+                      ${selIsPiece ? 'Quantity (pcs — whole pieces)' : 'Weight (kg — 3 decimal places)'}
+                    </label>
                     <div class="flex gap-1">
-                      <input type="number" id="pos-weight-inp" class="form-control num" step="0.001" min="0.001"
-                        value="${kb.esc(state.weightInput)}"
-                        placeholder="0.000" style="font-size:16px;font-weight:700;text-align:right;" />
+                      <input type="number" id="pos-weight-inp" class="form-control num"
+                        step="${selIsPiece ? '1' : '0.001'}" min="${selIsPiece ? '1' : '0.001'}"
+                        value="${kb.esc(state.qtyInput)}"
+                        placeholder="${selIsPiece ? '1' : '0.000'}" style="font-size:16px;font-weight:700;text-align:right;" />
                       <button type="button" class="btn btn-primary" id="btn-pos-add-cart">+ Add to Cart</button>
                     </div>
                   </div>
                 </div>
 
+                ${selIsPiece ? `
+                  <div class="flex gap-1 mt-2 flex-wrap" style="align-items:center;">
+                    <span class="text-xs text-muted">Quick pcs:</span>
+                    ${[1, 5, 10, 20, 50].map((n) => `
+                      <button type="button" class="btn btn-xs btn-secondary pos-quick-pcs" data-pcs="${n}">+${n} pcs</button>
+                    `).join('')}
+                  </div>
+                ` : ''}
+
                 <div id="pos-selected-item-strip" style="margin-top:12px;padding:11px 14px;background:var(--surface-alt);border:1px solid var(--border);border-radius:8px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;font-size:12.5px;">
                   ${selectedItem ? `
-                    <div>
-                      <span class="text-muted">Specs:</span> <strong>${kb.esc(formatSpecs(selectedItem))}</strong>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      ${kb.unitBadge(selUnit)}
+                      <span class="text-muted">Specs:</span> <strong>${kb.esc(kb.fmtSteelSpecs(selectedItem))}</strong>
                     </div>
                     <div>
-                      <span class="text-muted">Approved Rate:</span> <strong class="num text-navy">${kb.fmtPeso(selectedItem.PricePerKg)}/kg</strong>
+                      <span class="text-muted">Approved Rate:</span>
+                      <strong class="num text-navy">${kb.fmtUnitPrice(getItemPrice(selectedItem), selUnit)}</strong>
+                      <span class="text-xs text-muted">(VAT-Incl.)</span>
                     </div>
                     <div>
-                      <span class="text-muted">Available FIFO Stock:</span>
-                      <strong class="num" style="color:${Number(selectedItem.StockKg) <= Number(selectedItem.ReorderLevelKg) ? '#DC2626' : '#0F766E'};">
-                        ${kb.fmtKg(selectedItem.StockKg)}
+                      <span class="text-muted">Available Stock:</span>
+                      <strong class="num" style="color:${getItemStock(selectedItem) <= getItemReorder(selectedItem) ? '#DC2626' : '#0F766E'};">
+                        ${kb.fmtQty(getItemStock(selectedItem), selUnit)}
                       </strong>
                     </div>
                     <div id="pos-live-line-preview" class="num font-bold text-copper"></div>
                   ` : '<span class="text-muted">No priced steel items loaded.</span>'}
+                </div>
+
+                <div class="scale-panel mt-3">
+                  <div class="scale-panel-header">
+                    <div class="scale-panel-title">
+                      ${selIsPiece
+                        ? 'Digital Scale Helper (Per-Kg Scrap / Optional Weight Check)'
+                        : 'Weighing Input Panel (USB Digital Scale / Manual Kg)'}
+                    </div>
+                    <div id="pos-scale-status" class="scale-status-pill ${scalePillStyle(state.scaleStatusTone)}">
+                      ${kb.esc(state.scaleStatusText)}
+                    </div>
+                  </div>
+                  <div class="scale-panel-help">
+                    ${selIsPiece
+                      ? `<strong>Per-Piece pipe selected:</strong> enter piece count above or click <strong>Simulate Quick Qty</strong>. USB Web Serial digital scale capture is designed for <strong>Per-Kg scrap &amp; bulk steel</strong> items${selectedItem?.StandardWeightKg ? ` (standard weight: <strong>${kb.fmtNum(selectedItem.StandardWeightKg, 2)} kg/pc</strong>)` : ''}.`
+                      : `<strong>Per-Kg item selected:</strong> type weight manually in kg (REQ075), connect a physical USB/RS-232 digital scale via Web Serial API, or click <strong>Simulate Scale Read</strong> for demo capture.`}
+                  </div>
+                  <div class="scale-panel-actions">
+                    <button type="button" class="btn btn-sm ${state.scaleReading ? 'btn-success' : 'btn-outline'}" id="btn-pos-serial">
+                      ${state.scaleReading ? 'USB Scale Connected (Disconnect)' : 'Connect USB Scale (Web Serial)'}
+                    </button>
+                    <button type="button" class="btn btn-sm btn-primary" id="btn-pos-sim-scale" title="${selIsPiece ? 'Populate a sample piece count for this pipe' : 'Populate a realistic 3-decimal steel weight without physical hardware'}">
+                      ${selIsPiece ? 'Simulate Quick Qty (pcs)' : 'Simulate Scale Read (kg)'}
+                    </button>
+                    ${selIsPiece && hasKgCatalog ? `
+                      <button type="button" class="btn btn-sm btn-secondary" id="btn-pos-switch-kg" title="Switch item selector to a per-kg scrap/bulk item for scale weighing">
+                        Switch to Scrap (Kg)
+                      </button>
+                    ` : ''}
+                  </div>
                 </div>
               </div>
             </div>
 
             <div class="card">
               <div class="card-header">
-                <div class="card-title">2. Counter Cart (${state.cart.length} item${state.cart.length === 1 ? '' : 's'} &bull; <span class="num">${kb.fmtKg(totalKg)}</span>)</div>
+                <div class="card-title">2. Counter Cart (${state.cart.length} item${state.cart.length === 1 ? '' : 's'} &bull; <span class="num">${kb.esc(qtySummary)}</span>)</div>
                 ${state.cart.length ? `<button type="button" class="btn btn-xs btn-danger-outline" id="btn-pos-clear-cart">Clear Cart</button>` : ''}
               </div>
               <div class="card-body no-pad">
@@ -429,27 +576,34 @@
                   <table class="data-table">
                     <thead>
                       <tr>
-                        <th>Steel Item</th>
-                        <th class="text-right" style="width:135px;">Weight (kg)</th>
-                        <th class="text-right">Rate/kg</th>
+                        <th>Steel Product</th>
+                        <th class="text-right" style="width:145px;">Qty / Weight</th>
+                        <th class="text-right">Unit Rate</th>
                         <th class="text-right">Line Total</th>
                         <th style="width:44px;"></th>
                       </tr>
                     </thead>
                     <tbody id="pos-cart-tbody">
                       ${state.cart.length ? state.cart.map((c, idx) => {
-                        const lineTotal = Math.round(Number(c.weightKg) * Number(c.pricePerKg) * 100) / 100;
+                        const isP = kb.isPieceUnit(c.billingUnit);
+                        const lineTotal = Math.round(Number(c.quantity) * Number(c.unitPrice) * 100) / 100;
                         return `
                           <tr>
                             <td>
-                              <div class="font-semibold text-navy">${kb.esc(c.itemCode)} — ${kb.esc(c.itemName)}</div>
-                              <div class="text-xs text-muted">${kb.esc(c.specs)} &bull; Stock: <span class="num">${kb.fmtKg(c.stockKg)}</span></div>
+                              <div class="font-semibold text-navy">
+                                ${kb.esc(c.itemCode)} — ${kb.esc(c.itemName)} ${kb.unitBadge(c.billingUnit)}
+                              </div>
+                              <div class="text-xs text-muted">${kb.esc(c.specs)} &bull; Stock: <span class="num">${kb.fmtQty(c.stockQty, c.billingUnit)}</span></div>
                             </td>
                             <td>
-                              <input type="number" class="form-control num pos-cart-qty" data-idx="${idx}"
-                                step="0.001" min="0.001" max="${c.stockKg}" value="${Number(c.weightKg).toFixed(3)}" style="text-align:right;" />
+                              <div class="flex gap-1" style="align-items:center;">
+                                <input type="number" class="form-control num pos-cart-qty" data-idx="${idx}"
+                                  step="${isP ? '1' : '0.001'}" min="${isP ? '1' : '0.001'}" max="${c.stockQty}"
+                                  value="${isP ? Math.round(Number(c.quantity)) : Number(c.quantity).toFixed(3)}" style="text-align:right;" />
+                                <span class="text-xs text-muted" style="min-width:24px;">${kb.unitShort(c.billingUnit)}</span>
+                              </div>
                             </td>
-                            <td class="num text-right">${kb.fmtPeso(c.pricePerKg)}</td>
+                            <td class="num text-right">${kb.fmtUnitPrice(c.unitPrice, c.billingUnit)}</td>
                             <td class="num text-right font-bold">${kb.fmtPeso(lineTotal)}</td>
                             <td class="text-center">
                               <button type="button" class="btn btn-xs btn-danger-outline pos-cart-del" data-idx="${idx}" title="Remove from cart">&times;</button>
@@ -461,7 +615,7 @@
                           <td colspan="5">
                             <div class="empty-state" style="padding:28px;">
                               <div class="empty-state-title">Cart is empty</div>
-                              <div class="empty-state-desc">Select a steel item, enter or simulate a scale reading (kg), and click <strong>+ Add to Cart</strong>.</div>
+                              <div class="empty-state-desc">Select a per-piece steel pipe or per-kg scrap item, enter qty/weight (or simulate), and click <strong>+ Add to Cart</strong>.</div>
                             </div>
                           </td>
                         </tr>
@@ -473,20 +627,20 @@
             </div>
           </div>
 
-          <!-- RIGHT COLUMN: Customer, Payment & Checkout -->
+          <!-- RIGHT COLUMN: Customer, Payment, VAT/EWT & Checkout -->
           <div class="card" style="position:sticky;top:82px;">
             <div class="card-header">
               <div class="card-title">3. Customer &amp; Settlement</div>
-              <span class="badge ${vatRate === 0 ? 'badge-warning' : 'badge-info'}">${vatRate === 0 ? '0% VAT-Exempt' : '12% BIR VAT'}</span>
+              <span class="badge ${isExempt ? 'badge-warning' : 'badge-info'}">${isExempt ? '0% VAT-Exempt' : '12% VAT-Incl.'}</span>
             </div>
             <div class="card-body">
               <div class="form-group mb-3">
                 <label for="pos-cust-sel">Customer ${state.paymentMethod === 'Credit' ? '<span class="req">* (Required for Credit)</span>' : '(Optional — blank = Walk-in)'}</label>
                 <select id="pos-cust-sel" class="form-control">
-                  <option value="">Walk-in Cash Customer (12% BIR VAT)</option>
+                  <option value="">Walk-in Cash Customer (12% VAT-Inclusive)</option>
                   ${state.customers.map((c) => `
                     <option value="${c.CustomerID}" ${String(c.CustomerID) === String(state.customerId) ? 'selected' : ''}>
-                      ${kb.esc(c.CustomerCode)} — ${kb.esc(c.CustomerName)}${c.IsVATExempt ? ' [0% VAT-Exempt]' : ''}
+                      ${kb.esc(c.CustomerCode)} — ${kb.esc(c.CustomerName)}${c.IsVATExempt ? ' [VAT-Exempt]' : ''}
                     </option>
                   `).join('')}
                 </select>
@@ -494,29 +648,49 @@
                   <div class="text-xs text-muted mt-1">
                     Terms: <strong>${Number(cust.CreditTermDays) === 0 ? 'Cash (0d)' : `${cust.CreditTermDays}d`}</strong> &bull;
                     Unpaid: <strong class="num">${kb.fmtPeso(cust.CurrentUnpaidBalance || 0)}</strong> &bull;
-                    Limit: <strong class="num">${Number(cust.CreditLimit || 0) > 0 ? kb.fmtPeso(cust.CreditLimit) : 'Cash Only (₱0.00)'}</strong>
+                    Limit: <strong class="num">${kb.esc(kb.fmtCreditLimit(cust.CreditLimit))}</strong>
                   </div>
                 ` : ''}
               </div>
 
               <div class="form-group mb-3">
-                <label>Payment Method</label>
+                <label>Payment Method (V17 / S4)</label>
                 <div class="filter-pills" id="pos-method-pills">
-                  ${['Cash', 'Check', 'Bank Transfer', 'Credit'].map((m) => `
+                  ${POS_PAYMENT_METHODS.map((m) => `
                     <button type="button" class="pill-btn ${state.paymentMethod === m ? 'active' : ''}" data-method="${m}">${m}</button>
                   `).join('')}
                 </div>
+              </div>
+
+              <div class="form-group mb-3" style="padding:9px 11px;background:var(--surface-alt);border:1px solid var(--border);border-radius:8px;">
+                <label style="display:flex;align-items:center;gap:8px;margin:0;cursor:pointer;font-size:12.5px;font-weight:600;color:var(--navy);">
+                  <input type="checkbox" id="pos-ewt-check" ${state.applyEwt ? 'checked' : ''} />
+                  <span>Apply 1% EWT (Goods — BIR Form 2307)</span>
+                </label>
+                ${state.applyEwt ? `
+                  <div class="flex gap-2 mt-2" style="align-items:center;">
+                    <label for="pos-ewt-amt" class="text-xs text-muted" style="margin:0;white-space:nowrap;">EWT Amount (₱):</label>
+                    <input type="number" id="pos-ewt-amt" class="form-control num" step="0.01" min="0" max="${totalAmount.toFixed(2)}"
+                      value="${ewtAmount.toFixed(2)}" style="text-align:right;height:32px;font-weight:700;" />
+                    <button type="button" class="btn btn-xs btn-secondary" id="btn-pos-ewt-auto" title="Reset to 1% of Vatable Sales">1% Auto</button>
+                  </div>
+                  <div class="text-xs text-muted mt-1">
+                    Computed at 1% of ${isExempt ? 'VAT-Exempt Sales' : 'Vatable Sales (Net of 12% VAT)'}: <strong class="num">${kb.fmtPeso(autoEwt)}</strong>
+                  </div>
+                ` : `
+                  <div class="text-xs text-muted mt-1">Optional for BIR Top Withholding Agents providing Form 2307 (V11).</div>
+                `}
               </div>
 
               ${state.paymentMethod === 'Cash' ? `
                 <div class="form-group mb-3">
                   <label for="pos-tendered">Cash Amount Tendered (₱) <span class="req">*</span></label>
                   <input type="number" id="pos-tendered" class="form-control num" step="0.01" min="0"
-                    value="${kb.esc(state.amountTendered)}" placeholder="${totalAmount.toFixed(2)}"
+                    value="${kb.esc(state.amountTendered)}" placeholder="${netDue.toFixed(2)}"
                     style="font-size:17px;font-weight:700;text-align:right;" />
                   <div class="flex gap-1 mt-1 flex-wrap">
-                    <button type="button" class="btn btn-xs btn-secondary pos-quick-cash" data-mode="exact" ${totalAmount <= 0 ? 'disabled' : ''}>Exact</button>
-                    <button type="button" class="btn btn-xs btn-secondary pos-quick-cash" data-mode="round1000" ${totalAmount <= 0 ? 'disabled' : ''}>Round ₱1k</button>
+                    <button type="button" class="btn btn-xs btn-secondary pos-quick-cash" data-mode="exact" ${netDue <= 0 ? 'disabled' : ''}>Exact</button>
+                    <button type="button" class="btn btn-xs btn-secondary pos-quick-cash" data-mode="round1000" ${netDue <= 0 ? 'disabled' : ''}>Round ₱1k</button>
                     <button type="button" class="btn btn-xs btn-secondary pos-quick-cash" data-add="1000">+₱1,000</button>
                     <button type="button" class="btn btn-xs btn-secondary pos-quick-cash" data-add="5000">+₱5,000</button>
                   </div>
@@ -529,11 +703,11 @@
                 </div>
               ` : ''}
 
-              ${(state.paymentMethod === 'Check' || state.paymentMethod === 'Bank Transfer') ? `
+              ${refCfg ? `
                 <div class="form-group mb-3">
-                  <label for="pos-ref-inp">${state.paymentMethod === 'Check' ? 'Check Number / Bank' : 'Bank Transfer Reference No.'} <span class="req">*</span></label>
-                  <input type="text" id="pos-ref-inp" class="form-control" maxlength="50"
-                    value="${kb.esc(state.paymentReference)}" placeholder="e.g. BPI-2026-44109 / CHK-9012" />
+                  <label for="pos-ref-inp">${kb.esc(refCfg.label)} ${refCfg.required ? '<span class="req">*</span>' : ''}</label>
+                  <input type="text" id="pos-ref-inp" class="form-control" maxlength="80"
+                    value="${kb.esc(state.paymentReference)}" placeholder="${kb.esc(refCfg.placeholder)}" />
                 </div>
               ` : ''}
 
@@ -546,30 +720,45 @@
                 </div>
                 ${creditExceeds ? `
                   <div class="alert alert-danger" style="font-size:12.5px;">
-                    <strong>Credit Limit Warning (REQ004):</strong>
+                    <strong>Credit Limit Warning (V18):</strong>
                     Projected balance <strong class="num">${kb.fmtPeso(projectedCreditVal)}</strong>
-                    exceeds approved limit <strong class="num">${kb.fmtPeso(creditLimitVal)}</strong>!
+                    exceeds fixed limit <strong class="num">${kb.fmtPeso(creditLimitVal)}</strong>!
                   </div>
                 ` : ''}
               ` : ''}
 
               <div class="pos-summary-box mb-3">
                 <div class="pos-total-row">
-                  <span class="text-muted">Total Weight</span>
-                  <strong class="num">${kb.fmtKg(totalKg)}</strong>
+                  <span class="text-muted">Cart Quantity</span>
+                  <strong class="num">${kb.esc(qtySummary)}</strong>
                 </div>
                 <div class="pos-total-row">
-                  <span class="text-muted">Subtotal</span>
-                  <span class="num">${kb.fmtPeso(subtotal)}</span>
+                  <span class="text-muted">${isExempt ? 'VAT-Exempt Sales (0%)' : 'Vatable Sales (Net of 12% VAT)'}</span>
+                  <span class="num">${kb.fmtPeso(vatableSales)}</span>
                 </div>
                 <div class="pos-total-row">
-                  <span class="text-muted">BIR VAT (${vatRate}%)</span>
+                  <span class="text-muted">${isExempt ? 'BIR VAT (0% — Exempt)' : '12% VAT Included'}</span>
                   <span class="num">${kb.fmtPeso(vatAmount)}</span>
                 </div>
-                <div class="pos-total-row grand">
-                  <span>GRAND TOTAL</span>
-                  <span class="num text-copper">${kb.fmtPeso(totalAmount)}</span>
-                </div>
+                ${ewtAmount > 0 ? `
+                  <div class="pos-total-row" style="border-top:1px dashed var(--border-strong);padding-top:6px;margin-top:4px;">
+                    <span class="font-semibold">${isExempt ? 'Invoice Total (VAT-Exempt)' : 'Invoice Total (VAT-Inclusive)'}</span>
+                    <strong class="num text-navy">${kb.fmtPeso(totalAmount)}</strong>
+                  </div>
+                  <div class="pos-total-row" style="color:#9A3412;">
+                    <span>Less: 1% EWT (BIR Form 2307)</span>
+                    <strong class="num">-${kb.fmtPeso(ewtAmount)}</strong>
+                  </div>
+                  <div class="pos-total-row grand">
+                    <span>NET COLLECTIBLE / DUE</span>
+                    <span class="num text-copper">${kb.fmtPeso(netDue)}</span>
+                  </div>
+                ` : `
+                  <div class="pos-total-row grand">
+                    <span>${isExempt ? 'TOTAL (VAT-EXEMPT)' : 'TOTAL (12% VAT-INCL.)'}</span>
+                    <span class="num text-copper">${kb.fmtPeso(totalAmount)}</span>
+                  </div>
+                `}
               </div>
 
               <button type="button" class="btn btn-primary btn-lg btn-block" id="btn-pos-checkout"
@@ -603,39 +792,17 @@
         const curItem = getCurrentItem();
         const livePreview = bodyEl.querySelector('#pos-live-line-preview');
         if (!livePreview || !curItem) return;
-        const w = parseFloat(weightInp.value) || 0;
-        if (w > 0) {
-          const est = Math.round(w * Number(curItem.PricePerKg || 0) * 100) / 100;
-          livePreview.textContent = `Est. Line Total: ${kb.fmtPeso(est)}`;
+        const q = parseFloat(weightInp.value) || 0;
+        if (q > 0) {
+          const est = Math.round(q * getItemPrice(curItem) * 100) / 100;
+          const unit = getItemUnit(curItem);
+          const estWeightNote = kb.isPieceUnit(unit) && Number(curItem.StandardWeightKg || 0) > 0
+            ? ` (~${kb.fmtNum(q * Number(curItem.StandardWeightKg), 1)} kg)`
+            : '';
+          livePreview.textContent = `Est. Line Total: ${kb.fmtPeso(est)}${estWeightNote}`;
         } else {
           livePreview.textContent = '';
         }
-      }
-
-      function updateSelectedItemStrip() {
-        const curItem = getCurrentItem();
-        const strip = bodyEl.querySelector('#pos-selected-item-strip');
-        if (!strip) return;
-        if (!curItem) {
-          strip.innerHTML = '<span class="text-muted">No priced steel items loaded.</span>';
-          return;
-        }
-        strip.innerHTML = `
-          <div>
-            <span class="text-muted">Specs:</span> <strong>${kb.esc(formatSpecs(curItem))}</strong>
-          </div>
-          <div>
-            <span class="text-muted">Approved Rate:</span> <strong class="num text-navy">${kb.fmtPeso(curItem.PricePerKg)}/kg</strong>
-          </div>
-          <div>
-            <span class="text-muted">Available FIFO Stock:</span>
-            <strong class="num" style="color:${Number(curItem.StockKg) <= Number(curItem.ReorderLevelKg) ? '#DC2626' : '#0F766E'};">
-              ${kb.fmtKg(curItem.StockKg)}
-            </strong>
-          </div>
-          <div id="pos-live-line-preview" class="num font-bold text-copper"></div>
-        `;
-        updateLinePreview();
       }
 
       updateLinePreview();
@@ -643,13 +810,40 @@
       if (itemSel) {
         itemSel.addEventListener('change', () => {
           state.selectedItemId = Number(itemSel.value);
-          updateSelectedItemStrip();
+          state.qtyInput = '';
+          renderCounterTab();
         });
       }
 
+      const switchKgBtn = bodyEl.querySelector('#btn-pos-switch-kg');
+      if (switchKgBtn) {
+        switchKgBtn.addEventListener('click', () => {
+          const kgItem = pickBestInStockItem('Kg');
+          if (kgItem) {
+            state.selectedItemId = kgItem.ItemID;
+            state.qtyInput = '';
+            renderCounterTab();
+          }
+        });
+      }
+
+      bodyEl.querySelectorAll('.pos-quick-pcs').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const add = Number(btn.dataset.pcs || 0);
+          const cur = Math.max(0, Math.round(parseFloat(weightInp.value) || 0));
+          const next = cur + add;
+          state.qtyInput = String(next);
+          if (weightInp) {
+            weightInp.value = state.qtyInput;
+            triggerPulse(weightInp);
+          }
+          updateLinePreview();
+        });
+      });
+
       if (weightInp) {
         weightInp.addEventListener('input', () => {
-          state.weightInput = weightInp.value;
+          state.qtyInput = weightInp.value;
           updateLinePreview();
         });
         weightInp.addEventListener('keydown', (e) => {
@@ -667,45 +861,65 @@
           return;
         }
         let target = getCurrentItem();
-        let remainingRoom = target ? (Number(target.StockKg || 0) - getCartWeightForItem(target.ItemID)) : 0;
+        let unit = target ? getItemUnit(target) : 'Piece';
+        let isPiece = kb.isPieceUnit(unit);
+        let remainingRoom = target ? (getItemStock(target) - getCartQtyForItem(target.ItemID)) : 0;
         let autoSwitched = false;
 
-        if (!target || remainingRoom <= 0.01) {
+        if (!target || remainingRoom < (isPiece ? 1 : 0.01)) {
           const fallback = pickBestInStockItem();
           if (fallback) {
             target = fallback;
             state.selectedItemId = fallback.ItemID;
-            remainingRoom = Math.max(0, Number(fallback.StockKg || 0) - getCartWeightForItem(fallback.ItemID));
-            if (itemSel) itemSel.value = String(fallback.ItemID);
-            updateSelectedItemStrip();
+            unit = getItemUnit(fallback);
+            isPiece = kb.isPieceUnit(unit);
+            remainingRoom = Math.max(0, getItemStock(fallback) - getCartQtyForItem(fallback.ItemID));
             autoSwitched = true;
           }
         }
 
-        const safeCap = remainingRoom > 0.05 ? Math.min(185, Math.max(15, remainingRoom * 0.35)) : 125.450;
-        const lowBound = Math.min(25, safeCap * 0.45);
-        const rawWeight = lowBound + Math.random() * Math.max(2, safeCap - lowBound);
-        const simulated = Number(Math.min(remainingRoom > 0.01 ? remainingRoom : 185, Math.max(0.5, rawWeight)).toFixed(3));
-
-        state.weightInput = simulated.toFixed(3);
-        if (weightInp) {
-          weightInp.value = state.weightInput;
-          triggerPulse(weightInp);
+        let simulated;
+        if (isPiece) {
+          const maxPcs = Math.max(1, Math.min(25, Math.floor(remainingRoom > 0 ? remainingRoom * 0.25 : 10)));
+          const minPcs = Math.min(3, maxPcs);
+          simulated = Math.max(1, Math.floor(minPcs + Math.random() * Math.max(1, maxPcs - minPcs + 1)));
+          state.qtyInput = String(simulated);
+        } else {
+          const safeCap = remainingRoom > 0.05 ? Math.min(185, Math.max(15, remainingRoom * 0.35)) : 125.450;
+          const lowBound = Math.min(25, safeCap * 0.45);
+          const rawWeight = lowBound + Math.random() * Math.max(2, safeCap - lowBound);
+          simulated = Number(Math.min(remainingRoom > 0.01 ? remainingRoom : 185, Math.max(0.5, rawWeight)).toFixed(3));
+          state.qtyInput = simulated.toFixed(3);
         }
 
-        const estTotal = Math.round(simulated * Number(target?.PricePerKg || 0) * 100) / 100;
-        setScaleStatus(`Simulated Scale Reading: ${simulated.toFixed(3)} kg — Ready to Add to Cart`, 'simulated');
-        triggerPulse(statusPillEl);
-        updateLinePreview();
+        const estTotal = Math.round(simulated * getItemPrice(target) * 100) / 100;
+        const stdWt = isPiece && Number(target?.StandardWeightKg || 0) > 0
+          ? ` (~${kb.fmtNum(simulated * Number(target.StandardWeightKg), 1)} kg)`
+          : '';
+        state.scaleStatusText = isPiece
+          ? `Simulated Quick Qty: ${kb.fmtQty(simulated, 'Piece')}${stdWt} — Ready to Add to Cart`
+          : `Simulated Scale Reading: ${kb.fmtQty(simulated, 'Kg')} — Ready to Add to Cart`;
+        state.scaleStatusTone = 'simulated';
 
-        const itemLabel = target ? `${target.ItemCode} (${kb.fmtPeso(estTotal)})` : 'selected steel item';
+        if (autoSwitched) {
+          renderCounterTab();
+        } else {
+          if (weightInp) {
+            weightInp.value = state.qtyInput;
+            triggerPulse(weightInp);
+          }
+          setScaleStatus(state.scaleStatusText, 'simulated');
+          triggerPulse(statusPillEl);
+          updateLinePreview();
+        }
+
+        const itemLabel = target ? `${target.ItemCode} (${kb.fmtPeso(estTotal)})` : 'selected item';
         kb.toast(
-          `${autoSwitched ? 'Auto-selected in-stock item · ' : ''}Simulated scale captured ${kb.fmtKg(simulated)} for ${itemLabel}. Click "+ Add to Cart".`,
+          `${autoSwitched ? 'Auto-selected in-stock item · ' : ''}Captured ${kb.fmtQty(simulated, unit)} for ${itemLabel}. Click "+ Add to Cart".`,
           'success'
         );
       }
 
-      // Simulate Scale Read demo button — ALWAYS works immediately!
       const simBtn = bodyEl.querySelector('#btn-pos-sim-scale');
       if (simBtn) {
         simBtn.addEventListener('click', runSimulateScaleRead);
@@ -717,38 +931,52 @@
         addCartBtn.addEventListener('click', () => {
           const curItem = getCurrentItem();
           if (!curItem) {
-            kb.toast('Please select a steel item first.', 'warning');
+            kb.toast('Please select a steel product first.', 'warning');
             return;
           }
-          const w = parseFloat(weightInp.value);
-          if (!(w > 0)) {
-            kb.toast('Enter a positive weight in kg (or click Simulate Scale Read).', 'warning');
+          const unit = getItemUnit(curItem);
+          const isPiece = kb.isPieceUnit(unit);
+          const q = parseFloat(weightInp.value);
+          if (!(q > 0)) {
+            kb.toast(
+              isPiece
+                ? 'Enter a positive whole piece count (e.g. 5 pcs).'
+                : 'Enter a positive weight in kg (or click Simulate Scale Read).',
+              'warning'
+            );
             weightInp.focus();
             return;
           }
-          const avail = Number(curItem.StockKg || 0);
-          const existing = state.cart.find((c) => Number(c.itemId) === Number(curItem.ItemID));
-          const nextWeight = (existing ? existing.weightKg : 0) + w;
-          if (nextWeight > avail + 0.0005) {
-            kb.toast(`Insufficient FIFO stock for ${curItem.ItemCode}. Available: ${kb.fmtKg(avail)}`, 'error');
+          if (isPiece && !Number.isInteger(q)) {
+            kb.toast('Per-piece steel pipes require whole number quantities (no decimals).', 'warning');
+            weightInp.focus();
             return;
           }
+          const avail = getItemStock(curItem);
+          const existing = state.cart.find((c) => Number(c.itemId) === Number(curItem.ItemID));
+          const nextQty = (existing ? existing.quantity : 0) + q;
+          if (nextQty > avail + 0.0005) {
+            kb.toast(`Insufficient FIFO stock for ${curItem.ItemCode}. Available: ${kb.fmtQty(avail, unit)}`, 'error');
+            return;
+          }
+          const cleanQty = isPiece ? Math.round(nextQty) : Number(nextQty.toFixed(3));
           if (existing) {
-            existing.weightKg = Number(nextWeight.toFixed(3));
+            existing.quantity = cleanQty;
           } else {
             state.cart.push({
               itemId: curItem.ItemID,
               itemCode: curItem.ItemCode,
               itemName: curItem.ItemName,
-              specs: formatSpecs(curItem),
-              pricePerKg: Number(curItem.PricePerKg),
-              stockKg: avail,
-              weightKg: Number(w.toFixed(3))
+              billingUnit: unit,
+              specs: kb.fmtSteelSpecs(curItem),
+              unitPrice: getItemPrice(curItem),
+              stockQty: avail,
+              quantity: isPiece ? Math.round(q) : Number(q.toFixed(3))
             });
           }
-          state.weightInput = '';
+          state.qtyInput = '';
           if (!state.scaleReading) {
-            state.scaleStatusText = `Added ${kb.fmtKg(w)} of ${curItem.ItemCode} to cart — Ready for next weigh-in`;
+            state.scaleStatusText = `Added ${kb.fmtQty(q, unit)} of ${curItem.ItemCode} to cart — Ready for next item`;
             state.scaleStatusTone = 'idle';
           }
           renderCounterTab();
@@ -761,14 +989,14 @@
         serialBtn.addEventListener('click', async () => {
           if (state.scaleReading) {
             await disconnectScale();
-            state.scaleStatusText = 'USB Scale disconnected — Manual entry or Simulate Scale Read ready';
+            state.scaleStatusText = 'USB Scale disconnected — Manual entry or Simulate ready';
             state.scaleStatusTone = 'idle';
             kb.toast('USB digital scale disconnected.', 'info');
             renderCounterTab();
             return;
           }
           if (typeof navigator === 'undefined' || !('serial' in navigator)) {
-            setScaleStatus('Web Serial requires Chrome/Edge on localhost or HTTPS — Use Manual Entry or Simulate Scale Read', 'warning');
+            setScaleStatus('Web Serial requires Chrome/Edge on localhost or HTTPS — Use Manual Entry or Simulate', 'warning');
             openWebSerialUnsupportedModal(runSimulateScaleRead);
             return;
           }
@@ -802,16 +1030,22 @@
                     if (match) {
                       const kg = parseFloat(match[1]);
                       if (kg > 0) {
-                        state.weightInput = kg.toFixed(3);
-                        state.scaleStatusText = `Live USB Scale Reading: ${kg.toFixed(3)} kg — Ready to Add to Cart`;
-                        state.scaleStatusTone = 'connected';
-                        const inp = bodyEl.querySelector('#pos-weight-inp');
-                        const pill = bodyEl.querySelector('#pos-scale-status');
-                        if (inp) {
-                          inp.value = kg.toFixed(3);
-                          triggerPulse(inp);
-                          inp.dispatchEvent(new Event('input'));
+                        const cur = getCurrentItem();
+                        const curIsPiece = cur && kb.isPieceUnit(getItemUnit(cur));
+                        if (curIsPiece) {
+                          state.scaleStatusText = `Live Scale Check: ${kg.toFixed(3)} kg (switch to a Kg item to bill by weight)`;
+                        } else {
+                          state.qtyInput = kg.toFixed(3);
+                          state.scaleStatusText = `Live USB Scale Reading: ${kg.toFixed(3)} kg — Ready to Add to Cart`;
+                          const inp = bodyEl.querySelector('#pos-weight-inp');
+                          if (inp) {
+                            inp.value = kg.toFixed(3);
+                            triggerPulse(inp);
+                            inp.dispatchEvent(new Event('input'));
+                          }
                         }
+                        state.scaleStatusTone = 'connected';
+                        const pill = bodyEl.querySelector('#pos-scale-status');
                         if (pill) {
                           pill.className = 'scale-status-pill is-connected';
                           pill.textContent = state.scaleStatusText;
@@ -828,15 +1062,15 @@
           } catch (err) {
             const errName = err?.name || '';
             if (errName === 'NotFoundError' || errName === 'AbortError') {
-              setScaleStatus('No physical USB scale selected — Manual entry or Simulate Scale Read ready', 'warning');
+              setScaleStatus('No physical USB scale selected — Manual entry or Simulate ready', 'warning');
               kb.toast(
-                "No physical USB weighing scale detected/selected. You can type the weight manually or click 'Simulate Scale Read' for defense demo mode.",
+                "No physical USB weighing scale detected/selected. Type qty/weight manually or click 'Simulate'.",
                 'info'
               );
             } else {
-              setScaleStatus('USB scale port unavailable — Use Manual Entry or Simulate Scale Read', 'warning');
+              setScaleStatus('USB scale port unavailable — Use Manual Entry or Simulate', 'warning');
               kb.toast(
-                "Could not open USB serial port (device may be busy or permissions declined). Use manual kg entry or click 'Simulate Scale Read'.",
+                "Could not open USB serial port (device may be busy or permissions declined). Use manual entry or click 'Simulate'.",
                 'warning'
               );
             }
@@ -849,6 +1083,7 @@
         clearBtn.addEventListener('click', () => {
           state.cart = [];
           state.amountTendered = '';
+          state.ewtManual = null;
           kb.toast('Counter cart cleared.', 'info');
           renderCounterTab();
         });
@@ -858,18 +1093,26 @@
         const qInp = e.target.closest('.pos-cart-qty');
         if (!qInp) return;
         const idx = Number(qInp.dataset.idx);
+        const line = state.cart[idx];
+        if (!line) return;
+        const isPiece = kb.isPieceUnit(line.billingUnit);
         const val = parseFloat(qInp.value);
         if (!(val > 0)) {
-          kb.toast('Weight must be greater than 0.', 'warning');
+          kb.toast('Quantity must be greater than 0.', 'warning');
           renderCounterTab();
           return;
         }
-        if (val > state.cart[idx].stockKg + 0.0005) {
-          kb.toast(`Exceeds available stock (${kb.fmtKg(state.cart[idx].stockKg)}).`, 'error');
+        if (isPiece && !Number.isInteger(val)) {
+          kb.toast('Per-piece items require whole numbers.', 'warning');
           renderCounterTab();
           return;
         }
-        state.cart[idx].weightKg = Number(val.toFixed(3));
+        if (val > line.stockQty + 0.0005) {
+          kb.toast(`Exceeds available stock (${kb.fmtQty(line.stockQty, line.billingUnit)}).`, 'error');
+          renderCounterTab();
+          return;
+        }
+        line.quantity = isPiece ? Math.round(val) : Number(val.toFixed(3));
         renderCounterTab();
       });
 
@@ -883,6 +1126,7 @@
 
       bodyEl.querySelector('#pos-cust-sel').addEventListener('change', (e) => {
         state.customerId = e.target.value;
+        state.ewtManual = null;
         renderCounterTab();
       });
 
@@ -893,6 +1137,32 @@
         renderCounterTab();
       });
 
+      const ewtChk = bodyEl.querySelector('#pos-ewt-check');
+      if (ewtChk) {
+        ewtChk.addEventListener('change', () => {
+          state.applyEwt = ewtChk.checked;
+          if (!state.applyEwt) state.ewtManual = null;
+          renderCounterTab();
+        });
+      }
+
+      const ewtInp = bodyEl.querySelector('#pos-ewt-amt');
+      if (ewtInp) {
+        ewtInp.addEventListener('change', () => {
+          const v = parseFloat(ewtInp.value);
+          state.ewtManual = Number.isFinite(v) && v >= 0 ? Math.min(totalAmount, Math.round(v * 100) / 100) : 0;
+          renderCounterTab();
+        });
+      }
+
+      const ewtAutoBtn = bodyEl.querySelector('#btn-pos-ewt-auto');
+      if (ewtAutoBtn) {
+        ewtAutoBtn.addEventListener('click', () => {
+          state.ewtManual = null;
+          renderCounterTab();
+        });
+      }
+
       const tenderInp = bodyEl.querySelector('#pos-tendered');
       if (tenderInp) {
         tenderInp.addEventListener('input', () => {
@@ -901,7 +1171,7 @@
           const changeBox = bodyEl.querySelector('#pos-change-box');
           if (changeBox) {
             const valid = !Number.isNaN(tVal) && state.amountTendered !== '';
-            const chg = valid ? Math.round((tVal - totalAmount) * 100) / 100 : 0;
+            const chg = valid ? Math.round((tVal - netDue) * 100) / 100 : 0;
             const short = valid && chg < 0;
             changeBox.style.background = short ? 'var(--danger-bg)' : 'var(--success-bg)';
             changeBox.style.borderColor = short ? 'var(--danger-border)' : 'var(--success-border)';
@@ -918,11 +1188,11 @@
       bodyEl.querySelectorAll('.pos-quick-cash').forEach((btn) => {
         btn.addEventListener('click', () => {
           if (btn.dataset.mode === 'exact') {
-            if (totalAmount <= 0) return;
-            state.amountTendered = totalAmount.toFixed(2);
+            if (netDue <= 0) return;
+            state.amountTendered = netDue.toFixed(2);
           } else if (btn.dataset.mode === 'round1000') {
-            if (totalAmount <= 0) return;
-            state.amountTendered = (Math.ceil(totalAmount / 1000) * 1000).toFixed(2);
+            if (netDue <= 0) return;
+            state.amountTendered = (Math.ceil(netDue / 1000) * 1000).toFixed(2);
           } else if (btn.dataset.add) {
             const cur = parseFloat(state.amountTendered) || 0;
             state.amountTendered = (cur + Number(btn.dataset.add)).toFixed(2);
@@ -941,18 +1211,20 @@
       const checkoutBtn = bodyEl.querySelector('#btn-pos-checkout');
       checkoutBtn.addEventListener('click', async () => {
         if (!state.cart.length) return;
+        const latestTotals = getCartTotals();
         if (state.paymentMethod === 'Credit' && !state.customerId) {
           kb.toast('Please select a registered customer for a Credit sale.', 'warning');
           return;
         }
         if (state.paymentMethod === 'Cash') {
           const tVal = parseFloat(state.amountTendered);
-          if (Number.isNaN(tVal) || tVal < totalAmount - 0.001) {
-            kb.toast(`Cash tendered must be at least ${kb.fmtPeso(totalAmount)}.`, 'warning');
+          if (Number.isNaN(tVal) || tVal < latestTotals.netDue - 0.001) {
+            kb.toast(`Cash tendered must be at least ${kb.fmtPeso(latestTotals.netDue)}.`, 'warning');
             return;
           }
         }
-        if ((state.paymentMethod === 'Check' || state.paymentMethod === 'Bank Transfer') && !state.paymentReference.trim()) {
+        const curRefCfg = REF_CONFIG[state.paymentMethod];
+        if (curRefCfg && curRefCfg.required && !state.paymentReference.trim()) {
           kb.toast(`Please enter a reference number for ${state.paymentMethod}.`, 'warning');
           return;
         }
@@ -964,12 +1236,14 @@
             paymentMethod: state.paymentMethod,
             paymentReference: state.paymentReference.trim() || null,
             amountTendered: state.paymentMethod === 'Cash' ? Number(state.amountTendered) : null,
-            items: state.cart.map((c) => ({ itemId: Number(c.itemId), weightKg: Number(c.weightKg) }))
+            applyEwt: Boolean(state.applyEwt),
+            withholdingTax: latestTotals.ewtAmount,
+            items: state.cart.map((c) => ({ itemId: Number(c.itemId), quantity: Number(c.quantity) }))
           };
           const res = await kb.api('POST', '/pos/sales', payload);
           const recNo = res.sale?.ReceiptNo || res.ReceiptNo || 'POS Sale';
           if (res.creditWarning?.exceeded) {
-            kb.toast(`${recNo} completed — NOTE: Customer credit limit exceeded!`, 'warning');
+            kb.toast(`${recNo} completed — NOTE: Customer fixed credit limit exceeded!`, 'warning');
           } else {
             kb.toast(`Sale ${recNo} completed & FIFO stock deducted!`, 'success');
           }
@@ -979,7 +1253,9 @@
           state.cart = [];
           state.amountTendered = '';
           state.paymentReference = '';
-          state.weightInput = '';
+          state.qtyInput = '';
+          state.applyEwt = false;
+          state.ewtManual = null;
           await loadData();
           renderCounterTab();
           openReceiptModal(res.sale?.SaleID || res.SaleID, res);
@@ -991,7 +1267,7 @@
     }
 
     function renderHistoryTab() {
-      const methods = ['All', 'Cash', 'Check', 'Bank Transfer', 'Credit'];
+      const methods = ['All', ...POS_PAYMENT_METHODS];
       bodyEl.innerHTML = `
         <div class="card">
           <div class="card-header">
@@ -1015,7 +1291,7 @@
                     <th>Customer</th>
                     <th>Payment Method</th>
                     <th>Linked Invoice</th>
-                    <th class="text-right">Total Amount</th>
+                    <th class="text-right">Total (VAT-Incl.)</th>
                     <th class="text-right">Actions</th>
                   </tr>
                 </thead>
@@ -1040,31 +1316,38 @@
         });
         countEl.textContent = `${filtered.length} of ${state.sales.length} transaction(s)`;
 
-        tbody.innerHTML = filtered.length ? filtered.map((s) => `
-          <tr>
-            <td class="num font-bold text-navy">${kb.esc(s.ReceiptNo)}</td>
-            <td class="num">${kb.fmtDateTime(s.SaleDate)}</td>
-            <td>
-              <div class="font-semibold">${kb.esc(s.CustomerName || 'Walk-in Cash Customer')}</div>
-              <div class="text-xs text-muted">Cashier: ${kb.esc(s.ProcessedByName || '—')}</div>
-            </td>
-            <td>
-              ${kb.statusBadge(s.PaymentMethod)}
-              ${s.PaymentReference ? `<div class="text-xs text-muted num mt-1">${kb.esc(s.PaymentReference)}</div>` : ''}
-            </td>
-            <td>
-              ${(s.LinkedInvoiceNo || s.InvoiceNo)
-                ? `<button type="button" class="btn-link num btn-jump-pos-inv" data-inv-id="${s.LinkedInvoiceID || s.InvoiceID || ''}">${kb.esc(s.LinkedInvoiceNo || s.InvoiceNo)}</button>`
-                : '<span class="text-xs text-muted">—</span>'}
-            </td>
-            <td class="num text-right font-bold text-navy">${kb.fmtPeso(s.TotalAmount)}</td>
-            <td class="text-right">
-              <div class="action-btns">
-                <button type="button" class="btn btn-sm btn-secondary btn-reprint-pos" data-id="${s.SaleID}">View / Reprint</button>
-              </div>
-            </td>
-          </tr>
-        `).join('') : '<tr><td colspan="7"><div class="empty-state">No POS sales match this filter.</div></td></tr>';
+        tbody.innerHTML = filtered.length ? filtered.map((s) => {
+          const ewt = Number(s.WithholdingTax || 0);
+          const net = Math.max(0, Number(s.TotalAmount || 0) - ewt);
+          return `
+            <tr>
+              <td class="num font-bold text-navy">${kb.esc(s.ReceiptNo)}</td>
+              <td class="num">${kb.fmtDateTime(s.SaleDate)}</td>
+              <td>
+                <div class="font-semibold">${kb.esc(s.CustomerName || 'Walk-in Cash Customer')}</div>
+                <div class="text-xs text-muted">Cashier: ${kb.esc(s.ProcessedByName || '—')}</div>
+              </td>
+              <td>
+                ${kb.statusBadge(s.PaymentMethod)}
+                ${s.PaymentReference ? `<div class="text-xs text-muted num mt-1">${kb.esc(s.PaymentReference)}</div>` : ''}
+              </td>
+              <td>
+                ${(s.LinkedInvoiceNo || s.InvoiceNo)
+                  ? `<button type="button" class="btn-link num btn-jump-pos-inv" data-inv-id="${s.LinkedInvoiceID || s.InvoiceID || ''}">${kb.esc(s.LinkedInvoiceNo || s.InvoiceNo)}</button>`
+                  : '<span class="text-xs text-muted">—</span>'}
+              </td>
+              <td class="num text-right">
+                <div class="font-bold text-navy">${kb.fmtPeso(s.TotalAmount)}</div>
+                ${ewt > 0 ? `<div class="text-xs" style="color:#9A3412;">EWT -${kb.fmtPeso(ewt)} · Net ${kb.fmtPeso(net)}</div>` : ''}
+              </td>
+              <td class="text-right">
+                <div class="action-btns">
+                  <button type="button" class="btn btn-sm btn-secondary btn-reprint-pos" data-id="${s.SaleID}">View / Reprint</button>
+                </div>
+              </td>
+            </tr>
+          `;
+        }).join('') : '<tr><td colspan="7"><div class="empty-state">No POS sales match this filter.</div></td></tr>';
       }
 
       searchInp.addEventListener('input', () => {

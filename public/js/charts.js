@@ -46,6 +46,13 @@
         maximumFractionDigits: 2
       }) + (s.startsWith(' ') ? s : ' ' + s);
     }
+    if (s.trim() === 'pcs') {
+      const isInt = Math.abs(n - Math.round(n)) < 0.0005;
+      return n.toLocaleString('en-PH', {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: isInt ? 0 : 2
+      }) + (s.startsWith(' ') ? s : ' ' + s);
+    }
     return p + n.toLocaleString('en-PH', { maximumFractionDigits: 2 }) + s;
   }
 
@@ -53,7 +60,9 @@
     const n = Number(val) || 0;
     const p = prefix || '';
     const rawSuffix = suffix || '';
-    const s = rawSuffix ? (rawSuffix.trim() === 'kg' ? ' kg' : rawSuffix) : '';
+    const s = rawSuffix
+      ? (rawSuffix.trim() === 'kg' ? ' kg' : rawSuffix.trim() === 'pcs' ? ' pcs' : rawSuffix)
+      : '';
     const abs = Math.abs(n);
     const sign = n < 0 ? '-' : '';
     if (abs >= 1e6) return sign + p + (abs / 1e6).toFixed(1).replace(/\.0$/, '') + 'M' + s;
@@ -540,15 +549,25 @@
       return;
     }
 
-    const items = rawItems.map((it) => ({
-      label: it.label || '—',
-      sublabel: it.sublabel || '',
-      value: Math.max(0, Number(it.value) || 0),
-      threshold: (it.threshold !== undefined && it.threshold !== null && it.threshold !== '')
-        ? Number(it.threshold)
-        : null,
-      color: it.color || null
-    }));
+    const items = rawItems.map((it) => {
+      const itemSuffixRaw = it.suffix !== undefined ? it.suffix : (it.unitLabel !== undefined ? it.unitLabel : valueSuffix);
+      const itemSuffix = itemSuffixRaw
+        ? ((itemSuffixRaw === 'kg' || itemSuffixRaw === 'pcs') ? ' ' + itemSuffixRaw : itemSuffixRaw)
+        : '';
+      return {
+        label: it.label || '—',
+        sublabel: it.sublabel || '',
+        value: Math.max(0, Number(it.value) || 0),
+        threshold: (it.threshold !== undefined && it.threshold !== null && it.threshold !== '')
+          ? Number(it.threshold)
+          : null,
+        color: it.color || null,
+        suffix: itemSuffix
+      };
+    });
+
+    const uniqueSuffixes = new Set(items.map((it) => (it.suffix || '').trim()));
+    const axisSuffix = uniqueSuffixes.size <= 1 ? (items[0]?.suffix || valueSuffix) : '';
 
     const hasThreshold = items.some((it) => it.threshold !== null && it.threshold > 0);
     let rawMax = 0;
@@ -575,7 +594,7 @@
         gridSvg += `
           <line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${vbH - padB}"
                 stroke="${t === 0 ? '#CBD5E1' : '#E2E8F0'}" stroke-width="1" ${t > 0 ? 'stroke-dasharray="3,3"' : ''} />
-          <text x="${x.toFixed(1)}" y="${vbH - 9}" text-anchor="middle" fill="#475569" font-size="10.5" font-weight="600" class="num">${esc(fmtCompactAxis(val, valuePrefix, valueSuffix))}</text>
+          <text x="${x.toFixed(1)}" y="${vbH - 9}" text-anchor="middle" fill="#475569" font-size="10.5" font-weight="600" class="num">${esc(fmtCompactAxis(val, valuePrefix, axisSuffix))}</text>
         `;
       }
 
@@ -593,12 +612,12 @@
           <div class="chart-tooltip-title">${esc(it.label)}${it.sublabel ? ' · ' + esc(it.sublabel) : ''}</div>
           <div class="chart-tooltip-row">
             <span>${isPesoThreshold ? 'Amount' : 'Current Stock'}</span>
-            <strong class="num">${esc(fmtVal(it.value, valuePrefix, valueSuffix))}</strong>
+            <strong class="num">${esc(fmtVal(it.value, valuePrefix, it.suffix))}</strong>
           </div>
           ${it.threshold !== null ? `
             <div class="chart-tooltip-row">
               <span>${isPesoThreshold ? 'Credit Limit' : 'Reorder Level'}</span>
-              <strong class="num">${esc(fmtVal(it.threshold, valuePrefix, valueSuffix))}</strong>
+              <strong class="num">${esc(fmtVal(it.threshold, valuePrefix, it.suffix))}</strong>
             </div>
             <div class="chart-tooltip-row">
               <span>Status</span>
@@ -608,7 +627,7 @@
         `;
 
         // Label cleanly truncated on left; value cleanly positioned on right within generous padR
-        const valStr = fmtCompactAxis(it.value, valuePrefix, valueSuffix);
+        const valStr = fmtCompactAxis(it.value, valuePrefix, it.suffix);
         barsSvg += `
           <text x="${padL - 10}" y="${(yCenter + (it.sublabel ? -2 : 4)).toFixed(1)}" text-anchor="end"
                 fill="#0F172A" font-size="11.5" font-weight="700">${esc(truncate(it.label, 20))}</text>

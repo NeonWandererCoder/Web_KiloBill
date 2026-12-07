@@ -33,7 +33,20 @@
     if (kb && typeof kb.fmtSteelSpecs === 'function') {
       return kb.fmtSteelSpecs(item);
     }
-    return 'Standard Plate / Fitting';
+    return 'Standard Steel Spec';
+  }
+
+  function getUnitPrice(p) {
+    return Number(p?.UnitPrice ?? p?.unitPrice ?? p?.PricePerKg ?? p?.pricePerKg ?? 0);
+  }
+
+  function getNextUnitPrice(p) {
+    const v = p?.NextUnitPrice ?? p?.NextPricePerKg;
+    return v !== null && v !== undefined && v !== '' ? Number(v) : null;
+  }
+
+  function getStockQty(p) {
+    return Number(p?.StockQty ?? p?.stockQty ?? p?.StockKg ?? p?.stockKg ?? 0);
   }
 
   function computePriceDelta(currentRate, prevRate) {
@@ -72,6 +85,7 @@
       history: [],
       selectedItemId: (params && params.openId) ? Number(params.openId) : null,
       search: '',
+      unitFilter: 'all',
       uninvoicedOrders: []
     };
 
@@ -79,10 +93,11 @@
       <div id="price-list-screen">
         <div class="screen-guide-bar guide-copper">
           <div class="screen-guide-text">
-            <strong>Dynamic Per-Kilo Steel Price List:</strong> All steel items are billed strictly per kilogram using versioned approved rates in <code>dbo.PriceList</code>. Click <strong>View Trend</strong> on any row to inspect its full historical price chart and revision ledger.
+            <strong>Dynamic Price List (12% VAT-Inclusive · Weekly Price List · Sales Manager / Admin Approval):</strong>
+            All Mayer Steel pipes (<code>Piece</code>) and scrap/bulk steel (<code>Kg</code>) use versioned 12% VAT-inclusive rates in <code>dbo.PriceList</code> (V4, V7, V8). Click <strong>View Trend</strong> on any row to inspect historical price movements.
           </div>
           <div class="screen-guide-badges">
-            <span class="req-pill copper">REQ020–REQ023</span>
+            <span class="req-pill copper">V4 · V7 · V8 (12% VAT-Inc)</span>
             <span class="req-pill">${isAdmin ? 'Admin: Approve & Override' : 'Billing: Read-Only (REQ089)'}</span>
           </div>
         </div>
@@ -130,55 +145,59 @@
     function renderKpis() {
       const list = state.prices;
       const count = list.length;
-      const avg = count
-        ? list.reduce((s, p) => s + Number(p.PricePerKg || 0), 0) / count
+      const pieceItems = list.filter((p) => kb.isPieceUnit(p));
+      const kgItems = list.filter((p) => !kb.isPieceUnit(p));
+      const avgPiece = pieceItems.length
+        ? pieceItems.reduce((s, p) => s + getUnitPrice(p), 0) / pieceItems.length
         : 0;
-      const maxPrice = count
-        ? Math.max(...list.map((p) => Number(p.PricePerKg || 0)))
+      const avgKg = kgItems.length
+        ? kgItems.reduce((s, p) => s + getUnitPrice(p), 0) / kgItems.length
         : 0;
-      const scheduled = list.filter((p) => p.NextPricePerKg).length;
+      const scheduled = list.filter((p) => getNextUnitPrice(p) !== null).length;
 
       kpisEl.innerHTML = `
         <div class="kpi-card accent-navy">
           <div class="kpi-label">Active Priced SKUs</div>
           <div class="kpi-value num">${count}</div>
-          <div class="kpi-sub"><span>Approved steel pipe &amp; plate rates</span></div>
+          <div class="kpi-sub"><span>${pieceItems.length} Piece (pipes) · ${kgItems.length} Kg (scrap)</span></div>
         </div>
         <div class="kpi-card accent-copper">
-          <div class="kpi-label">Average Rate / kg</div>
-          <div class="kpi-value num">${kb.fmtPeso(avg)}</div>
-          <div class="kpi-sub"><span>Peak active rate: ${kb.fmtPeso(maxPrice)}/kg</span></div>
+          <div class="kpi-label">Avg Pipe Rate / pc</div>
+          <div class="kpi-value num">${kb.fmtPeso(avgPiece)}</div>
+          <div class="kpi-sub"><span>Scrap / Bulk avg: ${kb.fmtPeso(avgKg)} / kg</span></div>
         </div>
         <div class="kpi-card accent-info">
-          <div class="kpi-label">Scheduled Price Changes</div>
+          <div class="kpi-label">Scheduled Weekly Changes</div>
           <div class="kpi-value num">${scheduled}</div>
           <div class="kpi-sub"><span>Future effective dates queued</span></div>
         </div>
         <div class="kpi-card accent-${isAdmin ? 'success' : 'warning'}">
-          <div class="kpi-label">Your Access Mode</div>
-          <div class="kpi-value" style="font-size:17px;margin-top:7px;">${isAdmin ? 'Approve & Override' : 'View-Only (REQ089)'}</div>
-          <div class="kpi-sub"><span>${isAdmin ? 'Admin / Management authority' : 'Billing Clerk read-only pricing'}</span></div>
+          <div class="kpi-label">Pricing Policy</div>
+          <div class="kpi-value" style="font-size:16px;margin-top:7px;">12% VAT-Inclusive</div>
+          <div class="kpi-sub"><span>Weekly Price List · Sales Manager / Admin Approval</span></div>
         </div>
       `;
     }
 
     function openApprovePriceModal(preselectedItemId) {
       if (!isAdmin) return;
+      const initItem = state.prices.find((p) => Number(p.ItemID) === Number(preselectedItemId)) || state.prices[0];
+      const initIsPc = kb.isPieceUnit(initItem);
       const optionsHtml = state.prices.map((p) => `
-        <option value="${p.ItemID}" ${Number(preselectedItemId) === Number(p.ItemID) ? 'selected' : ''}>
-          ${kb.esc(p.ItemCode)} — ${kb.esc(p.ItemName)} (Current: ${kb.fmtPeso(p.PricePerKg)}/kg)
+        <option value="${p.ItemID}" ${Number(initItem?.ItemID) === Number(p.ItemID) ? 'selected' : ''}>
+          [${kb.getBillingUnit(p)}] ${kb.esc(p.ItemCode)} — ${kb.esc(p.ItemName)} (Current: ${kb.fmtUnitPrice(getUnitPrice(p), p)})
         </option>
       `).join('');
 
       kb.openModal({
-        title: 'Approve New Per-Kilo Steel Price',
-        subtitle: 'Creates a versioned dbo.PriceList entry while preserving historical invoice rates',
+        title: 'Approve New Weekly Steel Price (12% VAT-Inclusive)',
+        subtitle: 'Creates a versioned dbo.PriceList entry · Sales Manager / Admin Approval (V4, V7, V8)',
         size: 'md',
         bodyHtml: `
           <form id="approve-price-form" class="form-grid" novalidate>
             <div class="info-callout">
               <div class="info-callout-body">
-                Approving a new price appends a new <strong>PriceList</strong> record (old prices remain archived for audit &amp; historical invoices). Choose today's date to activate immediately or a future date to schedule a price transition.
+                All Mayer Steel list prices are <strong>12% VAT-Inclusive</strong> (V8) and updated weekly (V7). Approving a new rate appends a new <strong>PriceList</strong> record while preserving historical invoice rates.
               </div>
             </div>
             <div class="form-group">
@@ -187,8 +206,8 @@
             </div>
             <div class="form-grid-2">
               <div class="form-group">
-                <label class="form-label" for="ap-price">Approved Price per kg (₱ PHP) <span class="req">*</span></label>
-                <input id="ap-price" type="number" step="0.01" min="0.01" class="form-control num" placeholder="e.g. 68.50" required />
+                <label class="form-label" id="ap-price-lbl" for="ap-price">Approved Unit Price (${initIsPc ? '₱ / pc' : '₱ / kg'} · VAT-Inc) <span class="req">*</span></label>
+                <input id="ap-price" type="number" step="0.01" min="0.01" class="form-control num" placeholder="${initItem ? 'Current: ' + getUnitPrice(initItem).toFixed(2) : 'e.g. 1650.00'}" required />
               </div>
               <div class="form-group">
                 <label class="form-label" for="ap-date">Effective Date <span class="req">*</span></label>
@@ -205,11 +224,16 @@
         onMount: (modalEl) => {
           const formEl = modalEl.querySelector('#approve-price-form');
           const itemSel = modalEl.querySelector('#ap-item');
+          const priceLbl = modalEl.querySelector('#ap-price-lbl');
           const priceInp = modalEl.querySelector('#ap-price');
           const syncPlaceholder = () => {
             const found = state.prices.find((p) => Number(p.ItemID) === Number(itemSel.value));
-            if (found && !priceInp.value) {
-              priceInp.placeholder = `Current: ${Number(found.PricePerKg).toFixed(2)}`;
+            if (found) {
+              const isPc = kb.isPieceUnit(found);
+              if (priceLbl) priceLbl.innerHTML = `Approved Unit Price (${isPc ? '₱ / pc' : '₱ / kg'} · VAT-Inc) <span class="req">*</span>`;
+              if (!priceInp.value) {
+                priceInp.placeholder = `Current: ${getUnitPrice(found).toFixed(2)}`;
+              }
             }
           };
           syncPlaceholder();
@@ -220,10 +244,10 @@
           const doSave = async () => {
             errEl.classList.add('hidden');
             const itemId = Number(itemSel.value);
-            const pricePerKg = Number(priceInp.value);
+            const unitPrice = Number(priceInp.value);
             const effectiveDate = modalEl.querySelector('#ap-date').value;
 
-            if (!itemId || !Number.isFinite(pricePerKg) || pricePerKg <= 0 || !effectiveDate) {
+            if (!itemId || !Number.isFinite(unitPrice) || unitPrice <= 0 || !effectiveDate) {
               errEl.textContent = 'Please select an item, enter a valid price greater than ₱0.00, and choose an effective date.';
               errEl.classList.remove('hidden');
               return;
@@ -232,12 +256,12 @@
             saveBtn.disabled = true;
             try {
               await kb.api('POST', '/prices', {
-                ItemID: itemId,
-                PricePerKg: pricePerKg,
-                EffectiveDate: effectiveDate
+                itemId,
+                unitPrice,
+                effectiveDate
               });
               kb.closeModal();
-              kb.toast('New per-kilo price approved and logged.', 'success');
+              kb.toast('New weekly VAT-inclusive unit price approved and logged.', 'success');
               state.selectedItemId = itemId;
               await loadPrices();
               await renderActiveTab();
@@ -259,14 +283,16 @@
       });
     }
 
-    function buildHistoryLedgerRowsHtml(history) {
+    function buildHistoryLedgerRowsHtml(history, fallbackItem) {
       if (!history.length) {
         return `<tr><td colspan="6" class="text-center text-muted" style="padding:22px;">No price history entries recorded for this steel item.</td></tr>`;
       }
       // history is ordered newest -> oldest, so previous entry is history[idx + 1]
       return history.map((h, idx) => {
+        const curRate = getUnitPrice(h);
         const prev = history[idx + 1];
-        const delta = prev ? computePriceDelta(h.PricePerKg, prev.PricePerKg) : { hasPrev: false, dir: 'flat', label: 'Base rate' };
+        const delta = prev ? computePriceDelta(curRate, getUnitPrice(prev)) : { hasPrev: false, dir: 'flat', label: 'Base rate' };
+        const unitRef = h.BillingUnit ? h : fallbackItem;
         const statusHtml = h.IsCurrent
           ? kb.statusBadge('Active')
           : h.IsScheduled
@@ -274,7 +300,7 @@
             : '<span class="badge badge-neutral">Historical</span>';
         return `
           <tr class="${h.IsCurrent ? 'row-highlight' : ''}">
-            <td class="num font-bold text-navy">${kb.fmtPeso(h.PricePerKg)} / kg</td>
+            <td class="num font-bold text-navy">${kb.fmtUnitPrice(curRate, unitRef)}</td>
             <td><span class="delta-pill ${delta.dir}">${kb.esc(delta.label)}</span></td>
             <td class="num">${kb.fmtDate(h.EffectiveDate)}</td>
             <td>${kb.esc(h.ApprovedByName || '—')}</td>
@@ -300,16 +326,17 @@
       if (!chartBox || !histTbody) return;
 
       const item = state.prices.find((p) => Number(p.ItemID) === Number(itemId));
+      const unitSuffix = kb.unitPerLabel(item);
       const activeIdx = history.findIndex((h) => h.IsCurrent);
       const curRow = activeIdx >= 0 ? history[activeIdx] : history[0];
       const prevRow = activeIdx >= 0 ? history[activeIdx + 1] : history[1];
-      const delta = curRow && prevRow ? computePriceDelta(curRow.PricePerKg, prevRow.PricePerKg) : null;
+      const delta = curRow && prevRow ? computePriceDelta(getUnitPrice(curRow), getUnitPrice(prevRow)) : null;
 
       if (inlineMeta && item) {
         inlineMeta.innerHTML = `
-          <span><strong>${kb.esc(item.ItemCode)}</strong> · ${kb.esc(item.ItemName)} (${kb.esc(formatSpecsSafe(item))})</span>
+          <span><strong>${kb.esc(item.ItemCode)}</strong> ${kb.unitBadge(item)} · ${kb.esc(item.ItemName)} (${kb.esc(formatSpecsSafe(item))})</span>
           <span class="flex items-center gap-2">
-            <strong class="text-navy num">${kb.fmtPeso(item.PricePerKg)}/kg</strong>
+            <strong class="text-navy num">${kb.fmtUnitPrice(getUnitPrice(item), item)}</strong>
             ${delta ? `<span class="delta-pill ${delta.dir}">${kb.esc(delta.label)}</span>` : '<span class="delta-pill flat">Initial Rate</span>'}
           </span>
         `;
@@ -319,18 +346,18 @@
         labels: trend.map((t) => kb.fmtDate(t.effectiveDate || t.EffectiveDate)),
         series: [
           {
-            name: item ? `${item.ItemCode} Approved Rate (₱/kg)` : 'Price per kg',
-            values: trend.map((t) => Number(t.pricePerKg ?? t.PricePerKg ?? 0)),
+            name: item ? `${item.ItemCode} Approved Rate (₱${unitSuffix})` : `Unit Price (₱${unitSuffix})`,
+            values: trend.map((t) => getUnitPrice(t)),
             color: '#C86D1F'
           }
         ],
         valuePrefix: '₱',
-        valueSuffix: '/kg',
+        valueSuffix: unitSuffix,
         tightY: true,
         height: 225
       });
 
-      histTbody.innerHTML = buildHistoryLedgerRowsHtml(history);
+      histTbody.innerHTML = buildHistoryLedgerRowsHtml(history, item);
     }
 
     async function loadAndRenderPriceHistory(itemId) {
@@ -347,13 +374,14 @@
       }
     }
 
-    /* ---------- Crisp Price History Trend Modal (Fixes Advisor "Trend" Bug!) ---------- */
+    /* ---------- Crisp Price History Trend Modal ---------- */
     async function openPriceTrendModal(itemId) {
       const item = state.prices.find((p) => Number(p.ItemID) === Number(itemId));
+      const unitSuffix = kb.unitPerLabel(item);
       const itemTitle = item ? `${item.ItemCode} — ${item.ItemName}` : `Steel Item #${itemId}`;
       const itemSub = item
-        ? `${item.CategoryName || 'Steel Catalog'} · ${formatSpecsSafe(item)} · Stock on hand: ${kb.fmtKg(item.StockKg)}`
-        : 'Historical Per-Kilo Price Movement & Approved Revision Ledger';
+        ? `${item.CategoryName || 'Steel Catalog'} · ${kb.getBillingUnit(item)} · ${formatSpecsSafe(item)} · Stock: ${kb.fmtQty(getStockQty(item), item)}`
+        : 'Historical Unit Price Movement & Weekly Approved Revision Ledger';
 
       kb.openModal({
         title: `Price History Trend — ${itemTitle}`,
@@ -383,21 +411,22 @@
             // Also keep the inline Historical Price Trend card below the table in sync
             renderTrendIntoInlineCard(itemId, history, trend);
 
-            const rates = history.map((h) => Number(h.PricePerKg || 0)).filter((v) => v > 0);
+            const rates = history.map((h) => getUnitPrice(h)).filter((v) => v > 0);
             const activeIdx = history.findIndex((h) => h.IsCurrent);
             const activeRow = activeIdx >= 0 ? history[activeIdx] : history[0];
             const prevRow = activeIdx >= 0 ? history[activeIdx + 1] : history[1];
             const delta = activeRow && prevRow
-              ? computePriceDelta(activeRow.PricePerKg, prevRow.PricePerKg)
+              ? computePriceDelta(getUnitPrice(activeRow), getUnitPrice(prevRow))
               : { hasPrev: false, dir: 'flat', label: 'Initial Approved Rate' };
             const minRate = rates.length ? Math.min(...rates) : 0;
             const maxRate = rates.length ? Math.max(...rates) : 0;
+            const nextRate = getNextUnitPrice(item);
 
             root.innerHTML = `
               <div class="trend-summary-strip">
                 <div class="trend-stat-box">
-                  <div class="trend-stat-label">Active Approved Rate</div>
-                  <div class="trend-stat-value text-navy">${kb.fmtPeso(activeRow ? activeRow.PricePerKg : (item && item.PricePerKg) || 0)}<span style="font-size:12px;font-weight:600;">/kg</span></div>
+                  <div class="trend-stat-label">Active Rate (12% VAT-Inc)</div>
+                  <div class="trend-stat-value text-navy">${kb.fmtPeso(activeRow ? getUnitPrice(activeRow) : getUnitPrice(item))}<span style="font-size:12px;font-weight:600;">${unitSuffix}</span></div>
                   <div class="trend-stat-sub">Eff. ${kb.fmtDate(activeRow ? activeRow.EffectiveDate : item && item.EffectiveDate)}</div>
                 </div>
                 <div class="trend-stat-box">
@@ -405,25 +434,25 @@
                   <div class="trend-stat-value" style="margin-top:6px;">
                     <span class="delta-pill ${delta.dir}">${kb.esc(delta.label)}</span>
                   </div>
-                  <div class="trend-stat-sub">${prevRow ? `Prev: ${kb.fmtPeso(prevRow.PricePerKg)}/kg (${kb.fmtDate(prevRow.EffectiveDate)})` : 'First recorded price'}</div>
+                  <div class="trend-stat-sub">${prevRow ? `Prev: ${kb.fmtUnitPrice(getUnitPrice(prevRow), item)} (${kb.fmtDate(prevRow.EffectiveDate)})` : 'First recorded price'}</div>
                 </div>
                 <div class="trend-stat-box">
                   <div class="trend-stat-label">Historical Price Range</div>
                   <div class="trend-stat-value" style="font-size:14.5px;margin-top:5px;">${kb.fmtPeso(minRate)} – ${kb.fmtPeso(maxRate)}</div>
-                  <div class="trend-stat-sub">Low to Peak per kg</div>
+                  <div class="trend-stat-sub">Low to Peak (${unitSuffix})</div>
                 </div>
                 <div class="trend-stat-box">
-                  <div class="trend-stat-label">Price Revisions</div>
+                  <div class="trend-stat-label">Weekly Revisions</div>
                   <div class="trend-stat-value">${history.length}</div>
-                  <div class="trend-stat-sub">${item && item.NextPricePerKg ? `Next: ${kb.fmtPeso(item.NextPricePerKg)} (${kb.fmtDate(item.NextEffectiveDate)})` : 'No future rate queued'}</div>
+                  <div class="trend-stat-sub">${nextRate !== null ? `Next: ${kb.fmtPeso(nextRate)} (${kb.fmtDate(item.NextEffectiveDate)})` : 'No future rate queued'}</div>
                 </div>
               </div>
 
               <div class="card" style="margin-bottom:16px;">
                 <div class="card-header" style="padding:12px 16px;">
                   <div>
-                    <div class="card-title" style="font-size:14px;">Per-Kilogram Rate Trend Chart (₱ / kg)</div>
-                    <div class="card-subtitle">Hover over any date point to inspect exact approved rates</div>
+                    <div class="card-title" style="font-size:14px;">Unit Price Trend Chart (₱${unitSuffix} · 12% VAT-Inclusive)</div>
+                    <div class="card-subtitle">Hover over any date point to inspect exact weekly approved rates</div>
                   </div>
                   ${item && item.IsLowStock ? '<span class="badge badge-warning">Low Stock Alert</span>' : ''}
                 </div>
@@ -444,7 +473,7 @@
                     <table class="data-table">
                       <thead>
                         <tr>
-                          <th>Rate (₱/kg)</th>
+                          <th>Unit Price (₱${unitSuffix})</th>
                           <th>Delta</th>
                           <th>Effective Date</th>
                           <th>Approved By</th>
@@ -452,7 +481,7 @@
                           <th>Status</th>
                         </tr>
                       </thead>
-                      <tbody>${buildHistoryLedgerRowsHtml(history)}</tbody>
+                      <tbody>${buildHistoryLedgerRowsHtml(history, item)}</tbody>
                     </table>
                   </div>
                 </div>
@@ -463,13 +492,13 @@
               labels: trend.map((t) => kb.fmtDate(t.effectiveDate || t.EffectiveDate)),
               series: [
                 {
-                  name: item ? `${item.ItemCode} Rate (₱/kg)` : 'Approved Rate (₱/kg)',
-                  values: trend.map((t) => Number(t.pricePerKg ?? t.PricePerKg ?? 0)),
+                  name: item ? `${item.ItemCode} Rate (₱${unitSuffix})` : `Approved Rate (₱${unitSuffix})`,
+                  values: trend.map((t) => getUnitPrice(t)),
                   color: '#C86D1F'
                 }
               ],
               valuePrefix: '₱',
-              valueSuffix: '/kg',
+              valueSuffix: unitSuffix,
               tightY: true,
               height: 235
             });
@@ -485,11 +514,16 @@
         <div class="card">
           <div class="card-header">
             <div>
-              <div class="card-title">Active Approved Price List (₱ / kg)</div>
-              <div class="card-subtitle">Automatically applied to new Customer Orders &amp; POS Counter Sales · Click <strong>View Trend</strong> for chart &amp; history</div>
+              <div class="card-title">Active Approved Price List (12% VAT-Inclusive)</div>
+              <div class="card-subtitle">Weekly Price List · Sales Manager / Admin Approval · Automatically applied to Orders &amp; POS</div>
             </div>
             <div class="toolbar-group">
-              <input type="text" id="pl-search" class="search-input" placeholder="Search steel code, name, category..." value="${kb.esc(state.search)}" />
+              <input type="text" id="pl-search" class="search-input" placeholder="Search code, name, size, category..." value="${kb.esc(state.search)}" />
+              <div class="filter-pills" id="pl-unit-pills">
+                ${['all', 'Piece', 'Kg'].map((u) => `
+                  <button type="button" class="pill-btn ${state.unitFilter === u ? 'active' : ''}" data-unit="${u}">${u === 'all' ? 'All' : u}</button>
+                `).join('')}
+              </div>
               ${isAdmin ? `<button type="button" class="btn btn-primary" id="pl-approve-btn">+ Approve New Price</button>` : ''}
             </div>
           </div>
@@ -499,9 +533,10 @@
                 <thead>
                   <tr>
                     <th>Steel Item</th>
-                    <th>Category &amp; Specs</th>
-                    <th class="text-right">Stock (kg)</th>
-                    <th class="text-right">Active Rate / kg</th>
+                    <th>Unit</th>
+                    <th>Category &amp; Mayer Steel Specs</th>
+                    <th class="text-right">Stock Qty</th>
+                    <th class="text-right">Unit Price (VAT-Inc)</th>
                     <th>Effective Date</th>
                     <th>Approved By</th>
                     <th class="text-right">Action</th>
@@ -516,15 +551,15 @@
         <div class="card" id="pl-inline-trend-card">
           <div class="card-header">
             <div>
-              <div class="card-title">Historical Price Trend (₱ / kg)</div>
-              <div class="card-subtitle">Inline comparison preview — or click <strong>View Trend</strong> on any row above to open the detailed Trend Modal</div>
+              <div class="card-title">Historical Price Trend (Weekly VAT-Inclusive Rates)</div>
+              <div class="card-subtitle">Inline comparison preview — or click <strong>View Trend</strong> on any row above for the detailed Trend Modal</div>
             </div>
             <div class="toolbar-group">
               <label for="pl-trend-item" class="form-label" style="margin:0;">Steel Item:</label>
               <select id="pl-trend-item" class="form-control" style="min-width:260px;width:auto;">
                 ${state.prices.map((p) => `
                   <option value="${p.ItemID}" ${Number(state.selectedItemId) === Number(p.ItemID) ? 'selected' : ''}>
-                    ${kb.esc(p.ItemCode)} — ${kb.esc(p.ItemName)}
+                    [${kb.getBillingUnit(p)}] ${kb.esc(p.ItemCode)} — ${kb.esc(p.ItemName)}
                   </option>
                 `).join('')}
               </select>
@@ -538,7 +573,7 @@
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Rate (₱/kg)</th>
+                    <th>Approved Unit Price</th>
                     <th>Delta</th>
                     <th>Effective Date</th>
                     <th>Approved By</th>
@@ -555,36 +590,38 @@
 
       const renderCurrentRows = () => {
         const q = state.search.trim().toLowerCase();
-        const filtered = state.prices.filter((p) =>
-          !q ||
-          String(p.ItemCode || '').toLowerCase().includes(q) ||
-          String(p.ItemName || '').toLowerCase().includes(q) ||
-          String(p.CategoryName || '').toLowerCase().includes(q)
-        );
+        const filtered = state.prices.filter((p) => {
+          if (state.unitFilter !== 'all' && kb.getBillingUnit(p) !== state.unitFilter) return false;
+          if (!q) return true;
+          return `${p.ItemCode || ''} ${p.ItemName || ''} ${p.CategoryName || ''} ${p.NominalSize || ''} ${p.ScheduleGauge || ''}`.toLowerCase().includes(q);
+        });
         const tbody = bodyEl.querySelector('#pl-current-tbody');
         if (!filtered.length) {
-          tbody.innerHTML = `<tr><td colspan="7" class="text-center text-muted" style="padding:26px;">No matching priced steel items found.</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="8" class="text-center text-muted" style="padding:26px;">No matching priced steel items found.</td></tr>`;
           return;
         }
         tbody.innerHTML = filtered.map((p) => {
           const isSel = Number(state.selectedItemId) === Number(p.ItemID);
+          const rate = getUnitPrice(p);
+          const nextRate = getNextUnitPrice(p);
           return `
             <tr class="${isSel ? 'row-highlight' : ''}">
               <td>
                 <div class="font-semibold text-navy">${kb.esc(p.ItemCode)}</div>
                 <div class="text-xs text-muted">${kb.esc(p.ItemName)}</div>
               </td>
+              <td>${kb.unitBadge(p)}</td>
               <td>
                 <div>${kb.esc(p.CategoryName || '—')}</div>
                 <div class="text-xs text-muted num">${kb.esc(formatSpecsSafe(p))}</div>
               </td>
               <td class="text-right num">
-                <div>${kb.fmtKg(p.StockKg)}</div>
+                <div>${kb.fmtQty(getStockQty(p), p)}</div>
                 ${p.IsLowStock ? '<span class="badge badge-warning" style="font-size:10px;padding:1px 6px;">Low Stock</span>' : ''}
               </td>
               <td class="text-right num">
-                <div class="font-bold text-navy" style="font-size:15px;">${kb.fmtPeso(p.PricePerKg)}</div>
-                ${p.NextPricePerKg ? `<div class="text-xs text-copper">Next: ${kb.fmtPeso(p.NextPricePerKg)} (${kb.fmtDate(p.NextEffectiveDate)})</div>` : ''}
+                <div class="font-bold text-navy" style="font-size:15px;">${kb.fmtUnitPrice(rate, p)}</div>
+                ${nextRate !== null ? `<div class="text-xs text-copper">Next: ${kb.fmtUnitPrice(nextRate, p)} (${kb.fmtDate(p.NextEffectiveDate)})</div>` : ''}
               </td>
               <td class="num">${kb.fmtDate(p.EffectiveDate)}</td>
               <td>${kb.esc(p.ApprovedByName || '—')}</td>
@@ -593,7 +630,7 @@
                   <button type="button" class="btn btn-outline btn-xs" data-view-trend="${p.ItemID}" title="Open price history chart and ledger modal">
                     ${MINI_TREND_ICON} View Trend
                   </button>
-                  ${isAdmin ? `<button type="button" class="btn btn-primary btn-xs" data-update-price="${p.ItemID}" title="Quick-update approved per-kilo rate for ${kb.esc(p.ItemCode)}">Update Rate</button>` : ''}
+                  ${isAdmin ? `<button type="button" class="btn btn-primary btn-xs" data-update-price="${p.ItemID}" title="Quick-update approved unit rate for ${kb.esc(p.ItemCode)}">Update Rate</button>` : ''}
                 </div>
               </td>
             </tr>
@@ -623,6 +660,17 @@
       if (searchInp) {
         searchInp.addEventListener('input', () => {
           state.search = searchInp.value;
+          renderCurrentRows();
+        });
+      }
+
+      const unitPills = bodyEl.querySelector('#pl-unit-pills');
+      if (unitPills) {
+        unitPills.addEventListener('click', (ev) => {
+          const btn = ev.target.closest('button[data-unit]');
+          if (!btn) return;
+          state.unitFilter = btn.getAttribute('data-unit');
+          unitPills.querySelectorAll('.pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
           renderCurrentRows();
         });
       }
@@ -693,46 +741,51 @@
                   <thead>
                     <tr>
                       <th>Steel Item</th>
-                      <th class="text-right">Ordered kg</th>
+                      <th class="text-right">Ordered Qty</th>
                       <th>Current Applied Rate</th>
                       <th>Select Approved Price Override</th>
                       <th class="text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody>
-                    ${(o.items || []).map((it) => `
-                      <tr>
-                        <td>
-                          <div class="font-semibold text-navy">${kb.esc(it.ItemCode)}</div>
-                          <div class="text-xs text-muted">${kb.esc(it.ItemName)}</div>
-                        </td>
-                        <td class="text-right num">${kb.fmtKg(it.OrderedKg)}</td>
-                        <td>
-                          <div class="font-bold num text-navy">${kb.fmtPeso(it.PricePerKg)} / kg</div>
-                          <div class="text-xs text-muted">
-                            Eff. ${kb.fmtDate(it.PriceEffectiveDate)}
-                            ${it.PriceSelectedByName ? ` · <span class="text-copper font-semibold">Overridden by ${kb.esc(it.PriceSelectedByName)}</span>` : ' · Auto-applied'}
-                          </div>
-                        </td>
-                        <td>
-                          <select class="form-control override-price-select" data-order="${o.OrderID}" data-item="${it.OrderItemID}">
-                            ${(it.availablePrices || []).map((opt) => `
-                              <option value="${opt.PriceID}" ${Number(opt.PriceID) === Number(it.PriceID) ? 'selected' : ''}>
-                                ${kb.fmtPeso(opt.PricePerKg)}/kg — Eff. ${kb.fmtDate(opt.EffectiveDate)} (${kb.esc(opt.ApprovedByName)})
-                              </option>
-                            `).join('')}
-                          </select>
-                        </td>
-                        <td class="text-right">
-                          <div class="action-btns">
-                            <button type="button" class="btn btn-primary btn-sm btn-apply-override"
-                                    data-order="${o.OrderID}" data-item="${it.OrderItemID}" data-current="${it.PriceID}">
-                              Apply Override
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    `).join('')}
+                    ${(o.items || []).map((it) => {
+                      const disc = Number(it.DiscountPct || 0);
+                      const unitRate = getUnitPrice(it);
+                      return `
+                        <tr>
+                          <td>
+                            <div class="font-semibold text-navy">${kb.esc(it.ItemCode)} ${kb.unitBadge(it)}</div>
+                            <div class="text-xs text-muted">${kb.esc(it.ItemName)}</div>
+                          </td>
+                          <td class="text-right num">${kb.fmtQty(it.OrderedQty ?? it.OrderedKg, it)}</td>
+                          <td>
+                            <div class="font-bold num text-navy">${kb.fmtUnitPrice(unitRate, it)}</div>
+                            ${disc > 0 ? `<div class="text-xs text-copper">Disc ${disc}% &rarr; Net ${kb.fmtUnitPrice(it.NetUnitPrice ?? (unitRate * (1 - disc / 100)), it)}</div>` : ''}
+                            <div class="text-xs text-muted">
+                              Eff. ${kb.fmtDate(it.PriceEffectiveDate)}
+                              ${it.PriceSelectedByName ? ` · <span class="text-copper font-semibold">Overridden by ${kb.esc(it.PriceSelectedByName)}</span>` : ' · Auto-applied'}
+                            </div>
+                          </td>
+                          <td>
+                            <select class="form-control override-price-select" data-order="${o.OrderID}" data-item="${it.OrderItemID}">
+                              ${(it.availablePrices || []).map((opt) => `
+                                <option value="${opt.PriceID}" ${Number(opt.PriceID) === Number(it.PriceID) ? 'selected' : ''}>
+                                  ${kb.fmtUnitPrice(getUnitPrice(opt), it)} — Eff. ${kb.fmtDate(opt.EffectiveDate)} (${kb.esc(opt.ApprovedByName)})
+                                </option>
+                              `).join('')}
+                            </select>
+                          </td>
+                          <td class="text-right">
+                            <div class="action-btns">
+                              <button type="button" class="btn btn-primary btn-sm btn-apply-override"
+                                      data-order="${o.OrderID}" data-item="${it.OrderItemID}" data-current="${it.PriceID}">
+                                Apply Override
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      `;
+                    }).join('')}
                   </tbody>
                 </table>
               </div>
@@ -893,9 +946,9 @@
               <div class="kpi-sub">${s.posSaleCount || 0} walk-in POS receipt(s)</div>
             </div>
             <div class="kpi-card accent-info">
-              <div class="kpi-label">Total BIR VAT (12%)</div>
+              <div class="kpi-label">BIR VAT Included (12%)</div>
               <div class="kpi-value num">${kb.fmtPeso(s.totalVAT)}</div>
-              <div class="kpi-sub">Range: ${kb.fmtDate(state.from)} – ${kb.fmtDate(state.to)}</div>
+              <div class="kpi-sub">1% EWT: ${kb.fmtPeso(s.totalWithholdingTax || 0)} · ${kb.fmtDate(state.from)} – ${kb.fmtDate(state.to)}</div>
             </div>
           </div>
 
@@ -935,13 +988,13 @@
                     <tr>
                       <th>Date</th>
                       <th>Channel</th>
-                      <th>Reference No.</th>
+                      <th>Reference / DR No.</th>
                       <th>Customer</th>
                       <th>Payment Method</th>
-                      <th class="text-right">Subtotal</th>
-                      <th class="text-right">Charges</th>
-                      <th class="text-right">VAT</th>
-                      <th class="text-right">Grand Total</th>
+                      <th class="text-right">Vatable Sales</th>
+                      <th class="text-right">VAT (Inc.)</th>
+                      <th class="text-right">1% EWT</th>
+                      <th class="text-right">Total (VAT-Inc)</th>
                       <th>Staff</th>
                     </tr>
                   </thead>
@@ -950,12 +1003,15 @@
                       <tr>
                         <td>${kb.fmtDate(r.SaleDate)}</td>
                         <td>${kb.statusBadge(r.Channel === 'POS Sale' ? 'Sale' : 'Invoiced')}</td>
-                        <td class="mono font-semibold text-navy">${kb.esc(r.ReferenceNo)}</td>
+                        <td>
+                          <div class="mono font-semibold text-navy">${kb.esc(r.ReferenceNo)}</div>
+                          ${r.DeliveryReceiptNo ? `<div class="text-xs text-muted num">DR: ${kb.esc(r.DeliveryReceiptNo)}</div>` : ''}
+                        </td>
                         <td>${kb.esc(r.CustomerName)}</td>
                         <td>${kb.esc(r.PaymentMethod)}</td>
                         <td class="text-right num">${kb.fmtPeso(r.Subtotal)}</td>
-                        <td class="text-right num">${kb.fmtPeso(r.ChargesTotal)}</td>
                         <td class="text-right num">${kb.fmtPeso(r.VATAmount)}</td>
+                        <td class="text-right num">${kb.fmtPeso(r.WithholdingTax || 0)}</td>
                         <td class="text-right num font-bold text-navy">${kb.fmtPeso(r.TotalAmount)}</td>
                         <td>${kb.esc(r.HandledBy)}</td>
                       </tr>
@@ -964,8 +1020,9 @@
                   ${rows.length ? `
                     <tfoot>
                       <tr>
-                        <td colspan="7" class="text-right">GRAND TOTAL (${rows.length} transactions)</td>
+                        <td colspan="6" class="text-right">GRAND TOTAL (${rows.length} transactions)</td>
                         <td class="text-right num">${kb.fmtPeso(s.totalVAT)}</td>
+                        <td class="text-right num">${kb.fmtPeso(s.totalWithholdingTax || 0)}</td>
                         <td class="text-right num">${kb.fmtPeso(s.combinedGrossSales)}</td>
                         <td></td>
                       </tr>
@@ -991,7 +1048,7 @@
           items: paymentMethods.map((m, i) => ({
             label: m.label,
             value: m.amount,
-            color: ['#1B365D', '#C86D1F', '#0F766E', '#2563EB', '#D97706'][i % 5]
+            color: ['#1B365D', '#C86D1F', '#0F766E', '#2563EB', '#D97706', '#7C3AED', '#475569'][i % 7]
           })),
           centerLabel: 'Gross Sales',
           valuePrefix: '₱',
@@ -1030,17 +1087,20 @@
         const rows = state.salesData.rows || [];
         kb.downloadCsv(
           `KiloBill_DailySales_${state.from}_to_${state.to}.csv`,
-          ['Date', 'Channel', 'ReferenceNo', 'Customer', 'PaymentMethod', 'Subtotal (₱)', 'ChargesTotal (₱)', 'VATRate (%)', 'VATAmount (₱)', 'TotalAmount (₱)', 'HandledBy'],
+          ['Date', 'Channel', 'ReferenceNo', 'DeliveryReceiptNo', 'DRDate', 'Customer', 'PaymentMethod', 'VatableSales (₱)', 'ChargesTotal (₱)', 'VATRate (%)', 'VATAmount (₱)', 'WithholdingTax (₱)', 'TotalAmount (₱)', 'HandledBy'],
           rows.map((r) => [
             String(r.SaleDate || '').slice(0, 10),
             r.Channel,
             r.ReferenceNo,
+            r.DeliveryReceiptNo || '',
+            r.DRDate ? String(r.DRDate).slice(0, 10) : '',
             r.CustomerName,
             r.PaymentMethod,
             Number(r.Subtotal || 0).toFixed(2),
             Number(r.ChargesTotal || 0).toFixed(2),
             Number(r.VATRate || 0).toFixed(2),
             Number(r.VATAmount || 0).toFixed(2),
+            Number(r.WithholdingTax || 0).toFixed(2),
             Number(r.TotalAmount || 0).toFixed(2),
             r.HandledBy
           ])
@@ -1123,22 +1183,22 @@
           <div class="kpi-card accent-navy">
             <div class="kpi-label">Active Steel Items</div>
             <div class="kpi-value num">${s.totalActiveItems || 0}</div>
-            <div class="kpi-sub">${s.activeBatchCount || 0} active FIFO batches</div>
+            <div class="kpi-sub">${s.pieceItemCount || 0} Piece · ${s.kgItemCount || 0} Kg · ${s.activeBatchCount || 0} FIFO batches</div>
           </div>
           <div class="kpi-card accent-copper">
-            <div class="kpi-label">Total Stock Weight</div>
-            <div class="kpi-value num">${kb.fmtKg(s.totalStockKg)}</div>
-            <div class="kpi-sub">Trigger-synchronized live kg</div>
+            <div class="kpi-label">Pipes in Stock</div>
+            <div class="kpi-value num">${kb.fmtQty(s.totalStockPieces || 0, 'Piece')}</div>
+            <div class="kpi-sub">Scrap / Bulk: ${kb.fmtQty(s.totalStockKg || 0, 'Kg')}</div>
           </div>
           <div class="kpi-card accent-${s.lowStockCount > 0 ? 'danger' : 'success'}">
             <div class="kpi-label">Low-Stock Reorder Alerts</div>
             <div class="kpi-value num">${s.lowStockCount || 0}</div>
-            <div class="kpi-sub">At or below ReorderLevelKg</div>
+            <div class="kpi-sub">At or below ReorderLevel</div>
           </div>
           <div class="kpi-card accent-success">
             <div class="kpi-label">Estimated Stock Value</div>
             <div class="kpi-value num">${kb.fmtPeso(s.estimatedInventoryValue)}</div>
-            <div class="kpi-sub">StockKg × active approved rate</div>
+            <div class="kpi-sub">StockQty × active VAT-inc UnitPrice</div>
           </div>
         </div>
 
@@ -1146,8 +1206,8 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <div class="card-title">Stock Level vs. Reorder Threshold (kg)</div>
-                <div class="card-subtitle">Items at or below reorder threshold shown in crimson</div>
+                <div class="card-title">Stock Level vs. Reorder Threshold (pcs / kg)</div>
+                <div class="card-subtitle">Pipes in pcs · Scrap/Bulk in kg · Crimson bars indicate low stock</div>
               </div>
             </div>
             <div class="card-body"><div id="rep-chart-inv-stock"></div></div>
@@ -1157,23 +1217,26 @@
             <div class="card-header">
               <div>
                 <div class="card-title">Movement Activity Summary</div>
-                <div class="card-subtitle">Cumulative stock movement volume by type</div>
+                <div class="card-subtitle">Cumulative stock movements by type (mixed pcs/kg)</div>
               </div>
             </div>
             <div class="card-body no-pad">
               <div class="table-wrap">
                 <table class="data-table">
-                  <thead><tr><th>Type</th><th class="text-right">Count</th><th class="text-right">Net kg</th></tr></thead>
+                  <thead><tr><th>Type</th><th class="text-right">Count</th><th class="text-right">Net Units</th></tr></thead>
                   <tbody>
-                    ${movSummary.length ? movSummary.map((m) => `
-                      <tr>
-                        <td>${kb.statusBadge(m.MovementType)}</td>
-                        <td class="text-right num">${m.MovementCount}</td>
-                        <td class="text-right num font-semibold ${Number(m.NetQuantityKg) < 0 ? 'text-danger' : 'text-success'}">
-                          ${Number(m.NetQuantityKg) > 0 ? '+' : ''}${kb.fmtKg(m.NetQuantityKg)}
-                        </td>
-                      </tr>
-                    `).join('') : `<tr><td colspan="3" class="text-center text-muted" style="padding:20px;">No movements recorded.</td></tr>`}
+                    ${movSummary.length ? movSummary.map((m) => {
+                      const netQ = Number(m.NetQuantity ?? m.NetQuantityKg ?? 0);
+                      return `
+                        <tr>
+                          <td>${kb.statusBadge(m.MovementType)}</td>
+                          <td class="text-right num">${m.MovementCount}</td>
+                          <td class="text-right num font-semibold ${netQ < 0 ? 'text-danger' : 'text-success'}">
+                            ${netQ > 0 ? '+' : ''}${kb.fmtNum(netQ, Number.isInteger(netQ) ? 0 : 2)}
+                          </td>
+                        </tr>
+                      `;
+                    }).join('') : `<tr><td colspan="3" class="text-center text-muted" style="padding:20px;">No movements recorded.</td></tr>`}
                   </tbody>
                 </table>
               </div>
@@ -1194,11 +1257,12 @@
                 <thead>
                   <tr>
                     <th>Steel Item</th>
-                    <th>Category</th>
-                    <th class="text-right">Stock kg</th>
-                    <th class="text-right">Reorder kg</th>
-                    <th class="text-center">Active Batches</th>
-                    <th class="text-right">Rate / kg</th>
+                    <th>Unit</th>
+                    <th>Category &amp; Specs</th>
+                    <th class="text-right">Stock Qty</th>
+                    <th class="text-right">Reorder Level</th>
+                    <th class="text-center">Batches</th>
+                    <th class="text-right">Unit Price</th>
                     <th class="text-right">Est. Value</th>
                     <th>Status</th>
                   </tr>
@@ -1210,14 +1274,15 @@
                         <div class="font-semibold text-navy">${kb.esc(it.ItemCode)}</div>
                         <div class="text-xs text-muted">${kb.esc(it.ItemName)}</div>
                       </td>
+                      <td>${kb.unitBadge(it)}</td>
                       <td>
                         <div>${kb.esc(it.CategoryName)}</div>
                         <div class="text-xs text-muted num">${kb.esc(formatSpecsSafe(it))}</div>
                       </td>
-                      <td class="text-right num font-bold ${it.StockStatus === 'Low Stock' ? 'text-danger' : ''}">${kb.fmtKg(it.StockKg)}</td>
-                      <td class="text-right num">${kb.fmtKg(it.ReorderLevelKg)}</td>
+                      <td class="text-right num font-bold ${it.StockStatus === 'Low Stock' ? 'text-danger' : ''}">${kb.fmtQty(getStockQty(it), it)}</td>
+                      <td class="text-right num">${kb.fmtQty(it.ReorderLevel ?? it.ReorderLevelKg, it)}</td>
                       <td class="text-center num">${it.ActiveBatchCount || 0}</td>
-                      <td class="text-right num">${kb.fmtPeso(it.CurrentPricePerKg)}</td>
+                      <td class="text-right num">${kb.fmtUnitPrice(it.CurrentUnitPrice ?? it.CurrentPricePerKg, it)}</td>
                       <td class="text-right num font-semibold">${kb.fmtPeso(it.EstimatedStockValue)}</td>
                       <td>${kb.statusBadge(it.StockStatus)}</td>
                     </tr>
@@ -1244,7 +1309,7 @@
                     <th>Type</th>
                     <th>Steel Item</th>
                     <th>FIFO Batch</th>
-                    <th class="text-right">Qty (kg)</th>
+                    <th class="text-right">Qty Delta</th>
                     <th>Ref / Reason</th>
                     <th>Staff</th>
                   </tr>
@@ -1254,10 +1319,13 @@
                     <tr>
                       <td class="text-xs">${kb.fmtDateTime(m.MovedAt)}</td>
                       <td>${kb.statusBadge(m.MovementType)}</td>
-                      <td><span class="font-semibold">${kb.esc(m.ItemCode)}</span> <span class="text-xs text-muted">${kb.esc(m.ItemName)}</span></td>
+                      <td>
+                        <span class="font-semibold">${kb.esc(m.ItemCode)}</span> ${kb.unitBadge(m)}
+                        <div class="text-xs text-muted">${kb.esc(m.ItemName)}</div>
+                      </td>
                       <td class="mono text-xs">${kb.esc(m.BatchNo || '—')}</td>
                       <td class="text-right num font-semibold ${Number(m.QuantityKg) < 0 ? 'text-danger' : 'text-success'}">
-                        ${Number(m.QuantityKg) > 0 ? '+' : ''}${kb.fmtKg(m.QuantityKg)}
+                        ${Number(m.QuantityKg) > 0 ? '+' : '-'}${kb.fmtQty(Math.abs(Number(m.QuantityKg || 0)), m)}
                       </td>
                       <td class="text-xs">${kb.esc(m.ReferenceNo || '')}${m.Reason ? ` — ${kb.esc(m.Reason)}` : ''}</td>
                       <td>${kb.esc(m.MovedByName)}</td>
@@ -1274,10 +1342,10 @@
         items: stockChart.map((x) => ({
           label: x.code,
           sublabel: x.name,
-          value: x.stockKg,
-          threshold: x.reorderLevelKg
+          value: Number(x.stockQty ?? x.StockQty ?? x.stockKg ?? 0),
+          threshold: Number(x.reorderLevel ?? x.ReorderLevel ?? x.reorderLevelKg ?? 0),
+          suffix: x.unitLabel ? ' ' + String(x.unitLabel).trim() : (kb.isPieceUnit(x) ? ' pcs' : ' kg')
         })),
-        valueSuffix: ' kg',
         horizontal: true,
         height: Math.max(250, stockChart.length * 42 + 44)
       });
@@ -1285,17 +1353,18 @@
       bodyEl.querySelector('#rep-inv-csv').addEventListener('click', () => {
         kb.downloadCsv(
           `KiloBill_InventorySummary_${kb.todayISO()}.csv`,
-          ['ItemCode', 'ItemName', 'Category', 'Specs', 'StockKg', 'ReorderLevelKg', 'Status', 'ActiveBatches', 'PricePerKg (₱)', 'EstimatedStockValue (₱)'],
+          ['ItemCode', 'ItemName', 'BillingUnit', 'Category', 'Specs', 'StockQty', 'ReorderLevel', 'Status', 'ActiveBatches', 'UnitPrice (₱)', 'EstimatedStockValue (₱)'],
           items.map((it) => [
             it.ItemCode,
             it.ItemName,
+            kb.getBillingUnit(it),
             it.CategoryName,
             formatSpecsSafe(it),
-            Number(it.StockKg || 0).toFixed(3),
-            Number(it.ReorderLevelKg || 0).toFixed(3),
+            kb.fmtQtyPlain(getStockQty(it), it),
+            kb.fmtQtyPlain(it.ReorderLevel ?? it.ReorderLevelKg, it),
             it.StockStatus,
             it.ActiveBatchCount || 0,
-            Number(it.CurrentPricePerKg || 0).toFixed(2),
+            Number(it.CurrentUnitPrice ?? it.CurrentPricePerKg ?? 0).toFixed(2),
             Number(it.EstimatedStockValue || 0).toFixed(2)
           ])
         );
@@ -1308,8 +1377,8 @@
             ${kb.buildCompanyHeaderHtml('Inventory Summary Report', kb.fmtDate(kb.todayISO()), `<div class="text-xs text-muted">Active SKUs: ${s.totalActiveItems || 0} · Low Stock: ${s.lowStockCount || 0}</div>`)}
             <div class="print-meta-grid">
               <div class="print-box">
-                <div><strong>Total Stock Weight:</strong> <span class="num">${kb.fmtKg(s.totalStockKg)}</span></div>
-                <div><strong>Active FIFO Batches:</strong> ${s.activeBatchCount || 0}</div>
+                <div><strong>Pipes in Stock:</strong> <span class="num">${kb.fmtQty(s.totalStockPieces || 0, 'Piece')}</span></div>
+                <div><strong>Scrap / Bulk Stock:</strong> <span class="num">${kb.fmtQty(s.totalStockKg || 0, 'Kg')}</span> · <strong>Batches:</strong> ${s.activeBatchCount || 0}</div>
               </div>
               <div class="print-box">
                 <div><strong>Estimated Inventory Value:</strong> <span class="num">${kb.fmtPeso(s.estimatedInventoryValue)}</span></div>
@@ -1318,16 +1387,17 @@
             </div>
             <table class="print-table">
               <thead>
-                <tr><th>Code</th><th>Steel Item</th><th>Category</th><th class="text-right">Stock kg</th><th class="text-right">Reorder kg</th><th class="text-right">Est. Value</th><th>Status</th></tr>
+                <tr><th>Code</th><th>Steel Item</th><th>Unit</th><th>Category</th><th class="text-right">Stock</th><th class="text-right">Reorder</th><th class="text-right">Est. Value</th><th>Status</th></tr>
               </thead>
               <tbody>
                 ${items.map((it) => `
                   <tr>
                     <td class="mono">${kb.esc(it.ItemCode)}</td>
                     <td>${kb.esc(it.ItemName)}</td>
+                    <td>${kb.getBillingUnit(it)}</td>
                     <td>${kb.esc(it.CategoryName)}</td>
-                    <td class="text-right num">${kb.fmtKg(it.StockKg)}</td>
-                    <td class="text-right num">${kb.fmtKg(it.ReorderLevelKg)}</td>
+                    <td class="text-right num">${kb.fmtQty(getStockQty(it), it)}</td>
+                    <td class="text-right num">${kb.fmtQty(it.ReorderLevel ?? it.ReorderLevelKg, it)}</td>
                     <td class="text-right num">${kb.fmtPeso(it.EstimatedStockValue)}</td>
                     <td>${kb.esc(it.StockStatus)}</td>
                   </tr>
@@ -1335,9 +1405,8 @@
               </tbody>
               <tfoot>
                 <tr>
-                  <td colspan="3" class="text-right"><strong>TOTAL (${items.length} active SKUs)</strong></td>
-                  <td class="text-right num"><strong>${kb.fmtKg(s.totalStockKg)}</strong></td>
-                  <td></td>
+                  <td colspan="4" class="text-right"><strong>TOTAL (${items.length} active SKUs)</strong></td>
+                  <td colspan="2" class="text-right num"><strong>${kb.fmtQty(s.totalStockPieces || 0, 'Piece')} / ${kb.fmtQty(s.totalStockKg || 0, 'Kg')}</strong></td>
                   <td class="text-right num"><strong>${kb.fmtPeso(s.estimatedInventoryValue)}</strong></td>
                   <td></td>
                 </tr>
@@ -1855,7 +1924,7 @@
       const src = newObj || oldObj;
       if (src && typeof src === 'object') {
         const parts = [];
-        const pickKeys = ['OrderNo', 'InvoiceNo', 'MemoNo', 'ReceiptNo', 'BatchNo', 'CustomerName', 'Username', 'ItemCode', 'PricePerKg', 'TotalAmount', 'Amount', 'AmountReceived', 'WithholdingTax', 'QuantityKg', 'Status', 'Action', 'Reason', 'IsActive', 'MustChangePassword'];
+        const pickKeys = ['OrderNo', 'InvoiceNo', 'DeliveryReceiptNo', 'MemoNo', 'ReceiptNo', 'BatchNo', 'CustomerName', 'Username', 'ItemCode', 'BillingUnit', 'UnitPrice', 'PricePerKg', 'StockQty', 'OrderedQty', 'DiscountPct', 'DRDate', 'TotalAmount', 'Amount', 'AmountReceived', 'WithholdingTax', 'QuantityKg', 'Status', 'Action', 'Reason', 'IsActive', 'MustChangePassword'];
         for (const k of pickKeys) {
           if (src[k] !== undefined && src[k] !== null && src[k] !== '') {
             const val = typeof src[k] === 'object' ? JSON.stringify(src[k]) : String(src[k]);
@@ -2002,8 +2071,7 @@
         return null;
       }
       if (t === 'dispute') {
-        if (kb.hasRole('Billing Clerk', 'Accounting Staff')) return { screen: 'disputes', params: { openId: recId, highlightId: recId } };
-        if (kb.hasRole('Admin / Management')) return { screen: 'audit-log', params: {} };
+        if (kb.hasRole('Billing Clerk', 'Accounting Staff', 'Admin / Management')) return { screen: 'disputes', params: { openId: recId, highlightId: recId } };
         return null;
       }
       if (t === 'sale') {
@@ -2014,18 +2082,33 @@
       return null;
     }
 
-    function formatAiCell(col, val) {
-      if (val === null || val === undefined || val === '') return '<span class="text-muted">—</span>';
+    function formatAiCell(col, val, row) {
       const c = String(col).toLowerCase();
-      if (typeof val === 'number') {
-        if (/priceperkg/i.test(c)) {
-          return `<span class="num font-semibold text-navy">${kb.fmtPeso(val)}/kg</span>`;
+      if (val === null || val === undefined || val === '') {
+        if (c === 'creditlimit') {
+          return '<span class="badge badge-info" style="font-size:10.5px;padding:1px 6px;">No Fixed Limit</span>';
         }
-        if (/(amount|total|balance|price|subtotal|vat|ewt|withholding|credit|debit|value|limit|bucket|received|tendered|change|invoiced|paid)/i.test(c) && !/(count|days|id|kg|rate)/i.test(c)) {
+        return '<span class="text-muted">—</span>';
+      }
+      const rowUnit = row && (row.BillingUnit || row.billingUnit) ? (row.BillingUnit || row.billingUnit) : null;
+      if (c === 'billingunit') {
+        return kb.unitBadge(val);
+      }
+      if (typeof val === 'number') {
+        if (/unitprice|priceperkg/i.test(c)) {
+          return `<span class="num font-semibold text-navy">${rowUnit ? kb.fmtUnitPrice(val, rowUnit) : kb.fmtPeso(val)}</span>`;
+        }
+        if (/discountpct|pct$/i.test(c)) {
+          return `<span class="num">${kb.fmtNum(val, 2)}%</span>`;
+        }
+        if (/(amount|total|balance|price|subtotal|vat|ewt|withholding|credit|debit|value|limit|bucket|received|tendered|change|invoiced|paid)/i.test(c) && !/(count|days|id|kg|qty|rate|pct)/i.test(c)) {
           return `<span class="num font-semibold">${kb.fmtPeso(val)}</span>`;
         }
+        if (/stockqty|reorderlevel|orderedqty|remainingqty|batchremainingqty|pendingorderqty|quantity$/i.test(c)) {
+          return `<span class="num">${rowUnit ? kb.fmtQty(val, rowUnit) : kb.fmtNum(val, Number.isInteger(val) ? 0 : 2)}</span>`;
+        }
         if (/kg$/i.test(c) || c.includes('weight')) {
-          return `<span class="num">${kb.fmtKg(val)}</span>`;
+          return `<span class="num">${rowUnit && c !== 'standardweightkg' ? kb.fmtQty(val, rowUnit) : kb.fmtKg(val)}</span>`;
         }
         if (/rate$/i.test(c)) {
           return `<span class="num">${kb.fmtNum(val, 2)}%</span>`;
@@ -2034,11 +2117,11 @@
           return `<span class="num">${kb.fmtNum(val, 2)} mm</span>`;
         }
         if (/lengthm$/i.test(c)) {
-          return `<span class="num">${kb.fmtNum(val, 1)} m</span>`;
+          return `<span class="num">${kb.fmtNum(val, 2)} m</span>`;
         }
         return `<span class="num">${kb.fmtNum(val, Number.isInteger(val) ? 0 : 2)}</span>`;
       }
-      if (/(status|bucket|type)$/i.test(c) && String(val).length <= 24) {
+      if (/(status|bucket|type|paymentmethod)$/i.test(c) && String(val).length <= 24) {
         return kb.statusBadge(val);
       }
       if (/date|at$/i.test(c) && /^\d{4}-\d{2}-\d{2}/.test(String(val))) {
@@ -2210,7 +2293,7 @@
                     <tbody>
                       ${rows.map((r, rIdx) => `
                         <tr class="${canLink ? 'row-clickable' : ''}" data-ex="${exIdx}" data-row="${rIdx}">
-                          ${cols.map((c) => `<td>${formatAiCell(c, r[c])}</td>`).join('')}
+                          ${cols.map((c) => `<td>${formatAiCell(c, r[c], r)}</td>`).join('')}
                         </tr>
                       `).join('')}
                     </tbody>

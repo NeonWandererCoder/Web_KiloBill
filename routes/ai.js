@@ -45,54 +45,54 @@ const ROLE_ALLOWED_VIEWS = {
   ],
 };
 
-// Schema-only metadata (NEVER contains database rows — REQ097)
+// Schema-only metadata (NEVER contains database rows — REQ097, Client-Validated v2)
 const VIEW_SCHEMAS = {
   vw_AI_Admin:
-    'InvoiceID, InvoiceNo, CustomerID, CustomerCode, CustomerName, CreditTermDays, CreditLimit, IsVATExempt, SourceType, SourceReferenceNo, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, PaidTotal, WithholdingTotal, CreditMemoTotal, DebitMemoTotal, RemainingBalance, DaysOverdue, PaymentStatus, AgingBucket, OpenDisputeCount, IssuedByName',
+    'InvoiceID, InvoiceNo, CustomerID, CustomerCode, CustomerName, CreditTermDays, CreditLimit, IsVATExempt, SourceType, SourceReferenceNo, ReleaseID, DeliveryReceiptNo, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, InvoiceWithholdingTax, PaymentWithholdingTotal, PaidTotal, WithholdingTotal, CreditMemoTotal, DebitMemoTotal, RemainingBalance, DaysOverdue, PaymentStatus, AgingBucket, OpenDisputeCount, IssuedByName',
   vw_AI_Billing:
-    'OrderID, OrderNo, OrderDate, FulfillmentType, OrderStatus, ConfirmedAt, CustomerCode, CustomerName, CreditTermDays, IsVATExempt, LineCount, TotalOrderedKg, EstimatedSubtotal, ReleaseCount, TotalReportedKg, TotalDeliveryReceiptKg, TotalVerifiedKg, FlaggedMismatchCount, InvoiceNo, InvoicedTotalAmount, InvoiceRemainingBalance, InvoicePaymentStatus',
+    'OrderID, OrderNo, OrderDate, FulfillmentType, OrderStatus, ConfirmedAt, CustomerCode, CustomerName, CreditTermDays, IsVATExempt, LineCount, TotalOrderedQty, AvgDiscountPct, EstimatedSubtotal, ReleaseCount, TotalReportedQty, TotalDeliveryReceiptQty, TotalVerifiedQty, FlaggedMismatchCount, InvoiceCount, InvoiceNo, InvoicedTotalAmount, InvoiceRemainingBalance, InvoicePaymentStatus',
   vw_AI_Accounting:
-    'InvoiceID, InvoiceNo, CustomerID, CustomerCode, CustomerName, TIN, CreditTermDays, CreditLimit, IsVATExempt, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATAmount, TotalAmount, PaidTotal, WithholdingTotal, CreditMemoTotal, DebitMemoTotal, RemainingBalance, DaysOverdue, PaymentStatus, AgingBucket, CurrentBucket, Bucket1To30, Bucket31To60, Bucket61To90, BucketOver90, PaymentCount, LastPaymentDate, OpenDisputeCount',
+    'InvoiceID, InvoiceNo, CustomerID, CustomerCode, CustomerName, TIN, CreditTermDays, CreditLimit, IsVATExempt, ReleaseID, DeliveryReceiptNo, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, InvoiceWithholdingTax, PaymentWithholdingTotal, PaidTotal, WithholdingTotal, CreditMemoTotal, DebitMemoTotal, RemainingBalance, DaysOverdue, PaymentStatus, AgingBucket, CurrentBucket, Bucket1To30, Bucket31To60, Bucket61To90, BucketOver90, PaymentCount, LastPaymentDate, OpenDisputeCount',
   vw_AI_Warehouse:
-    'ItemID, ItemCode, ItemName, CategoryName, OuterDiameterMm, WallThicknessMm, LengthM, StockKg, ReorderLevelKg, IsLowStock, StockStatus, ActiveBatchCount, OldestActiveBatchNo, OldestActiveBatchRemainingKg, OldestActiveBatchDate, PendingOrderKg, IsActive',
+    'ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, EndType, LengthM, StandardWeightKg, StockQty, ReorderLevel, IsLowStock, StockStatus, ActiveBatchCount, OldestActiveBatchNo, OldestActiveBatchRemainingQty, OldestActiveBatchDate, PendingOrderQty, IsActive',
   vw_AI_Invoices:
-    'InvoiceID, InvoiceNo, CustomerID, CustomerCode, CustomerName, TIN, SourceType, SourceReferenceNo, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, PaidTotal, WithholdingTotal, CreditMemoTotal, DebitMemoTotal, RemainingBalance, DaysOverdue, PaymentStatus, OpenDisputeCount, TotalDisputeCount, IssuedByName',
+    'InvoiceID, InvoiceNo, CustomerID, CustomerCode, CustomerName, TIN, SourceType, SourceReferenceNo, ReleaseID, DeliveryReceiptNo, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, InvoiceWithholdingTax, PaymentWithholdingTotal, PaidTotal, WithholdingTotal, CreditMemoTotal, DebitMemoTotal, RemainingBalance, DaysOverdue, PaymentStatus, OpenDisputeCount, TotalDisputeCount, IssuedByName',
   vw_AI_Orders:
-    'OrderID, OrderNo, OrderDate, FulfillmentType, OrderStatus, ConfirmedAt, CustomerID, CustomerCode, CustomerName, CreditTermDays, IsVATExempt, CreatedByName, LineCount, TotalOrderedKg, EstimatedSubtotal, ReleaseCount, TotalReportedKg, TotalDeliveryReceiptKg, TotalVerifiedKg, FlaggedMismatchCount, InvoiceNo',
+    'OrderID, OrderNo, OrderDate, FulfillmentType, OrderStatus, ConfirmedAt, CustomerID, CustomerCode, CustomerName, CreditTermDays, CreditLimit, IsVATExempt, CreatedByName, LineCount, TotalOrderedQty, AvgDiscountPct, EstimatedSubtotal, ReleaseCount, TotalReportedQty, TotalDeliveryReceiptQty, TotalVerifiedQty, FlaggedMismatchCount, InvoiceCount, InvoiceNo',
   vw_AI_Sales:
-    'SaleID, ReceiptNo, SaleDate, CustomerID, CustomerCode, CustomerName, PaymentMethod, PaymentReference, LineCount, TotalWeightKg, Subtotal, VATRate, VATAmount, TotalAmount, AmountTendered, ChangeAmount, ProcessedByName, LinkedInvoiceNo',
+    'SaleID, ReceiptNo, SaleDate, CustomerID, CustomerCode, CustomerName, PaymentMethod, PaymentReference, LineCount, TotalQty, Subtotal, VATRate, VATAmount, WithholdingTax, TotalAmount, AmountTendered, ChangeAmount, ProcessedByName, LinkedInvoiceNo',
   vw_AI_Payments:
     'PaymentID, PaymentDate, InvoiceID, InvoiceNo, CustomerID, CustomerCode, CustomerName, AmountReceived, WithholdingTax, TotalApplied, PaymentMethod, ReferenceNo, RecordedByName',
   vw_AI_Disputes:
     'DisputeID, InvoiceID, InvoiceNo, CustomerID, CustomerCode, CustomerName, DisputeType, Description, DisputeStatus, DateFiled, DateResolved, LinkedMemoCount, CreditMemoTotal, DebitMemoTotal, RecordedByName',
   vw_AI_Inventory:
-    'ItemID, ItemCode, ItemName, CategoryName, OuterDiameterMm, WallThicknessMm, LengthM, StockKg, ReorderLevelKg, StockStatus, ActiveBatchCount, OldestActiveBatchDate, TotalBatchRemainingKg, CurrentPricePerKg, EstimatedStockValue, IsActive',
+    'ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, EndType, LengthM, StandardWeightKg, StockQty, ReorderLevel, StockStatus, ActiveBatchCount, OldestActiveBatchDate, TotalBatchRemainingQty, CurrentUnitPrice, EstimatedStockValue, IsActive',
   vw_AI_StockBatches:
-    'BatchID, BatchNo, ItemID, ItemCode, ItemName, CategoryName, SourceType, QuantityKg, RemainingKg, ConsumedKg, DateRecorded, BatchStatus',
+    'BatchID, BatchNo, ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, SourceType, QuantityKg, RemainingKg, ConsumedKg, DateRecorded, BatchStatus',
   vw_CurrentPriceList:
-    'ItemID, ItemCode, ItemName, CategoryID, CategoryName, OuterDiameterMm, WallThicknessMm, LengthM, StockKg, ReorderLevelKg, PriceID, PricePerKg, EffectiveDate, ApprovedBy, ApprovedByName, PriceCreatedAt',
+    'ItemID, ItemCode, ItemName, CategoryID, CategoryName, BillingUnit, NominalSize, ScheduleGauge, EndType, LengthM, StandardWeightKg, StockQty, ReorderLevel, PriceID, UnitPrice, EffectiveDate, ApprovedBy, ApprovedByName, PriceCreatedAt',
   vw_ReceivablesAging:
-    'CustomerID, CustomerCode, CustomerName, CreditTermDays, CreditLimit, InvoiceID, InvoiceNo, InvoiceDate, DueDate, TotalAmount, RemainingBalance, DaysOverdue, PaymentStatus, AgingBucket, CurrentBucket, Bucket1To30, Bucket31To60, Bucket61To90, BucketOver90',
+    'CustomerID, CustomerCode, CustomerName, CreditTermDays, CreditLimit, IsVATExempt, InvoiceID, InvoiceNo, ReleaseID, DeliveryReceiptNo, DRDate, InvoiceDate, DueDate, TotalAmount, InvoiceWithholdingTax, WithholdingTotal, RemainingBalance, DaysOverdue, PaymentStatus, AgingBucket, CurrentBucket, Bucket1To30, Bucket31To60, Bucket61To90, BucketOver90',
   vw_InvoiceBalance:
-    'InvoiceID, InvoiceNo, CustomerID, CustomerCode, CustomerName, TIN, OrderID, SaleID, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, PaidTotal, WithholdingTotal, CreditMemoTotal, DebitMemoTotal, RemainingBalance, DaysOverdue, PaymentStatus, IssuedBy',
+    'InvoiceID, InvoiceNo, CustomerID, CustomerCode, CustomerName, TIN, OrderID, ReleaseID, DeliveryReceiptNo, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, InvoiceWithholdingTax, PaymentWithholdingTotal, PaidTotal, WithholdingTotal, CreditMemoTotal, DebitMemoTotal, RemainingBalance, DaysOverdue, PaymentStatus, IssuedBy',
 };
 
 const ROLE_STARTERS = {
   [ROLES.ADMIN]: [
     'Sino pa ang may utang na lampas 30 days?',
     'Show receivables aging summary by bucket',
-    'Anong bakal ang mababa na ang stock?',
+    'Anong bakal o tubo ang mababa na ang stock?',
     'Magkano ang benta sa POS at invoices?',
-    'Show flagged weight mismatches and open disputes',
-    'List top customers by total invoiced amount',
+    'Show flagged quantity mismatches and open disputes',
+    'List VAT-exempt government project invoices',
   ],
   [ROLES.BILLING]: [
     'Show pending orders awaiting warehouse release',
-    'May mga flagged weight mismatch ba ngayon?',
-    'Anong presyo ng mga bakal ngayon? (Current steel prices)',
+    'May mga flagged mismatch ba ngayon?',
+    'Anong presyo ng mga bakal at tubo ngayon? (Current VAT-inclusive prices)',
     'Show unpaid and overdue customer invoices',
     'Magkano ang benta sa POS sales?',
-    'Anong bakal ang mababa na ang stock?',
+    'Anong bakal o tubo ang mababa na ang stock?',
   ],
   [ROLES.ACCOUNTING]: [
     'Sino pa ang may utang na lampas 30 days?',
@@ -103,11 +103,11 @@ const ROLE_STARTERS = {
     'Show invoices overdue by more than 60 days',
   ],
   [ROLES.WAREHOUSE]: [
-    'Anong bakal ang mababa na ang stock?',
+    'Anong bakal o tubo ang mababa na ang stock?',
     'Show active FIFO stock batches (oldest first)',
     'Aling mga steel item ang may pending orders?',
-    'Show current stock levels for all steel pipes',
-    'Which batches still have remaining kilograms?',
+    'Show current stock levels for all pipes and scrap',
+    'Which FIFO batches still have remaining stock?',
   ],
 };
 
@@ -229,6 +229,27 @@ function fmtKg(val) {
   })} kg`;
 }
 
+function fmtPcs(val) {
+  return `${Number(val || 0).toLocaleString('en-PH', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  })} pcs`;
+}
+
+function fmtDualUnitSummary(rows, qtyField) {
+  const pcsTotal = rows
+    .filter((r) => r.BillingUnit === 'Piece')
+    .reduce((s, r) => s + Number(r[qtyField] || 0), 0);
+  const kgTotal = rows
+    .filter((r) => r.BillingUnit === 'Kg')
+    .reduce((s, r) => s + Number(r[qtyField] || 0), 0);
+  const parts = [];
+  if (pcsTotal > 0) parts.push(fmtPcs(pcsTotal));
+  if (kgTotal > 0) parts.push(fmtKg(kgTotal));
+  if (!parts.length) return '0 units';
+  return parts.join(' + ');
+}
+
 function hasView(roleName, viewName) {
   return (ROLE_ALLOWED_VIEWS[roleName] || []).includes(viewName);
 }
@@ -266,25 +287,25 @@ function resolveBuiltInIntent(question, roleName) {
     };
   }
 
-  // 1. Flagged weight mismatches (Admin, Billing)
+  // 1. Flagged quantity/weight mismatches (Admin, Billing)
   if (/\b(mismatch|flagged|discrepancy|variance|magkaiba|hindi\s+tugma|timbang)\b/i.test(q)) {
     if (!hasView(roleName, 'vw_AI_Orders')) {
       return {
         refused: true,
-        summary: `Weight mismatch verification views are restricted to Billing Clerk and Admin / Management roles (your role: ${roleName}).`,
+        summary: `Quantity/weight mismatch verification views are restricted to Billing Clerk and Admin / Management roles (your role: ${roleName}).`,
       };
     }
     return {
-      sql: `SELECT TOP (50) OrderID, OrderNo, OrderDate, CustomerName, OrderStatus, TotalOrderedKg, TotalReportedKg, TotalDeliveryReceiptKg, TotalVerifiedKg, FlaggedMismatchCount FROM dbo.vw_AI_Orders WHERE FlaggedMismatchCount > 0 ORDER BY OrderDate DESC`,
+      sql: `SELECT TOP (50) OrderID, OrderNo, OrderDate, CustomerName, OrderStatus, TotalOrderedQty, TotalReportedQty, TotalDeliveryReceiptQty, TotalVerifiedQty, FlaggedMismatchCount FROM dbo.vw_AI_Orders WHERE FlaggedMismatchCount > 0 ORDER BY OrderDate DESC`,
       linkTarget: { type: 'order', idField: 'OrderID' },
       summarize: (rows) =>
         rows.length === 0
           ? tl
-            ? 'Walang naka-flag na weight mismatch sa ngayon.'
-            : 'There are currently no flagged weight mismatches.'
+            ? 'Walang naka-flag na quantity/weight mismatch sa ngayon.'
+            : 'There are currently no flagged quantity/weight mismatches.'
           : tl
-          ? `May ${rows.length} order na may naka-flag na weight mismatch. I-click ang row para buksan ang order.`
-          : `Found ${rows.length} order(s) with flagged weight mismatches. Click any row to inspect the order.`,
+          ? `May ${rows.length} order na may naka-flag na quantity/weight mismatch. I-click ang row para buksan ang order.`
+          : `Found ${rows.length} order(s) with flagged quantity/weight mismatches. Click any row to inspect the order.`,
     };
   }
 
@@ -299,22 +320,22 @@ function resolveBuiltInIntent(question, roleName) {
     const useWarehouseView = roleName === ROLES.WAREHOUSE;
     return {
       sql: useWarehouseView
-        ? `SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, StockKg, ReorderLevelKg, StockStatus, ActiveBatchCount, OldestActiveBatchNo, PendingOrderKg FROM dbo.vw_AI_Warehouse WHERE IsLowStock = 1 AND IsActive = 1 ORDER BY StockKg ASC`
-        : `SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, StockKg, ReorderLevelKg, StockStatus, ActiveBatchCount, CurrentPricePerKg FROM dbo.vw_AI_Inventory WHERE StockStatus = N'Low Stock' AND IsActive = 1 ORDER BY StockKg ASC`,
+        ? `SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, StockQty, ReorderLevel, StockStatus, ActiveBatchCount, OldestActiveBatchNo, PendingOrderQty FROM dbo.vw_AI_Warehouse WHERE IsLowStock = 1 AND IsActive = 1 ORDER BY StockQty ASC`
+        : `SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, StockQty, ReorderLevel, StockStatus, ActiveBatchCount, CurrentUnitPrice FROM dbo.vw_AI_Inventory WHERE StockStatus = N'Low Stock' AND IsActive = 1 ORDER BY StockQty ASC`,
       linkTarget: { type: 'item', idField: 'ItemID' },
       summarize: (rows) =>
         rows.length === 0
           ? tl
-            ? 'Magandang balita — lahat ng active na bakal ay nasa ibabaw ng reorder level.'
+            ? 'Magandang balita — lahat ng active na bakal at tubo ay nasa ibabaw ng reorder level.'
             : 'All active steel items are currently above their reorder levels.'
           : tl
-          ? `May ${rows.length} steel item na mababa na ang stock (at or below reorder level). I-click ang row para tingnan sa Inventory.`
-          : `Found ${rows.length} steel item(s) at or below reorder level. Click any row to open the item in Inventory.`,
+          ? `May ${rows.length} steel item na mababa na ang stock (${fmtDualUnitSummary(rows, 'StockQty')}). I-click ang row para tingnan sa Inventory.`
+          : `Found ${rows.length} steel item(s) at or below reorder level (${fmtDualUnitSummary(rows, 'StockQty')}). Click any row to open the item in Inventory.`,
     };
   }
 
   // 3. FIFO Stock Batches (Admin, Warehouse)
-  if (/\b(fifo|batch|batches|oldest|pinakaluma|luma|remaining\s+kilo|remaining\s+kg|lot)\b/i.test(q)) {
+  if (/\b(fifo|batch|batches|oldest|pinakaluma|luma|remaining\s+kilo|remaining\s+kg|remaining\s+stock|lot)\b/i.test(q)) {
     if (!hasView(roleName, 'vw_AI_StockBatches')) {
       return {
         refused: true,
@@ -324,14 +345,14 @@ function resolveBuiltInIntent(question, roleName) {
     const showAll = /\b(all|lahat|depleted|ubos)\b/i.test(q);
     return {
       sql: showAll
-        ? `SELECT TOP (50) BatchID, BatchNo, ItemID, ItemCode, ItemName, SourceType, QuantityKg, RemainingKg, ConsumedKg, DateRecorded, BatchStatus FROM dbo.vw_AI_StockBatches ORDER BY DateRecorded ASC, BatchID ASC`
-        : `SELECT TOP (50) BatchID, BatchNo, ItemID, ItemCode, ItemName, SourceType, QuantityKg, RemainingKg, ConsumedKg, DateRecorded, BatchStatus FROM dbo.vw_AI_StockBatches WHERE RemainingKg > 0 ORDER BY DateRecorded ASC, BatchID ASC`,
+        ? `SELECT TOP (50) BatchID, BatchNo, ItemID, ItemCode, ItemName, BillingUnit, NominalSize, SourceType, QuantityKg, RemainingKg, ConsumedKg, DateRecorded, BatchStatus FROM dbo.vw_AI_StockBatches ORDER BY DateRecorded ASC, BatchID ASC`
+        : `SELECT TOP (50) BatchID, BatchNo, ItemID, ItemCode, ItemName, BillingUnit, NominalSize, SourceType, QuantityKg, RemainingKg, ConsumedKg, DateRecorded, BatchStatus FROM dbo.vw_AI_StockBatches WHERE RemainingKg > 0 ORDER BY DateRecorded ASC, BatchID ASC`,
       linkTarget: { type: 'item', idField: 'ItemID' },
       summarize: (rows) => {
-        const totalRem = rows.reduce((s, r) => s + Number(r.RemainingKg || 0), 0);
+        const totals = fmtDualUnitSummary(rows, 'RemainingKg');
         return tl
-          ? `May ${rows.length} active FIFO batch (pinakaluma muna) na may kabuuang ${fmtKg(totalRem)} remaining stock.`
-          : `Showing ${rows.length} FIFO stock batch(es) ordered oldest-first with ${fmtKg(totalRem)} total remaining weight.`;
+          ? `May ${rows.length} FIFO batch (pinakaluma muna) na may kabuuang ${totals} remaining stock.`
+          : `Showing ${rows.length} FIFO stock batch(es) ordered oldest-first with ${totals} total remaining stock.`;
       },
     };
   }
@@ -421,8 +442,8 @@ function resolveBuiltInIntent(question, roleName) {
     const useAging = hasView(roleName, 'vw_ReceivablesAging');
     return {
       sql: useAging
-        ? `SELECT TOP (50) InvoiceID, InvoiceNo, CustomerID, CustomerName, DueDate, TotalAmount, RemainingBalance, DaysOverdue, AgingBucket, PaymentStatus FROM dbo.vw_ReceivablesAging WHERE DaysOverdue > ${minDays} ORDER BY DaysOverdue DESC, RemainingBalance DESC`
-        : `SELECT TOP (50) InvoiceID, InvoiceNo, CustomerID, CustomerName, DueDate, TotalAmount, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices WHERE RemainingBalance > 0 AND DaysOverdue > ${minDays} ORDER BY DaysOverdue DESC, RemainingBalance DESC`,
+        ? `SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerName, DRDate, DueDate, TotalAmount, WithholdingTotal, RemainingBalance, DaysOverdue, AgingBucket, PaymentStatus FROM dbo.vw_ReceivablesAging WHERE DaysOverdue > ${minDays} ORDER BY DaysOverdue DESC, RemainingBalance DESC`
+        : `SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerName, DRDate, DueDate, TotalAmount, WithholdingTotal, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices WHERE RemainingBalance > 0 AND DaysOverdue > ${minDays} ORDER BY DaysOverdue DESC, RemainingBalance DESC`,
       linkTarget: { type: 'invoice', idField: 'InvoiceID' },
       summarize: (rows) => {
         const totalBal = rows.reduce((s, r) => s + Number(r.RemainingBalance || 0), 0);
@@ -451,7 +472,7 @@ function resolveBuiltInIntent(question, roleName) {
       };
     }
     return {
-      sql: `SELECT TOP (50) InvoiceID, InvoiceNo, CustomerID, CustomerName, InvoiceDate, DueDate, TotalAmount, PaidTotal, WithholdingTotal, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices WHERE RemainingBalance > 0 ORDER BY DaysOverdue DESC, RemainingBalance DESC`,
+      sql: `SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerName, DRDate, InvoiceDate, DueDate, TotalAmount, InvoiceWithholdingTax, PaidTotal, WithholdingTotal, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices WHERE RemainingBalance > 0 ORDER BY DaysOverdue DESC, RemainingBalance DESC`,
       linkTarget: { type: 'invoice', idField: 'InvoiceID' },
       summarize: (rows) => {
         const totalBal = rows.reduce((s, r) => s + Number(r.RemainingBalance || 0), 0);
@@ -463,7 +484,7 @@ function resolveBuiltInIntent(question, roleName) {
   }
 
   // 9. Current Steel Price List (Admin, Billing)
-  if (/\b(price|prices|pricelist|price\s+list|presyo|halaga|per\s+kilo|per\s+kg|rate)\b/i.test(q)) {
+  if (/\b(price|prices|pricelist|price\s+list|presyo|halaga|per\s+kilo|per\s+kg|per\s+piece|per\s+pc|rate)\b/i.test(q)) {
     if (!hasView(roleName, 'vw_CurrentPriceList')) {
       return {
         refused: true,
@@ -471,12 +492,12 @@ function resolveBuiltInIntent(question, roleName) {
       };
     }
     return {
-      sql: `SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, PricePerKg, EffectiveDate, StockKg, ApprovedByName FROM dbo.vw_CurrentPriceList ORDER BY CategoryName ASC, ItemCode ASC`,
+      sql: `SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, EndType, UnitPrice, EffectiveDate, StockQty, ApprovedByName FROM dbo.vw_CurrentPriceList ORDER BY CategoryName ASC, ItemCode ASC`,
       linkTarget: { type: 'item', idField: 'ItemID' },
       summarize: (rows) =>
         tl
-          ? `Narito ang kasalukuyang aprubadong presyo kada kilo para sa ${rows.length} aktibong steel item.`
-          : `Showing current approved per-kilo prices for ${rows.length} active steel item(s).`,
+          ? `Narito ang kasalukuyang aprubadong 12% VAT-inclusive unit prices (per Piece / per Kg) para sa ${rows.length} aktibong produkto ng Mayer Steel.`
+          : `Showing current approved 12% VAT-inclusive unit prices (per Piece / per Kg) for ${rows.length} active Mayer Steel product(s).`,
     };
   }
 
@@ -484,13 +505,13 @@ function resolveBuiltInIntent(question, roleName) {
   if (/\b(order|orders|pending|confirmed|verified|released|delivery|pickup|for\s+release|ready\s+to\s+invoice)\b/i.test(q)) {
     if (roleName === ROLES.WAREHOUSE) {
       return {
-        sql: `SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, StockKg, ReorderLevelKg, PendingOrderKg, ActiveBatchCount, OldestActiveBatchNo FROM dbo.vw_AI_Warehouse WHERE PendingOrderKg > 0 ORDER BY PendingOrderKg DESC`,
+        sql: `SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, StockQty, ReorderLevel, PendingOrderQty, ActiveBatchCount, OldestActiveBatchNo FROM dbo.vw_AI_Warehouse WHERE PendingOrderQty > 0 ORDER BY PendingOrderQty DESC`,
         linkTarget: { type: 'item', idField: 'ItemID' },
         summarize: (rows) => {
-          const totalKg = rows.reduce((s, r) => s + Number(r.PendingOrderKg || 0), 0);
+          const totals = fmtDualUnitSummary(rows, 'PendingOrderQty');
           return tl
-            ? `May ${rows.length} steel item na may pending order — kabuuang timbang na irerelease: ${fmtKg(totalKg)}.`
-            : `Found ${rows.length} steel item(s) with pending customer orders totaling ${fmtKg(totalKg)}.`;
+            ? `May ${rows.length} steel item na may pending order — kabuuang irerelease: ${totals}.`
+            : `Found ${rows.length} steel item(s) with pending customer orders totaling ${totals}.`;
         },
       };
     }
@@ -509,7 +530,7 @@ function resolveBuiltInIntent(question, roleName) {
     else if (/\bconfirmed\b/i.test(q)) whereClause = `WHERE OrderStatus = N'Confirmed'`;
 
     return {
-      sql: `SELECT TOP (50) OrderID, OrderNo, OrderDate, CustomerName, FulfillmentType, OrderStatus, TotalOrderedKg, EstimatedSubtotal, TotalVerifiedKg, FlaggedMismatchCount, InvoiceNo FROM dbo.vw_AI_Orders ${whereClause} ORDER BY OrderDate DESC, OrderID DESC`,
+      sql: `SELECT TOP (50) OrderID, OrderNo, OrderDate, CustomerName, FulfillmentType, OrderStatus, TotalOrderedQty, AvgDiscountPct, EstimatedSubtotal, ReleaseCount, TotalVerifiedQty, FlaggedMismatchCount, InvoiceCount, InvoiceNo FROM dbo.vw_AI_Orders ${whereClause} ORDER BY OrderDate DESC, OrderID DESC`,
       linkTarget: { type: 'order', idField: 'OrderID' },
       summarize: (rows) =>
         tl
@@ -529,7 +550,7 @@ function resolveBuiltInIntent(question, roleName) {
     const wantsToday = /\b(today|ngayon)\b/i.test(q);
     if (wantsToday && !/\bpos\b/i.test(q)) {
       return {
-        sql: `SELECT TOP (50) SaleID, ReceiptNo, SaleDate, CustomerName, PaymentMethod, TotalWeightKg, Subtotal, VATAmount, TotalAmount, LinkedInvoiceNo FROM dbo.vw_AI_Sales WHERE CAST(SaleDate AS DATE) >= DATEADD(DAY, -30, CAST(GETDATE() AS DATE)) ORDER BY SaleDate DESC`,
+        sql: `SELECT TOP (50) SaleID, ReceiptNo, SaleDate, CustomerName, PaymentMethod, TotalQty, Subtotal, VATAmount, WithholdingTax, TotalAmount, LinkedInvoiceNo FROM dbo.vw_AI_Sales WHERE CAST(SaleDate AS DATE) >= DATEADD(DAY, -30, CAST(GETDATE() AS DATE)) ORDER BY SaleDate DESC`,
         linkTarget: { type: 'sale', idField: 'SaleID' },
         summarize: (rows) => {
           const todayStr = new Date().toISOString().slice(0, 10);
@@ -544,32 +565,32 @@ function resolveBuiltInIntent(question, roleName) {
       };
     }
     return {
-      sql: `SELECT TOP (50) SaleID, ReceiptNo, SaleDate, CustomerName, PaymentMethod, TotalWeightKg, Subtotal, VATAmount, TotalAmount, LinkedInvoiceNo FROM dbo.vw_AI_Sales ORDER BY SaleDate DESC, SaleID DESC`,
+      sql: `SELECT TOP (50) SaleID, ReceiptNo, SaleDate, CustomerName, PaymentMethod, TotalQty, Subtotal, VATAmount, WithholdingTax, TotalAmount, LinkedInvoiceNo FROM dbo.vw_AI_Sales ORDER BY SaleDate DESC, SaleID DESC`,
       linkTarget: { type: 'sale', idField: 'SaleID' },
       summarize: (rows) => {
         const total = rows.reduce((s, r) => s + Number(r.TotalAmount || 0), 0);
         return tl
-          ? `May ${rows.length} POS sale record na may kabuuang benta na ${fmtPhp(total)}.`
-          : `Showing ${rows.length} POS sale record(s) totaling ${fmtPhp(total)}.`;
+          ? `May ${rows.length} POS sale record na may kabuuang benta na ${fmtPhp(total)} (VAT-inclusive).`
+          : `Showing ${rows.length} POS sale record(s) totaling ${fmtPhp(total)} (VAT-inclusive).`;
       },
     };
   }
 
-  // 12. Top Customers / Customer Summary (Admin, Accounting, Billing)
-  if (/\b(top\s+customer|customers?|kliyente|clients?|peza|vat[\s-]?exempt)\b/i.test(q)) {
+  // 12. Top Customers / VAT-Exempt Government Projects (Admin, Accounting, Billing)
+  if (/\b(top\s+customer|customers?|kliyente|clients?|government|dpwh|peza|vat[\s-]?exempt)\b/i.test(q)) {
     if (!hasView(roleName, 'vw_AI_Invoices')) {
       return {
         refused: true,
         summary: `Customer billing summary views are not authorized for role "${roleName}".`,
       };
     }
-    const pezaOnly = /\b(peza|vat[\s-]?exempt)\b/i.test(q);
-    if (pezaOnly && hasView(roleName, 'vw_AI_Admin')) {
+    const vatExemptOnly = /\b(government|dpwh|peza|vat[\s-]?exempt)\b/i.test(q);
+    if (vatExemptOnly && hasView(roleName, 'vw_AI_Admin')) {
       return {
-        sql: `SELECT TOP (50) InvoiceID, InvoiceNo, CustomerID, CustomerCode, CustomerName, VATRate, TotalAmount, RemainingBalance, PaymentStatus FROM dbo.vw_AI_Admin WHERE IsVATExempt = 1 ORDER BY InvoiceDate DESC`,
+        sql: `SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerCode, CustomerName, VATRate, TotalAmount, InvoiceWithholdingTax, RemainingBalance, PaymentStatus FROM dbo.vw_AI_Admin WHERE IsVATExempt = 1 ORDER BY InvoiceDate DESC`,
         linkTarget: { type: 'invoice', idField: 'InvoiceID' },
         summarize: (rows) =>
-          `Found ${rows.length} VAT-Exempt (PEZA) invoice record(s). Click any row to inspect.`,
+          `Found ${rows.length} VAT-Exempt (Government / Exempt) invoice record(s). Click any row to inspect.`,
       };
     }
     return {
@@ -589,14 +610,14 @@ function resolveBuiltInIntent(question, roleName) {
     const useWarehouseView = roleName === ROLES.WAREHOUSE;
     return {
       sql: useWarehouseView
-        ? `SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, OuterDiameterMm, WallThicknessMm, LengthM, StockKg, ReorderLevelKg, StockStatus, ActiveBatchCount, OldestActiveBatchNo FROM dbo.vw_AI_Warehouse WHERE IsActive = 1 ORDER BY StockKg ASC`
-        : `SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, StockKg, ReorderLevelKg, StockStatus, ActiveBatchCount, CurrentPricePerKg, EstimatedStockValue FROM dbo.vw_AI_Inventory WHERE IsActive = 1 ORDER BY StockKg ASC`,
+        ? `SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, EndType, LengthM, StandardWeightKg, StockQty, ReorderLevel, StockStatus, ActiveBatchCount, OldestActiveBatchNo FROM dbo.vw_AI_Warehouse WHERE IsActive = 1 ORDER BY StockQty ASC`
+        : `SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, StockQty, ReorderLevel, StockStatus, ActiveBatchCount, CurrentUnitPrice, EstimatedStockValue FROM dbo.vw_AI_Inventory WHERE IsActive = 1 ORDER BY StockQty ASC`,
       linkTarget: { type: 'item', idField: 'ItemID' },
       summarize: (rows) => {
-        const totalKg = rows.reduce((s, r) => s + Number(r.StockKg || 0), 0);
+        const totals = fmtDualUnitSummary(rows, 'StockQty');
         return tl
-          ? `May ${rows.length} aktibong steel item sa imbentaryo na may kabuuang timbang na ${fmtKg(totalKg)}.`
-          : `Showing ${rows.length} active steel item(s) totaling ${fmtKg(totalKg)} on hand.`;
+          ? `May ${rows.length} aktibong steel item sa imbentaryo na may kabuuang stock na ${totals}.`
+          : `Showing ${rows.length} active steel item(s) totaling ${totals} on hand.`;
       },
     };
   }
@@ -610,7 +631,7 @@ function resolveBuiltInIntent(question, roleName) {
       };
     }
     return {
-      sql: `SELECT TOP (50) InvoiceID, InvoiceNo, CustomerID, CustomerName, InvoiceDate, DueDate, TotalAmount, PaidTotal, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices ORDER BY InvoiceDate DESC, InvoiceID DESC`,
+      sql: `SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerName, DRDate, InvoiceDate, DueDate, TotalAmount, InvoiceWithholdingTax, PaidTotal, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices ORDER BY InvoiceDate DESC, InvoiceID DESC`,
       linkTarget: { type: 'invoice', idField: 'InvoiceID' },
       summarize: (rows) => {
         const total = rows.reduce((s, r) => s + Number(r.TotalAmount || 0), 0);

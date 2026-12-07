@@ -88,14 +88,33 @@ router.get('/', requireAuth, async (req, res, next) => {
           SUM(CASE WHEN [Status] = N'Pending' THEN 1 ELSE 0 END) AS PendingOrders,
           SUM(CASE WHEN [Status] = N'Released' THEN 1 ELSE 0 END) AS ReleasedOrders,
           SUM(CASE WHEN [Status] IN (N'Verified', N'Confirmed') THEN 1 ELSE 0 END) AS ReadyToInvoiceOrders,
+          (
+            SELECT COUNT(*)
+            FROM (
+              SELECT wr.ReleaseID
+              FROM dbo.WarehouseRelease AS wr
+              INNER JOIN dbo.CustomerOrder AS o ON o.OrderID = wr.OrderID
+              INNER JOIN dbo.ReleaseItem AS ri ON ri.ReleaseID = wr.ReleaseID
+              LEFT JOIN dbo.Invoice AS inv ON inv.ReleaseID = wr.ReleaseID
+              WHERE o.[Status] <> N'Cancelled'
+                AND inv.InvoiceID IS NULL
+              GROUP BY wr.ReleaseID
+              HAVING COUNT(ri.ReleaseItemID) > 0
+                 AND SUM(CASE WHEN ri.VerifiedKg IS NOT NULL AND ri.VerifiedKg > 0 AND ri.IsFlagged = 0 THEN 1 ELSE 0 END) = COUNT(ri.ReleaseItemID)
+                 AND SUM(CASE WHEN ri.IsFlagged = 1 THEN 1 ELSE 0 END) = 0
+            ) AS ReadyRel
+          ) AS ReadyToInvoiceReleases,
           (SELECT COUNT(*) FROM dbo.ReleaseItem WHERE IsFlagged = 1) AS FlaggedMismatches
         FROM dbo.CustomerOrder;
       `),
       db.query(`
         SELECT
           COUNT(*) AS ActiveItems,
-          SUM(CASE WHEN StockKg <= ReorderLevelKg THEN 1 ELSE 0 END) AS LowStockItems,
-          CAST(ISNULL(SUM(StockKg), 0) AS DECIMAL(14,3)) AS TotalStockKg,
+          SUM(CASE WHEN StockQty <= ReorderLevel THEN 1 ELSE 0 END) AS LowStockItems,
+          SUM(CASE WHEN BillingUnit = N'Piece' THEN 1 ELSE 0 END) AS PieceItemCount,
+          SUM(CASE WHEN BillingUnit = N'Kg' THEN 1 ELSE 0 END) AS KgItemCount,
+          CAST(ISNULL(SUM(CASE WHEN BillingUnit = N'Piece' THEN StockQty ELSE 0 END), 0) AS DECIMAL(14,3)) AS TotalStockPieces,
+          CAST(ISNULL(SUM(CASE WHEN BillingUnit = N'Kg' THEN StockQty ELSE 0 END), 0) AS DECIMAL(14,3)) AS TotalStockKg,
           (SELECT COUNT(*) FROM dbo.StockBatch WHERE RemainingKg > 0) AS ActiveBatches
         FROM dbo.SteelItem
         WHERE IsActive = 1;
@@ -146,11 +165,11 @@ router.get('/', requireAuth, async (req, res, next) => {
           targetScreen: 'reports',
         },
         {
-          key: 'totalStockKg',
-          label: 'Total Steel Stock',
-          value: Number(inv.TotalStockKg || 0),
-          format: 'kg',
-          subtext: `${inv.ActiveBatches || 0} active FIFO batches`,
+          key: 'totalStockPipes',
+          label: 'Pipes in Stock',
+          value: Number(inv.TotalStockPieces || 0),
+          format: 'pcs',
+          subtext: `${Number(inv.TotalStockKg || 0).toLocaleString('en-PH', { maximumFractionDigits: 1 })} kg scrap • ${inv.ActiveBatches || 0} FIFO batches`,
           tone: 'navy',
           targetScreen: 'inventory',
         },
@@ -189,7 +208,7 @@ router.get('/', requireAuth, async (req, res, next) => {
         },
         {
           key: 'flaggedMismatches',
-          label: 'Flagged Weight Mismatches',
+          label: 'Flagged Qty/Weight Mismatches',
           value: Number(ord.FlaggedMismatches || 0),
           format: 'number',
           subtext: `${ord.ReleasedOrders || 0} release(s) pending verification`,
@@ -198,10 +217,10 @@ router.get('/', requireAuth, async (req, res, next) => {
         },
         {
           key: 'readyToInvoice',
-          label: 'Ready to Invoice',
-          value: Number(ord.ReadyToInvoiceOrders || 0),
+          label: 'Ready to Invoice (DRs)',
+          value: Number(ord.ReadyToInvoiceReleases || 0),
           format: 'number',
-          subtext: 'Verified / confirmed orders',
+          subtext: 'Verified uninvoiced delivery receipt(s)',
           tone: 'copper',
           targetScreen: 'invoices',
         },
@@ -249,7 +268,7 @@ router.get('/', requireAuth, async (req, res, next) => {
           label: 'Total Collections Posted',
           value: Number(rec.TotalCollected || 0),
           format: 'peso',
-          subtext: 'Cash, Check & Bank Transfers',
+          subtext: 'Cash, Check, PDC, Bank, GCash/Maya & Other',
           tone: 'emerald',
           targetScreen: 'receivables',
         },
@@ -276,11 +295,11 @@ router.get('/', requireAuth, async (req, res, next) => {
       // Warehouse Staff
       kpis = [
         {
-          key: 'totalStockKg',
-          label: 'Total Steel Inventory',
-          value: Number(inv.TotalStockKg || 0),
-          format: 'kg',
-          subtext: `Across ${inv.ActiveItems || 0} active steel items`,
+          key: 'totalStockPipes',
+          label: 'Pipes in Stock',
+          value: Number(inv.TotalStockPieces || 0),
+          format: 'pcs',
+          subtext: `${Number(inv.TotalStockKg || 0).toLocaleString('en-PH', { maximumFractionDigits: 1 })} kg scrap across ${inv.ActiveItems || 0} items`,
           tone: 'navy',
           targetScreen: 'inventory',
         },
@@ -445,21 +464,26 @@ router.get('/', requireAuth, async (req, res, next) => {
           ItemID,
           ItemCode,
           ItemName,
-          StockKg,
-          ReorderLevelKg,
-          CASE WHEN StockKg <= ReorderLevelKg THEN 1 ELSE 0 END AS IsLowStock
+          BillingUnit,
+          NominalSize,
+          ScheduleGauge,
+          StockQty,
+          ReorderLevel,
+          CASE WHEN StockQty <= ReorderLevel THEN 1 ELSE 0 END AS IsLowStock
         FROM dbo.SteelItem
         WHERE IsActive = 1
         ORDER BY
-          CASE WHEN ReorderLevelKg > 0 THEN StockKg / ReorderLevelKg ELSE 999 END ASC,
-          StockKg ASC;
+          CASE WHEN ReorderLevel > 0 THEN StockQty / ReorderLevel ELSE 999 END ASC,
+          StockQty ASC;
       `);
       charts.stockLevels = (stockRes.recordset || []).map((r) => ({
         itemId: r.ItemID,
         code: r.ItemCode,
         name: r.ItemName,
-        stockKg: Number(r.StockKg || 0),
-        reorderLevelKg: Number(r.ReorderLevelKg || 0),
+        billingUnit: r.BillingUnit,
+        unitLabel: r.BillingUnit === 'Piece' ? 'pcs' : 'kg',
+        stockQty: Number(r.StockQty || 0),
+        reorderLevel: Number(r.ReorderLevel || 0),
         isLowStock: Boolean(r.IsLowStock),
       }));
     }
@@ -502,7 +526,7 @@ router.get('/', requireAuth, async (req, res, next) => {
       const actRes = await db.query(`
         SELECT TOP (8)
           m.MovementID, m.MovementType, m.QuantityKg, m.ReferenceNo, m.MovedAt,
-          s.ItemID, s.ItemCode, s.ItemName, b.BatchNo
+          s.ItemID, s.ItemCode, s.ItemName, s.BillingUnit, b.BatchNo
         FROM dbo.InventoryMovement AS m
         INNER JOIN dbo.SteelItem AS s ON s.ItemID = m.ItemID
         LEFT JOIN dbo.StockBatch AS b ON b.BatchID = m.BatchID

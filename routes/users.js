@@ -375,6 +375,7 @@ router.get(
               CAST(i.TotalAmount AS DECIMAL(14,2)) AS InvoicedAmt,
               CAST(0.00 AS DECIMAL(14,2)) AS PosAmt,
               CAST(i.VATAmount AS DECIMAL(14,2)) AS VatAmt,
+              CAST(i.WithholdingTax AS DECIMAL(14,2)) AS EwtAmt,
               1 AS InvCnt,
               0 AS PosCnt
             FROM dbo.Invoice AS i
@@ -387,6 +388,7 @@ router.get(
               CAST(0.00 AS DECIMAL(14,2)) AS InvoicedAmt,
               CAST(s.TotalAmount AS DECIMAL(14,2)) AS PosAmt,
               CAST(s.VATAmount AS DECIMAL(14,2)) AS VatAmt,
+              CAST(s.WithholdingTax AS DECIMAL(14,2)) AS EwtAmt,
               0 AS InvCnt,
               1 AS PosCnt
             FROM dbo.Sale AS s
@@ -399,6 +401,7 @@ router.get(
             CAST(SUM(PosAmt) AS DECIMAL(14,2)) AS PosTotal,
             CAST(SUM(InvoicedAmt + PosAmt) AS DECIMAL(14,2)) AS CombinedTotal,
             CAST(SUM(VatAmt) AS DECIMAL(14,2)) AS TotalVAT,
+            CAST(SUM(EwtAmt) AS DECIMAL(14,2)) AS TotalEWT,
             SUM(InvCnt) AS InvoiceCount,
             SUM(PosCnt) AS PosCount
           FROM Combined
@@ -441,6 +444,8 @@ router.get(
             N'Order Invoice' AS Channel,
             i.InvoiceID AS RecordID,
             i.InvoiceNo AS ReferenceNo,
+            wr.DeliveryReceiptNo,
+            i.DRDate,
             i.InvoiceDate AS SaleDate,
             c.CustomerName,
             N'Credit / Terms' AS PaymentMethod,
@@ -448,11 +453,13 @@ router.get(
             i.ChargesTotal,
             i.VATRate,
             i.VATAmount,
+            i.WithholdingTax,
             i.TotalAmount,
             u.FullName AS HandledBy
           FROM dbo.Invoice AS i
           INNER JOIN dbo.Customer AS c ON c.CustomerID = i.CustomerID
           INNER JOIN dbo.UserAccount AS u ON u.UserID = i.IssuedBy
+          LEFT JOIN dbo.WarehouseRelease AS wr ON wr.ReleaseID = i.ReleaseID
           WHERE i.OrderID IS NOT NULL
             AND i.InvoiceDate >= CAST(@fromDate AS DATE)
             AND i.InvoiceDate <= CAST(@toDate AS DATE)
@@ -461,6 +468,8 @@ router.get(
             N'POS Sale' AS Channel,
             s.SaleID AS RecordID,
             s.ReceiptNo AS ReferenceNo,
+            CAST(NULL AS NVARCHAR(20)) AS DeliveryReceiptNo,
+            CAST(NULL AS DATE) AS DRDate,
             CAST(s.SaleDate AS DATE) AS SaleDate,
             ISNULL(c.CustomerName, N'Walk-In Customer') AS CustomerName,
             s.PaymentMethod,
@@ -468,6 +477,7 @@ router.get(
             CAST(0.00 AS DECIMAL(14,2)) AS ChargesTotal,
             s.VATRate,
             s.VATAmount,
+            s.WithholdingTax,
             s.TotalAmount,
             u.FullName AS HandledBy
           FROM dbo.Sale AS s
@@ -488,6 +498,7 @@ router.get(
         pos: Number(r.PosTotal || 0),
         total: Number(r.CombinedTotal || 0),
         vat: Number(r.TotalVAT || 0),
+        ewt: Number(r.TotalEWT || 0),
         invoiceCount: Number(r.InvoiceCount || 0),
         posCount: Number(r.PosCount || 0),
       }));
@@ -502,6 +513,7 @@ router.get(
       const invoicedSalesTotal = dailySeries.reduce((s, d) => s + d.invoiced, 0);
       const posSalesTotal = dailySeries.reduce((s, d) => s + d.pos, 0);
       const totalVAT = dailySeries.reduce((s, d) => s + d.vat, 0);
+      const totalWithholdingTax = dailySeries.reduce((s, d) => s + d.ewt, 0);
       const invoiceCount = dailySeries.reduce((s, d) => s + d.invoiceCount, 0);
       const posSaleCount = dailySeries.reduce((s, d) => s + d.posCount, 0);
 
@@ -512,6 +524,7 @@ router.get(
           posSalesTotal: Number(posSalesTotal.toFixed(2)),
           combinedGrossSales: Number((invoicedSalesTotal + posSalesTotal).toFixed(2)),
           totalVAT: Number(totalVAT.toFixed(2)),
+          totalWithholdingTax: Number(totalWithholdingTax.toFixed(2)),
           invoiceCount,
           posSaleCount,
           transactionCount: invoiceCount + posSaleCount,
@@ -540,30 +553,33 @@ router.get(
             ItemCode,
             ItemName,
             CategoryName,
-            OuterDiameterMm,
-            WallThicknessMm,
+            BillingUnit,
+            NominalSize,
+            ScheduleGauge,
+            EndType,
             LengthM,
-            StockKg,
-            ReorderLevelKg,
+            StandardWeightKg,
+            StockQty,
+            ReorderLevel,
             StockStatus,
             ActiveBatchCount,
             OldestActiveBatchDate,
-            TotalBatchRemainingKg,
-            CurrentPricePerKg,
+            TotalBatchRemainingQty,
+            CurrentUnitPrice,
             EstimatedStockValue,
             IsActive
           FROM dbo.vw_AI_Inventory
           WHERE IsActive = 1
           ORDER BY
-            CASE WHEN StockKg <= ReorderLevelKg THEN 0 ELSE 1 END ASC,
+            CASE WHEN StockQty <= ReorderLevel THEN 0 ELSE 1 END ASC,
             ItemCode ASC;
         `),
         db.query(`
           SELECT
             MovementType,
             COUNT(*) AS MovementCount,
-            CAST(SUM(QuantityKg) AS DECIMAL(14,3)) AS NetQuantityKg,
-            CAST(SUM(ABS(QuantityKg)) AS DECIMAL(14,3)) AS AbsQuantityKg
+            CAST(SUM(QuantityKg) AS DECIMAL(14,3)) AS NetQuantity,
+            CAST(SUM(ABS(QuantityKg)) AS DECIMAL(14,3)) AS AbsQuantity
           FROM dbo.InventoryMovement
           GROUP BY MovementType
           ORDER BY MovementCount DESC;
@@ -574,6 +590,7 @@ router.get(
             m.ItemID,
             s.ItemCode,
             s.ItemName,
+            s.BillingUnit,
             m.BatchID,
             b.BatchNo,
             m.MovementType,
@@ -592,7 +609,12 @@ router.get(
 
       const items = itemsRes.recordset || [];
       const lowStockAlerts = items.filter((i) => i.StockStatus === 'Low Stock');
-      const totalStockKg = items.reduce((s, i) => s + Number(i.StockKg || 0), 0);
+      const totalStockPieces = items
+        .filter((i) => i.BillingUnit === 'Piece')
+        .reduce((s, i) => s + Number(i.StockQty || 0), 0);
+      const totalStockKg = items
+        .filter((i) => i.BillingUnit === 'Kg')
+        .reduce((s, i) => s + Number(i.StockQty || 0), 0);
       const activeBatchCount = items.reduce((s, i) => s + Number(i.ActiveBatchCount || 0), 0);
       const estimatedInventoryValue = items.reduce(
         (s, i) => s + Number(i.EstimatedStockValue || 0),
@@ -602,7 +624,10 @@ router.get(
       return res.json({
         summary: {
           totalActiveItems: items.length,
+          pieceItemCount: items.filter((i) => i.BillingUnit === 'Piece').length,
+          kgItemCount: items.filter((i) => i.BillingUnit === 'Kg').length,
           lowStockCount: lowStockAlerts.length,
+          totalStockPieces: Number(totalStockPieces.toFixed(3)),
           totalStockKg: Number(totalStockKg.toFixed(3)),
           activeBatchCount,
           estimatedInventoryValue: Number(estimatedInventoryValue.toFixed(2)),
@@ -613,8 +638,10 @@ router.get(
           itemId: i.ItemID,
           code: i.ItemCode,
           name: i.ItemName,
-          stockKg: Number(i.StockKg || 0),
-          reorderLevelKg: Number(i.ReorderLevelKg || 0),
+          billingUnit: i.BillingUnit,
+          unitLabel: i.BillingUnit === 'Piece' ? 'pcs' : 'kg',
+          stockQty: Number(i.StockQty || 0),
+          reorderLevel: Number(i.ReorderLevel || 0),
           isLowStock: i.StockStatus === 'Low Stock',
         })),
         movementSummary: movSummaryRes.recordset || [],

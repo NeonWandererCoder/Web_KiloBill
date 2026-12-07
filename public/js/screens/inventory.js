@@ -12,15 +12,20 @@
   const KC = () => window.KiloCharts;
 
   function formatSpecs(it) {
-    if (!it) return 'Standard Spec';
-    const parts = [];
-    const od = it.OuterDiameterMm != null ? Number(it.OuterDiameterMm) : null;
-    const wall = it.WallThicknessMm != null ? Number(it.WallThicknessMm) : null;
-    const len = it.LengthM != null ? Number(it.LengthM) : null;
-    if (od != null && od > 0) parts.push(`OD ${od}mm`);
-    if (wall != null && wall > 0) parts.push(`${od != null && od > 0 ? 'W' : 'Thickness'} ${wall}mm`);
-    if (len != null && len > 0) parts.push(`L ${len}m`);
-    return parts.length ? parts.join(' × ') : 'Standard Spec';
+    const kb = KB();
+    return kb && typeof kb.fmtSteelSpecs === 'function' ? kb.fmtSteelSpecs(it) : 'Standard Steel Spec';
+  }
+
+  function itemStock(it) {
+    return Number(it?.StockQty ?? it?.StockKg ?? 0);
+  }
+
+  function itemReorder(it) {
+    return Number(it?.ReorderLevel ?? it?.ReorderLevelKg ?? 0);
+  }
+
+  function itemPrice(it) {
+    return it?.UnitPrice ?? it?.PricePerKg ?? null;
   }
 
   function triggerPulse(el) {
@@ -49,6 +54,7 @@
       movements: [],
       itemSearch: '',
       itemCategoryFilter: 'all',
+      itemUnitFilter: 'all',
       lowStockOnly: false,
       batchItemFilter: 'all',
       batchActiveOnly: true,
@@ -60,11 +66,11 @@
       <div class="screen-section" id="inventory-screen">
         <div class="screen-guide-bar guide-copper">
           <div class="screen-guide-text">
-            <strong>FIFO Warehouse &amp; Batch Control:</strong>
-            Every Stock-In creates a chronological <code>StockBatch</code>. On Warehouse Release or POS Sale, <code>sp_DeductStockFIFO</code> deducts the oldest active batch first, while SQL trigger <code>trg_InventoryMovement_UpdateStock</code> syncs <code>StockKg</code> and raises <code>LowStock</code> alerts automatically.
+            <strong>Mayer Steel Dual-Unit Catalog &amp; FIFO Warehouse Control:</strong>
+            Track per-piece steel pipes (<code>pcs</code>) and per-kg scrap/bulk steel (<code>kg</code>) with chronological <code>StockBatch</code> FIFO lots. <code>sp_DeductStockFIFO</code> deducts the oldest batch first while <code>trg_InventoryMovement_UpdateStock</code> syncs <code>StockQty</code> and raises unit-aware <code>LowStock</code> alerts automatically.
           </div>
           <div class="screen-guide-badges">
-            <span class="req-pill">REQ052–REQ061</span>
+            <span class="req-pill">V1–V3 · Dual-Unit</span>
             <span class="req-pill copper">FIFO Automated</span>
           </div>
         </div>
@@ -76,7 +82,7 @@
           <div class="card-header">
             <div>
               <div class="card-title">Steel Inventory Levels vs. Reorder Threshold</div>
-              <div class="card-subtitle">Active steel items (kg) &bull; Crimson bars indicate items at or below reorder threshold</div>
+              <div class="card-subtitle">Pipes in pcs &bull; Scrap/Bulk in kg &bull; Crimson bars indicate items at or below reorder threshold</div>
             </div>
             <div class="toolbar-group">
               ${isWarehouse ? `
@@ -138,20 +144,23 @@
 
     function renderTopOverview() {
       const activeItems = state.items.filter((i) => Boolean(i.IsActive));
-      const totalStockKg = activeItems.reduce((s, i) => s + Number(i.StockKg || 0), 0);
-      const lowItems = activeItems.filter((i) => Number(i.StockKg || 0) <= Number(i.ReorderLevelKg || 0));
+      const pieceItems = activeItems.filter((i) => kb.isPieceUnit(i));
+      const kgItems = activeItems.filter((i) => !kb.isPieceUnit(i));
+      const totalStockPieces = pieceItems.reduce((s, i) => s + itemStock(i), 0);
+      const totalStockKg = kgItems.reduce((s, i) => s + itemStock(i), 0);
+      const lowItems = activeItems.filter((i) => itemStock(i) <= itemReorder(i));
       const activeBatches = state.batches.filter((b) => Number(b.RemainingKg || 0) > 0);
 
       kpiEl.innerHTML = `
         <div class="kpi-card">
           <div class="kpi-label">Active Steel SKUs</div>
           <div class="kpi-value num">${activeItems.length}</div>
-          <div class="kpi-sub">${state.categories.length} categories</div>
+          <div class="kpi-sub">${pieceItems.length} Piece &bull; ${kgItems.length} Kg &bull; ${state.categories.length} categories</div>
         </div>
         <div class="kpi-card accent-copper">
-          <div class="kpi-label">Total Warehouse Stock</div>
-          <div class="kpi-value num">${kb.fmtKg(totalStockKg)}</div>
-          <div class="kpi-sub">Synced with FIFO batches</div>
+          <div class="kpi-label">Pipes in Stock</div>
+          <div class="kpi-value num">${kb.fmtQty(totalStockPieces, 'Piece')}</div>
+          <div class="kpi-sub">Scrap / Bulk: ${kb.fmtQty(totalStockKg, 'Kg')}</div>
         </div>
         <div class="kpi-card accent-success">
           <div class="kpi-label">Active FIFO Batches</div>
@@ -170,7 +179,7 @@
           <div class="alert alert-warning" style="justify-content:space-between;align-items:center;flex-wrap:wrap;">
             <div>
               <strong>Low-Stock Alert (${lowItems.length} item${lowItems.length === 1 ? '' : 's'}):</strong>
-              ${lowItems.map((i) => `<span class="badge badge-danger" style="margin:2px 4px;">${kb.esc(i.ItemCode)}: ${kb.fmtKg(i.StockKg)} / ${kb.fmtKg(i.ReorderLevelKg)}</span>`).join('')}
+              ${lowItems.map((i) => `<span class="badge badge-danger" style="margin:2px 4px;">${kb.esc(i.ItemCode)}: ${kb.fmtQty(itemStock(i), i)} / ${kb.fmtQty(itemReorder(i), i)}</span>`).join('')}
             </div>
             ${isWarehouse ? `<button class="btn btn-xs btn-primary" id="btn-banner-stockin">Receive / Produce Stock</button>` : ''}
           </div>
@@ -185,29 +194,33 @@
       if (kc) {
         const sortedForChart = [...activeItems]
           .sort((a, b) => {
-            const aLow = Number(a.StockKg) <= Number(a.ReorderLevelKg) ? 0 : 1;
-            const bLow = Number(b.StockKg) <= Number(b.ReorderLevelKg) ? 0 : 1;
+            const aLow = itemStock(a) <= itemReorder(a) ? 0 : 1;
+            const bLow = itemStock(b) <= itemReorder(b) ? 0 : 1;
             if (aLow !== bLow) return aLow - bLow;
-            return Number(a.StockKg) - Number(b.StockKg);
+            const aRatio = itemReorder(a) > 0 ? itemStock(a) / itemReorder(a) : 999;
+            const bRatio = itemReorder(b) > 0 ? itemStock(b) / itemReorder(b) : 999;
+            return aRatio - bRatio;
           })
-          .slice(0, 10);
+          .slice(0, 12);
 
         kc.renderBarChart(chartEl, {
           items: sortedForChart.map((it) => ({
             label: it.ItemCode,
             sublabel: it.ItemName,
-            value: Number(it.StockKg || 0),
-            threshold: Number(it.ReorderLevelKg || 0)
+            value: itemStock(it),
+            threshold: itemReorder(it),
+            suffix: kb.isPieceUnit(it) ? ' pcs' : ' kg'
           })),
-          valueSuffix: 'kg',
           horizontal: true,
-          height: Math.max(220, sortedForChart.length * 38)
+          height: Math.max(240, sortedForChart.length * 40 + 40)
         });
       }
     }
 
     function openItemFormModal(existing = null) {
       const isEdit = Boolean(existing);
+      const initUnit = kb.getBillingUnit(existing || 'Piece');
+      const isInitPiece = initUnit === 'Piece';
       const bodyHtml = `
         <form id="inv-item-form" class="form-grid-2">
           <div class="form-group">
@@ -221,34 +234,65 @@
             </select>
           </div>
           <div class="form-group">
+            <label>Billing Unit <span class="req">*</span></label>
+            <select id="item-unit-sel" name="billingUnit" class="form-control" required>
+              <option value="Piece" ${initUnit === 'Piece' ? 'selected' : ''}>Piece (Pipes / Tubes — billed per pc)</option>
+              <option value="Kg" ${initUnit === 'Kg' ? 'selected' : ''}>Kg (Scrap / Bulk Steel — billed per kg)</option>
+            </select>
+          </div>
+          <div class="form-group">
             <label>Item Code <span class="req">*</span></label>
             <input type="text" name="itemCode" class="form-control" maxlength="30" required
-              value="${kb.esc(existing?.ItemCode || '')}" placeholder="e.g. BSP-200-S40" />
+              value="${kb.esc(existing?.ItemCode || '')}" placeholder="e.g. GFT-020-S20" />
+          </div>
+          <div class="form-group">
+            <label>Nominal Size</label>
+            <input type="text" name="nominalSize" class="form-control" maxlength="20"
+              value="${kb.esc(existing?.NominalSize || '')}" placeholder='e.g. 2" (50 mm) or Assorted' />
           </div>
           <div class="form-group" style="grid-column:span 2;">
             <label>Item Name <span class="req">*</span></label>
             <input type="text" name="itemName" class="form-control" maxlength="100" required
-              value="${kb.esc(existing?.ItemName || '')}" placeholder="e.g. 2&quot; Sch 40 Black Steel Pipe" />
+              value="${kb.esc(existing?.ItemName || '')}" placeholder='e.g. 2" (50mm) Galvanized Fence Tube Sch. 20' />
           </div>
           <div class="form-group">
-            <label>Outer Diameter (mm) <span class="text-muted text-xs">(Optional for Plates/Fittings)</span></label>
-            <input type="number" name="outerDiameterMm" class="form-control num" step="0.01" min="0.01"
-              value="${existing?.OuterDiameterMm != null ? Number(existing.OuterDiameterMm) : ''}" placeholder="e.g. 60.30" />
+            <label>Schedule / Gauge</label>
+            <input type="text" name="scheduleGauge" list="dl-sch-gauge" class="form-control" maxlength="30"
+              value="${kb.esc(existing?.ScheduleGauge || '')}" placeholder="e.g. Sch. 20 / Heavy Gauge Sch. 40" />
+            <datalist id="dl-sch-gauge">
+              <option value="Sch. 20"></option>
+              <option value="Light Gauge Sch. 40"></option>
+              <option value="Heavy Gauge Sch. 40"></option>
+              <option value="Bulk / Scrap"></option>
+              <option value="Bulk / Coils"></option>
+            </datalist>
           </div>
           <div class="form-group">
-            <label>Wall / Plate Thickness (mm)</label>
-            <input type="number" name="wallThicknessMm" class="form-control num" step="0.01" min="0.01"
-              value="${existing?.WallThicknessMm != null ? Number(existing.WallThicknessMm) : ''}" placeholder="e.g. 3.91" />
+            <label>End Type</label>
+            <input type="text" name="endType" list="dl-end-type" class="form-control" maxlength="25"
+              value="${kb.esc(existing?.EndType || '')}" placeholder="e.g. Plain End Only / w/o Coupling" />
+            <datalist id="dl-end-type">
+              <option value="Plain End Only"></option>
+              <option value="w/o Coupling"></option>
+              <option value="Threaded w/ Coupling"></option>
+              <option value="N/A"></option>
+            </datalist>
           </div>
           <div class="form-group">
             <label>Standard Length (m)</label>
             <input type="number" name="lengthM" class="form-control num" step="0.01" min="0.01"
-              value="${existing?.LengthM != null ? Number(existing.LengthM) : ''}" placeholder="e.g. 6.00" />
+              value="${existing?.LengthM != null ? Number(existing.LengthM) : (isEdit ? '' : '6.00')}" placeholder="e.g. 6.00" />
           </div>
           <div class="form-group">
-            <label>Reorder Threshold (kg) <span class="req">*</span></label>
-            <input type="number" name="reorderLevelKg" class="form-control num" step="0.001" min="0" required
-              value="${existing ? Number(existing.ReorderLevelKg).toFixed(3) : '500.000'}" />
+            <label>Standard Weight (kg / pc)</label>
+            <input type="number" name="standardWeightKg" class="form-control num" step="0.001" min="0.001"
+              value="${existing?.StandardWeightKg != null ? Number(existing.StandardWeightKg) : ''}" placeholder="e.g. 18.200" />
+          </div>
+          <div class="form-group" style="grid-column:span 2;">
+            <label id="item-reorder-lbl">Reorder Level (${isInitPiece ? 'pcs' : 'kg'}) <span class="req">*</span></label>
+            <input type="number" id="item-reorder-inp" name="reorderLevel" class="form-control num"
+              step="${isInitPiece ? '1' : '0.001'}" min="0" required
+              value="${existing ? (isInitPiece ? Math.round(itemReorder(existing)) : itemReorder(existing).toFixed(3)) : (isInitPiece ? '50' : '500.000')}" />
           </div>
           ${isEdit ? `
             <div class="form-group" style="grid-column:span 2;">
@@ -256,13 +300,13 @@
                 <input type="checkbox" id="chk-item-active" ${existing.IsActive ? 'checked' : ''} />
                 <span>Item is Active in Catalog</span>
               </label>
-              <div class="form-hint">Current Stock (${kb.fmtKg(existing.StockKg)}) is trigger-maintained and can only change via Stock In, Releases, Sales, or Reasoned Adjustments.</div>
+              <div class="form-hint">Current Stock (${kb.fmtQty(itemStock(existing), existing)}) is trigger-maintained and only changes via Stock In, Releases, Sales, or Reasoned Adjustments.</div>
             </div>
           ` : `
             <div class="info-callout" style="grid-column:span 2;margin:0;">
               <div class="info-callout-icon">&#8505;</div>
               <div class="info-callout-body">
-                New steel items start at <strong>0.000 kg</strong>. Use <strong>Stock In (Receive / Produce)</strong> to record the initial FIFO batch.
+                New steel items start at <strong>0</strong> stock. Use <strong>Stock In (Receive / Produce)</strong> to record the initial FIFO batch in its assigned Billing Unit.
               </div>
             </div>
           `}
@@ -270,7 +314,7 @@
       `;
 
       kb.openModal({
-        title: isEdit ? `Edit Steel Item — ${existing.ItemCode}` : 'Add New Steel Item',
+        title: isEdit ? `Edit Steel Item — ${existing.ItemCode}` : 'Add New Mayer Steel Item',
         size: 'md',
         bodyHtml,
         footerHtml: `
@@ -279,7 +323,17 @@
         `,
         onMount: (modalEl) => {
           const form = modalEl.querySelector('#inv-item-form');
+          const unitSel = modalEl.querySelector('#item-unit-sel');
+          const reorderLbl = modalEl.querySelector('#item-reorder-lbl');
+          const reorderInp = modalEl.querySelector('#item-reorder-inp');
           const saveBtn = modalEl.querySelector('#btn-save-item');
+
+          unitSel.addEventListener('change', () => {
+            const isPc = unitSel.value === 'Piece';
+            reorderLbl.innerHTML = `Reorder Level (${isPc ? 'pcs' : 'kg'}) <span class="req">*</span>`;
+            reorderInp.step = isPc ? '1' : '0.001';
+          });
+
           saveBtn.addEventListener('click', async () => {
             if (!form.reportValidity()) return;
             const fd = new FormData(form);
@@ -287,14 +341,21 @@
               const v = (fd.get(key) || '').trim();
               return v === '' ? null : Number(v);
             };
+            const strOrNull = (key) => {
+              const v = (fd.get(key) || '').trim();
+              return v === '' ? null : v;
+            };
             const payload = {
               categoryId: Number(fd.get('categoryId')),
               itemCode: (fd.get('itemCode') || '').trim(),
               itemName: (fd.get('itemName') || '').trim(),
-              outerDiameterMm: numOrNull('outerDiameterMm'),
-              wallThicknessMm: numOrNull('wallThicknessMm'),
+              billingUnit: fd.get('billingUnit') || 'Piece',
+              nominalSize: strOrNull('nominalSize'),
+              scheduleGauge: strOrNull('scheduleGauge'),
+              endType: strOrNull('endType'),
               lengthM: numOrNull('lengthM'),
-              reorderLevelKg: Number(fd.get('reorderLevelKg')) || 0
+              standardWeightKg: numOrNull('standardWeightKg'),
+              reorderLevel: Number(fd.get('reorderLevel')) || 0
             };
             if (isEdit) payload.isActive = modalEl.querySelector('#chk-item-active').checked;
 
@@ -335,18 +396,26 @@
               </tr>
             </thead>
             <tbody id="cat-modal-tbody">
-              ${state.categories.map((c) => `
-                <tr>
-                  <td>
-                    <input type="text" class="form-control cat-edit-inp" data-id="${c.CategoryID}" maxlength="50" value="${kb.esc(c.CategoryName)}" />
-                  </td>
-                  <td class="num text-right">${Number(c.ItemCount || 0)}</td>
-                  <td class="num text-right">${kb.fmtKg(c.TotalStockKg || 0)}</td>
-                  <td class="text-right">
-                    <button type="button" class="btn btn-sm btn-secondary btn-save-cat" data-id="${c.CategoryID}">Rename</button>
-                  </td>
-                </tr>
-              `).join('')}
+              ${state.categories.map((c) => {
+                const pcs = Number(c.TotalStockPieces || 0);
+                const kgs = Number(c.TotalStockKg || 0);
+                const stockParts = [];
+                if (pcs > 0) stockParts.push(kb.fmtQty(pcs, 'Piece'));
+                if (kgs > 0) stockParts.push(kb.fmtQty(kgs, 'Kg'));
+                const stockStr = stockParts.length ? stockParts.join(' · ') : '0';
+                return `
+                  <tr>
+                    <td>
+                      <input type="text" class="form-control cat-edit-inp" data-id="${c.CategoryID}" maxlength="50" value="${kb.esc(c.CategoryName)}" />
+                    </td>
+                    <td class="num text-right">${Number(c.ItemCount || 0)}</td>
+                    <td class="num text-right">${kb.esc(stockStr)}</td>
+                    <td class="text-right">
+                      <button type="button" class="btn btn-sm btn-secondary btn-save-cat" data-id="${c.CategoryID}">Rename</button>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
             </tbody>
           </table>
         </div>
@@ -415,21 +484,24 @@
 
     function openStockInModal(presetItemId = null) {
       const activeItems = state.items.filter((i) => Boolean(i.IsActive));
+      const initItem = activeItems.find((i) => Number(i.ItemID) === Number(presetItemId)) || activeItems[0];
+      const initIsPiece = kb.isPieceUnit(initItem);
+
       const bodyHtml = `
         <div class="info-callout callout-success" style="margin-bottom:14px;">
           <div class="info-callout-icon">&#9881;</div>
           <div class="info-callout-body">
             <div class="info-callout-title">Automatic FIFO Batch Creation (REQ053–REQ055)</div>
-            Stock-In generates a sequential <code>StockBatch</code> (<code>B-YYYY-NNNN</code>) and logs a positive <code>InventoryMovement</code>, automatically updating <code>SteelItem.StockKg</code> via SQL trigger.
+            Stock-In generates a sequential <code>StockBatch</code> (<code>B-YYYY-NNNN</code>) and logs a positive <code>InventoryMovement</code>, automatically updating <code>SteelItem.StockQty</code> via SQL trigger.
           </div>
         </div>
         <form id="stockin-form" class="form-grid-2">
           <div class="form-group" style="grid-column:span 2;">
             <label>Steel Item <span class="req">*</span></label>
-            <select name="itemId" class="form-control" required>
+            <select id="si-item-sel" name="itemId" class="form-control" required>
               ${activeItems.map((it) => `
-                <option value="${it.ItemID}" ${Number(it.ItemID) === Number(presetItemId) ? 'selected' : ''}>
-                  ${kb.esc(it.ItemCode)} — ${kb.esc(it.ItemName)} (Current: ${kb.fmtKg(it.StockKg)})
+                <option value="${it.ItemID}" ${Number(it.ItemID) === Number(initItem?.ItemID) ? 'selected' : ''}>
+                  [${kb.getBillingUnit(it)}] ${kb.esc(it.ItemCode)} — ${kb.esc(it.ItemName)} (Current: ${kb.fmtQty(itemStock(it), it)})
                 </option>
               `).join('')}
             </select>
@@ -442,8 +514,10 @@
             </select>
           </div>
           <div class="form-group">
-            <label>Quantity (kg — 3 decimals) <span class="req">*</span></label>
-            <input type="number" name="quantityKg" class="form-control num" step="0.001" min="0.001" required placeholder="e.g. 1500.000" />
+            <label id="si-qty-lbl">${initIsPiece ? 'Quantity (pcs)' : 'Weight (kg — 3 decimals)'} <span class="req">*</span></label>
+            <input type="number" id="si-qty-inp" name="quantity" class="form-control num"
+              step="${initIsPiece ? '1' : '0.001'}" min="${initIsPiece ? '1' : '0.001'}" required
+              placeholder="${initIsPiece ? 'e.g. 50' : 'e.g. 1500.000'}" />
           </div>
           <div class="form-group">
             <label>Reference No. (PO / Mill Lot)</label>
@@ -466,21 +540,37 @@
         `,
         onMount: (modalEl) => {
           const form = modalEl.querySelector('#stockin-form');
+          const itemSel = modalEl.querySelector('#si-item-sel');
+          const qtyLbl = modalEl.querySelector('#si-qty-lbl');
+          const qtyInp = modalEl.querySelector('#si-qty-inp');
           const saveBtn = modalEl.querySelector('#btn-submit-stockin');
+
+          function syncUnit() {
+            const it = activeItems.find((i) => Number(i.ItemID) === Number(itemSel.value));
+            const isPc = kb.isPieceUnit(it);
+            qtyLbl.innerHTML = `${isPc ? 'Quantity (pcs)' : 'Weight (kg — 3 decimals)'} <span class="req">*</span>`;
+            qtyInp.step = isPc ? '1' : '0.001';
+            qtyInp.min = isPc ? '1' : '0.001';
+            qtyInp.placeholder = isPc ? 'e.g. 50' : 'e.g. 1500.000';
+          }
+          itemSel.addEventListener('change', syncUnit);
+
           saveBtn.addEventListener('click', async () => {
             if (!form.reportValidity()) return;
             const fd = new FormData(form);
+            const selectedItem = activeItems.find((i) => Number(i.ItemID) === Number(fd.get('itemId')));
+            const qtyVal = Number(fd.get('quantity'));
             saveBtn.disabled = true;
             try {
               const res = await kb.api('POST', '/inventory/stock-in', {
                 itemId: Number(fd.get('itemId')),
                 sourceType: fd.get('sourceType'),
-                quantityKg: Number(fd.get('quantityKg')),
+                quantity: qtyVal,
                 referenceNo: (fd.get('referenceNo') || '').trim() || null,
                 reason: (fd.get('reason') || '').trim() || null
               });
               const batchNo = res.batch?.BatchNo || res.BatchNo || 'New Batch';
-              kb.toast(`FIFO Batch ${batchNo} created (+${kb.fmtKg(fd.get('quantityKg'))})!`, 'success');
+              kb.toast(`FIFO Batch ${batchNo} created (+${kb.fmtQty(qtyVal, selectedItem)})!`, 'success');
               if (typeof kb.refreshNotifications === 'function') kb.refreshNotifications();
               kb.closeModal();
               state.tab = 'batches';
@@ -512,7 +602,7 @@
             <select id="adj-item-sel" name="itemId" class="form-control" required>
               ${activeItems.map((it) => `
                 <option value="${it.ItemID}" ${Number(it.ItemID) === Number(defaultItemId) ? 'selected' : ''}>
-                  ${kb.esc(it.ItemCode)} — ${kb.esc(it.ItemName)} (Current: ${kb.fmtKg(it.StockKg)})
+                  [${kb.getBillingUnit(it)}] ${kb.esc(it.ItemCode)} — ${kb.esc(it.ItemName)} (Current: ${kb.fmtQty(itemStock(it), it)})
                 </option>
               `).join('')}
             </select>
@@ -520,13 +610,13 @@
           <div class="form-group">
             <label>Adjustment Direction <span class="req">*</span></label>
             <select id="adj-dir-sel" class="form-control">
-              <option value="-1">Deduct Stock (- kg) — Shrinkage / Scrap / Damage</option>
-              <option value="1">Add Stock (+ kg) — Physical Count Surplus</option>
+              <option value="-1">Deduct Stock (−) — Shrinkage / Scrap / Damage</option>
+              <option value="1">Add Stock (+) — Physical Count Surplus</option>
             </select>
           </div>
           <div class="form-group">
-            <label>Magnitude (kg) <span class="req">*</span></label>
-            <input type="number" id="adj-mag-inp" class="form-control num" step="0.001" min="0.001" required placeholder="0.000" />
+            <label id="adj-mag-lbl">Magnitude <span class="req">*</span></label>
+            <input type="number" id="adj-mag-inp" class="form-control num" step="1" min="0.001" required placeholder="0" />
           </div>
           <div class="form-group" style="grid-column:span 2;">
             <label>Target FIFO Batch (Optional — defaults to oldest active batch)</label>
@@ -538,7 +628,7 @@
           <div class="form-group" style="grid-column:span 2;">
             <label>Mandatory Adjustment Reason <span class="req">*</span></label>
             <textarea name="reason" class="form-control" rows="3" maxlength="255" required
-              placeholder="e.g. Monthly cycle count variance — rusted pipe ends trimmed during QA inspection"></textarea>
+              placeholder="e.g. Monthly cycle count variance — damaged pipe ends rejected during QA inspection"></textarea>
           </div>
         </form>
       `;
@@ -555,6 +645,7 @@
           const form = modalEl.querySelector('#adjust-form');
           const itemSel = modalEl.querySelector('#adj-item-sel');
           const dirSel = modalEl.querySelector('#adj-dir-sel');
+          const magLbl = modalEl.querySelector('#adj-mag-lbl');
           const magInp = modalEl.querySelector('#adj-mag-inp');
           const batchSel = modalEl.querySelector('#adj-batch-sel');
           const previewEl = modalEl.querySelector('#adj-preview');
@@ -563,15 +654,22 @@
           function refreshBatchesAndPreview() {
             const itemId = Number(itemSel.value);
             const item = state.items.find((i) => Number(i.ItemID) === itemId);
+            const isPc = kb.isPieceUnit(item);
+            const uLabel = kb.unitShort(item);
+            magLbl.innerHTML = `Magnitude (${uLabel}) <span class="req">*</span>`;
+            magInp.step = isPc ? '1' : '0.001';
+            magInp.min = isPc ? '1' : '0.001';
+            magInp.placeholder = isPc ? 'e.g. 5' : '0.000';
+
             const matchingBatches = state.batches.filter((b) => Number(b.ItemID) === itemId && Number(b.RemainingKg) > 0);
             const prevVal = batchSel.value;
             batchSel.innerHTML = `<option value="">Auto-select active FIFO batch</option>` + matchingBatches.map((b, i) => `
               <option value="${b.BatchID}" ${String(b.BatchID) === prevVal ? 'selected' : ''}>
-                ${i === 0 ? '[#1 Oldest] ' : ''}${kb.esc(b.BatchNo)} (Rem: ${kb.fmtKg(b.RemainingKg)} · ${kb.fmtDate(b.DateRecorded)})
+                ${i === 0 ? '[#1 Oldest] ' : ''}${kb.esc(b.BatchNo)} (Rem: ${kb.fmtQty(b.RemainingKg, item)} · ${kb.fmtDate(b.DateRecorded)})
               </option>
             `).join('');
 
-            const curStock = Number(item?.StockKg || 0);
+            const curStock = itemStock(item);
             const dir = Number(dirSel.value);
             const mag = parseFloat(magInp.value) || 0;
             const delta = dir * mag;
@@ -587,23 +685,23 @@
               <div class="balance-preview-box">
                 <div class="balance-preview-col">
                   <div class="balance-preview-label">Current Stock</div>
-                  <div class="balance-preview-value num">${kb.fmtKg(curStock)}</div>
-                  <div class="balance-preview-sub">${kb.esc(item?.ItemCode || '')}</div>
+                  <div class="balance-preview-value num">${kb.fmtQty(curStock, item)}</div>
+                  <div class="balance-preview-sub">${kb.esc(item?.ItemCode || '')} · ${kb.getBillingUnit(item)}</div>
                 </div>
                 <div class="balance-preview-col">
                   <div class="balance-preview-label">${delta >= 0 ? 'Stock Addition' : 'Stock Deduction'}</div>
-                  <div class="balance-preview-value num ${delta >= 0 ? 'is-credit' : 'is-danger'}">${delta >= 0 ? '+' : ''}${kb.fmtKg(delta)}</div>
+                  <div class="balance-preview-value num ${delta >= 0 ? 'is-credit' : 'is-danger'}">${delta >= 0 ? '+' : '-'}${kb.fmtQty(Math.abs(delta), item)}</div>
                   <div class="balance-preview-sub">${selectedBatch ? kb.esc(selectedBatch.BatchNo) : 'FIFO Auto-Batch'}</div>
                 </div>
                 <div class="balance-preview-col is-highlight">
                   <div class="balance-preview-label">Projected New Stock</div>
-                  <div class="balance-preview-value num ${negErr ? 'is-danger' : ''}">${kb.fmtKg(Math.max(0, nextStock))}</div>
+                  <div class="balance-preview-value num ${negErr ? 'is-danger' : ''}">${kb.fmtQty(Math.max(0, nextStock), item)}</div>
                   <div class="balance-preview-sub">
                     ${batchShort
-                      ? `Exceeds batch rem (${kb.fmtKg(selectedBatch.RemainingKg)})`
+                      ? `Exceeds batch rem (${kb.fmtQty(selectedBatch.RemainingKg, item)})`
                       : nextStock < 0
-                        ? 'Cannot drop below 0.000 kg'
-                        : nextStock <= Number(item?.ReorderLevelKg || 0)
+                        ? `Cannot drop below 0 ${uLabel}`
+                        : nextStock <= itemReorder(item)
                           ? 'At/below reorder level'
                           : 'Healthy stock'}
                   </div>
@@ -632,15 +730,16 @@
               kb.toast('Adjustment quantity must be non-zero.', 'warning');
               return;
             }
+            const item = state.items.find((i) => Number(i.ItemID) === Number(itemSel.value));
             saveBtn.disabled = true;
             try {
               await kb.api('POST', '/inventory/adjust', {
                 itemId: Number(itemSel.value),
                 batchId: batchSel.value ? Number(batchSel.value) : null,
-                quantityKg: Number(signedQty.toFixed(3)),
+                quantity: Number(signedQty.toFixed(3)),
                 reason
               });
-              kb.toast(`Stock adjustment (${signedQty > 0 ? '+' : ''}${kb.fmtKg(signedQty)}) recorded.`, 'success');
+              kb.toast(`Stock adjustment (${signedQty > 0 ? '+' : '-'}${kb.fmtQty(Math.abs(signedQty), item)}) recorded.`, 'success');
               if (typeof kb.refreshNotifications === 'function') kb.refreshNotifications();
               kb.closeModal();
               state.tab = 'movements';
@@ -655,8 +754,10 @@
     }
 
     function openReleaseModal(order) {
-      const items = order.items || [];
-      const hasZeroStockItem = items.some((it) => Number(it.StockKg || 0) <= 0);
+      const allItems = order.items || [];
+      const items = allItems.filter((it) => Number(it.RemainingQty ?? it.OrderedQty ?? 0) > 0.0005);
+      const hasKgItem = items.some((it) => !kb.isPieceUnit(it));
+      const allZeroStock = items.length === 0 || items.every((it) => itemStock(it) <= 0);
       let relScalePort = null;
       let relScaleReader = null;
       let relScaleConnected = false;
@@ -680,35 +781,40 @@
         <div class="info-callout" style="margin-bottom:14px;">
           <div class="info-callout-icon">&#9881;</div>
           <div class="info-callout-body">
-            <div class="info-callout-title">FIFO Warehouse Release (REQ014 &bull; sp_DeductStockFIFO)</div>
-            Submitting this release calls <code>dbo.sp_DeductStockFIFO</code> atomically for each item (oldest active <code>StockBatch</code> first) and advances <strong>${kb.esc(order.OrderNo)}</strong> to <strong>Released</strong> for Billing verification.
+            <div class="info-callout-title">FIFO Warehouse Release &amp; Partial Delivery Support (REQ014 · V15)</div>
+            Submitting this Delivery Receipt calls <code>dbo.sp_DeductStockFIFO</code> atomically for the released quantities below. You may dispatch a <strong>partial delivery</strong> (enter less than remaining or set 0 to omit a line from this DR) — additional follow-up DRs can be submitted later.
           </div>
         </div>
 
-        <div class="form-grid-2 mb-3">
+        <div class="form-grid-3 mb-3">
           <div class="form-group">
             <label>Order &amp; Customer</label>
-            <input type="text" class="form-control" readonly value="${kb.esc(order.OrderNo)} — ${kb.esc(order.CustomerName)} (${kb.esc(order.FulfillmentType)})" />
+            <input type="text" class="form-control" readonly value="${kb.esc(order.OrderNo)} — ${kb.esc(order.CustomerName)}" />
           </div>
           <div class="form-group">
             <label for="rel-dr-no">Delivery Receipt No. (DR No.)</label>
             <input type="text" id="rel-dr-no" class="form-control num" maxlength="20" placeholder="e.g. DR-2026-0010" />
           </div>
+          <div class="form-group">
+            <label for="rel-dr-date">DR Date (Sets Due Date · V16)</label>
+            <input type="date" id="rel-dr-date" class="form-control num" value="${kb.todayISO()}" />
+          </div>
         </div>
 
         <div class="scale-panel mb-3">
           <div class="scale-panel-header">
-            <div class="scale-panel-title">Warehouse Scale Weighing Panel</div>
-            <div id="rel-scale-status" class="scale-status-pill">Manual Entry Ready — Select an item or click Simulate Scale Read</div>
+            <div class="scale-panel-title">${hasKgItem ? 'Warehouse Scale & Quantity Capture Panel' : 'Warehouse Quantity Capture Panel (Piece-Billed Items · Optional Scale)'}</div>
+            <div id="rel-scale-status" class="scale-status-pill">Manual Entry Ready — Enter qty (${hasKgItem ? 'pcs / kg' : 'pcs'}) or click Simulate</div>
           </div>
           <div class="scale-panel-help">
-            Enter weight manually in kg (primary — REQ075), connect a physical USB/RS-232 digital scale via Web Serial API, or click <strong>Simulate Scale Read</strong> to demo live scale capture without hardware.
+            Enter actual dispatched pieces (<code>pcs</code>) or weighed kilograms (<code>kg</code>). Digital USB/RS-232 Web Serial scale capture is available for <strong>Kg</strong> bulk/scrap lines (or optional weight checks).
           </div>
           <div class="scale-panel-actions">
-            <select id="rel-scale-target" class="form-control" style="width:auto;min-width:210px;padding:6px 10px;font-size:12.5px;">
-              ${items.map((it) => `
-                <option value="${it.OrderItemID}">Target: ${kb.esc(it.ItemCode)} (Ordered ${kb.fmtKg(it.OrderedKg)})</option>
-              `).join('')}
+            <select id="rel-scale-target" class="form-control" style="width:auto;min-width:230px;padding:6px 10px;font-size:12.5px;">
+              ${items.map((it) => {
+                const rem = Number(it.RemainingQty ?? it.OrderedQty ?? 0);
+                return `<option value="${it.OrderItemID}">[${kb.getBillingUnit(it)}] ${kb.esc(it.ItemCode)} (Rem ${kb.fmtQty(rem, it)})</option>`;
+              }).join('')}
             </select>
             <button type="button" class="btn btn-sm btn-outline" id="btn-rel-serial">Connect USB Scale (Web Serial)</button>
             <button type="button" class="btn btn-sm btn-primary" id="btn-rel-sim-scale">Simulate Scale Read</button>
@@ -721,38 +827,48 @@
             <thead>
               <tr>
                 <th>Steel Item</th>
-                <th class="text-right">Ordered Kg</th>
+                <th>Unit</th>
+                <th class="text-right">Remaining / Ordered</th>
                 <th class="text-right">Available FIFO Stock</th>
-                <th class="text-right" style="width:240px;">Actual Reported Kg (Scale)</th>
-                <th>vs. Ordered</th>
+                <th class="text-right" style="width:235px;">Dispatch Qty (0 = skip)</th>
+                <th>vs. Remaining</th>
               </tr>
             </thead>
             <tbody id="rel-modal-tbody">
               ${items.map((it) => {
-                const avail = Number(it.StockKg || 0);
-                const ordered = Number(it.OrderedKg || 0);
-                const short = avail < ordered;
-                const initVal = avail > 0 ? Math.min(ordered, avail) : 0;
-                const diff = Number((initVal - ordered).toFixed(3));
+                const isPc = kb.isPieceUnit(it);
+                const avail = itemStock(it);
+                const ordered = Number(it.OrderedQty ?? it.OrderedKg ?? 0);
+                const remaining = Number(it.RemainingQty ?? ordered);
+                const short = avail < remaining;
+                const maxDispatch = Math.min(remaining, avail);
+                const initVal = avail > 0 ? maxDispatch : 0;
+                const diff = Number((initVal - remaining).toFixed(3));
                 const varBadge = avail <= 0
                   ? '<span class="badge badge-danger">Out of Stock</span>'
                   : Math.abs(diff) < 0.0005
-                    ? '<span class="variance-badge is-match">Exact Match &#10003;</span>'
-                    : `<span class="variance-badge is-mismatch">${diff > 0 ? '+' : ''}${kb.fmtNum(diff, 3)} kg</span>`;
+                    ? '<span class="variance-badge is-match">Full Dispatch &#10003;</span>'
+                    : `<span class="badge badge-warning">Partial (${kb.fmtQty(initVal, it)} of ${kb.fmtQty(remaining, it)})</span>`;
                 return `
-                  <tr data-oi-id="${it.OrderItemID}" data-code="${kb.esc(it.ItemCode)}" data-ordered="${ordered}" data-avail="${avail}">
+                  <tr data-oi-id="${it.OrderItemID}" data-code="${kb.esc(it.ItemCode)}" data-unit="${kb.getBillingUnit(it)}" data-ordered="${ordered}" data-remaining="${remaining}" data-avail="${avail}">
                     <td>
                       <div class="font-semibold text-navy">${kb.esc(it.ItemCode)} — ${kb.esc(it.ItemName)}</div>
                       <div class="text-xs text-muted">${kb.esc(formatSpecs(it))}</div>
-                      ${short ? `<span class="badge badge-danger" style="font-size:10px;margin-top:3px;">${avail <= 0 ? 'Out of Stock — Stock In Required' : 'Insufficient Stock for Full Order'}</span>` : ''}
+                      ${short ? `<span class="badge badge-warning" style="font-size:10px;margin-top:3px;">${avail <= 0 ? 'Out of Stock — Stock In Required' : 'Partial Dispatch Available'}</span>` : ''}
                     </td>
-                    <td class="num text-right font-semibold">${kb.fmtKg(ordered)}</td>
-                    <td class="num text-right" style="color:${short ? '#DC2626' : '#0F766E'};font-weight:600;">${kb.fmtKg(avail)}</td>
+                    <td>${kb.unitBadge(it)}</td>
+                    <td class="num text-right">
+                      <div class="font-semibold">${kb.fmtQty(remaining, it)}</div>
+                      ${Number(it.ReleasedQty || 0) > 0 ? `<div class="text-xs text-muted">of ${kb.fmtQty(ordered, it)} (${kb.fmtQty(it.ReleasedQty, it)} sent)</div>` : ''}
+                    </td>
+                    <td class="num text-right" style="color:${short ? '#DC2626' : '#0F766E'};font-weight:600;">${kb.fmtQty(avail, it)}</td>
                     <td>
                       <div class="flex gap-1">
-                        <input type="number" class="form-control num rel-reported-inp" step="0.001" min="0.001" max="${avail}"
-                          value="${initVal.toFixed(3)}" style="text-align:right;font-weight:700;" ${avail <= 0 ? 'disabled' : ''} />
-                        <button type="button" class="btn btn-xs btn-secondary rel-sim-scale" title="Simulate digital scale reading for this item" ${avail <= 0 ? 'disabled' : ''}>Simulate</button>
+                        <input type="number" class="form-control num rel-reported-inp"
+                          step="${isPc ? '1' : '0.001'}" min="0" max="${maxDispatch}"
+                          value="${isPc ? Math.round(initVal) : initVal.toFixed(3)}"
+                          style="text-align:right;font-weight:700;" ${avail <= 0 ? 'disabled' : ''} />
+                        <button type="button" class="btn btn-xs btn-secondary rel-sim-scale" title="Simulate capture for this item" ${avail <= 0 ? 'disabled' : ''}>Sim</button>
                       </div>
                     </td>
                     <td class="rel-var-cell">${varBadge}</td>
@@ -765,15 +881,16 @@
       `;
 
       kb.openModal({
-        title: `Submit Warehouse Release — ${order.OrderNo}`,
+        title: `Submit Warehouse Release — ${order.OrderNo}${order.isPartialFollowUp ? ' (Follow-Up Partial DR)' : ''}`,
         size: 'xl',
         bodyHtml,
         footerHtml: `
           <button class="btn btn-secondary" id="btn-rel-cancel">Cancel</button>
-          <button class="btn btn-primary" id="btn-confirm-release" ${hasZeroStockItem ? 'disabled' : ''}>Submit Release &amp; Deduct FIFO</button>
+          <button class="btn btn-primary" id="btn-confirm-release" ${allZeroStock ? 'disabled' : ''}>Submit Release &amp; Deduct FIFO</button>
         `,
         onMount: (modalEl) => {
           const drInp = modalEl.querySelector('#rel-dr-no');
+          const drDateInp = modalEl.querySelector('#rel-dr-date');
           const tbody = modalEl.querySelector('#rel-modal-tbody');
           const targetSel = modalEl.querySelector('#rel-scale-target');
           const statusPill = modalEl.querySelector('#rel-scale-status');
@@ -789,8 +906,9 @@
           }
 
           function updateRowVariance(tr) {
-            const ordered = Number(tr.dataset.ordered || 0);
+            const remaining = Number(tr.dataset.remaining || 0);
             const avail = Number(tr.dataset.avail || 0);
+            const unit = tr.dataset.unit || 'Kg';
             const inp = tr.querySelector('.rel-reported-inp');
             const varCell = tr.querySelector('.rel-var-cell');
             if (!varCell) return;
@@ -799,26 +917,36 @@
               varCell.innerHTML = '<span class="badge badge-danger">Out of Stock</span>';
               return;
             }
-            if (!(val > 0)) {
-              varCell.innerHTML = '<span class="badge badge-neutral">Enter kg</span>';
+            if (Number.isNaN(val) || val === 0) {
+              varCell.innerHTML = '<span class="badge badge-neutral">Omitted (0)</span>';
+              return;
+            }
+            if (val < 0) {
+              varCell.innerHTML = '<span class="badge badge-danger">Invalid</span>';
               return;
             }
             if (val > avail + 0.0005) {
               varCell.innerHTML = '<span class="badge badge-danger">Exceeds Stock</span>';
               return;
             }
-            const diff = Number((val - ordered).toFixed(3));
+            if (val > remaining + 0.001) {
+              varCell.innerHTML = '<span class="badge badge-danger">Exceeds Remaining</span>';
+              return;
+            }
+            const diff = Number((val - remaining).toFixed(3));
             if (Math.abs(diff) < 0.0005) {
-              varCell.innerHTML = '<span class="variance-badge is-match">Exact Match &#10003;</span>';
+              varCell.innerHTML = '<span class="variance-badge is-match">Full Dispatch &#10003;</span>';
             } else {
-              varCell.innerHTML = `<span class="variance-badge is-mismatch">${diff > 0 ? '+' : ''}${kb.fmtNum(diff, 3)} kg &#9888;</span>`;
+              varCell.innerHTML = `<span class="badge badge-warning">Partial (${kb.fmtQty(val, unit)} of ${kb.fmtQty(remaining, unit)})</span>`;
             }
           }
 
           function simulateForRow(tr) {
             if (!tr) return;
             const avail = Number(tr.dataset.avail || 0);
-            const ordered = Number(tr.dataset.ordered || 0);
+            const remaining = Number(tr.dataset.remaining || 0);
+            const unit = tr.dataset.unit || 'Kg';
+            const isPc = unit === 'Piece';
             const code = tr.dataset.code || 'Steel Item';
             const inp = tr.querySelector('.rel-reported-inp');
             if (avail <= 0) {
@@ -826,20 +954,24 @@
               return;
             }
             if (targetSel) targetSel.value = tr.dataset.oiId;
-            // Realistic scale capture near OrderedKg (±0.8% variance, occasionally exact)
-            const base = Math.min(ordered, avail);
-            const offsetFactor = Math.random() < 0.25 ? 0 : (Math.random() - 0.5) * 0.016;
-            const jitter = Number((base * (1 + offsetFactor)).toFixed(3));
-            const val = Math.max(0.001, Math.min(avail, jitter));
-            inp.value = val.toFixed(3);
+            const cap = Math.min(remaining, avail);
+            let val;
+            if (isPc) {
+              val = Math.max(1, Math.min(Math.floor(cap), Math.round(cap)));
+              inp.value = String(val);
+            } else {
+              const offsetFactor = Math.random() < 0.3 ? 0 : -(Math.random() * 0.02);
+              const jitter = Number((cap * (1 + offsetFactor)).toFixed(3));
+              val = Math.max(0.001, Math.min(cap, jitter));
+              inp.value = val.toFixed(3);
+            }
             triggerPulse(inp);
             updateRowVariance(tr);
 
-            const diff = Number((val - ordered).toFixed(3));
-            const diffNote = Math.abs(diff) < 0.0005 ? 'Exact Match with Ordered' : `${diff > 0 ? '+' : ''}${diff.toFixed(3)} kg vs Ordered`;
-            setRelScaleStatus(`Simulated Scale Reading (${code}): ${val.toFixed(3)} kg — ${diffNote}`, 'is-simulated');
+            const labelQty = kb.fmtQty(val, unit);
+            setRelScaleStatus(`Simulated Capture (${code}): ${labelQty}`, 'is-simulated');
             triggerPulse(statusPill);
-            kb.toast(`Simulated scale reading for ${code}: ${kb.fmtKg(val)} (${diffNote}).`, 'success');
+            kb.toast(`Simulated capture for ${code}: ${labelQty}.`, 'success');
           }
 
           cancelBtn.addEventListener('click', async () => {
@@ -863,12 +995,12 @@
               await disconnectRelScale();
               serialBtn.className = 'btn btn-sm btn-outline';
               serialBtn.textContent = 'Connect USB Scale (Web Serial)';
-              setRelScaleStatus('USB Scale disconnected — Manual entry or Simulate Scale Read ready', '');
+              setRelScaleStatus('USB Scale disconnected — Manual entry or Simulate ready', '');
               kb.toast('USB scale disconnected.', 'info');
               return;
             }
             if (typeof navigator === 'undefined' || !('serial' in navigator)) {
-              setRelScaleStatus('Web Serial requires Chrome/Edge over localhost or HTTPS — Use Manual Entry or Simulate Scale Read', 'is-warning');
+              setRelScaleStatus('Web Serial requires Chrome/Edge over localhost or HTTPS — Use Manual Entry or Simulate', 'is-warning');
               const fbEl = modalEl.querySelector('#rel-serial-fallback');
               if (fbEl) {
                 fbEl.style.display = 'block';
@@ -876,9 +1008,9 @@
                   <div class="info-callout callout-amber" style="margin:0;align-items:center;justify-content:space-between;flex-wrap:wrap;">
                     <div class="info-callout-body" style="flex:1;min-width:240px;">
                       <div class="info-callout-title">Web Serial Unavailable in This Browser / Connection</div>
-                      Physical USB scales require Chrome or Edge over <code>localhost</code> or <code>HTTPS</code>. Enter kg manually or use demo mode:
+                      Physical USB scales require Chrome or Edge over <code>localhost</code> or <code>HTTPS</code>. Enter qty manually or use demo mode:
                     </div>
-                    <button type="button" class="btn btn-sm btn-primary" id="btn-rel-fallback-sim">Use Simulate Scale Read</button>
+                    <button type="button" class="btn btn-sm btn-primary" id="btn-rel-fallback-sim">Use Simulate Read</button>
                   </div>
                 `;
                 fbEl.querySelector('#btn-rel-fallback-sim').addEventListener('click', () => {
@@ -886,7 +1018,7 @@
                   topSimBtn.click();
                 });
               }
-              kb.toast("Web Serial API requires Chrome or Edge over localhost/HTTPS. Click 'Simulate Scale Read' to demo scale capture without hardware.", 'info');
+              kb.toast("Web Serial API requires Chrome or Edge over localhost/HTTPS. Click 'Simulate Scale Read' to demo capture.", 'info');
               return;
             }
             try {
@@ -917,17 +1049,18 @@
                     for (const line of parts) {
                       const m = line.match(/([0-9]+(?:\.[0-9]+)?)/);
                       if (m) {
-                        const kg = parseFloat(m[1]);
-                        if (kg > 0) {
+                        const val = parseFloat(m[1]);
+                        if (val > 0) {
                           const tId = targetSel ? targetSel.value : '';
                           const row = tbody.querySelector(`tr[data-oi-id="${tId}"]`) || tbody.querySelector('tr');
                           if (row) {
                             const inp = row.querySelector('.rel-reported-inp');
                             if (inp && !inp.disabled) {
-                              inp.value = kg.toFixed(3);
+                              const unit = row.dataset.unit || 'Kg';
+                              inp.value = unit === 'Piece' ? String(Math.round(val)) : val.toFixed(3);
                               triggerPulse(inp);
                               updateRowVariance(row);
-                              setRelScaleStatus(`Live USB Scale Reading (${row.dataset.code}): ${kg.toFixed(3)} kg`, 'is-connected');
+                              setRelScaleStatus(`Live USB Scale Reading (${row.dataset.code}): ${kb.fmtQty(val, unit)}`, 'is-connected');
                               triggerPulse(statusPill);
                             }
                           }
@@ -940,11 +1073,11 @@
             } catch (err) {
               const errName = err?.name || '';
               if (errName === 'NotFoundError' || errName === 'AbortError') {
-                setRelScaleStatus('No physical USB scale selected — Manual entry or Simulate Scale Read ready', 'is-warning');
-                kb.toast("No physical USB weighing scale detected/selected. You can type the weight manually or click 'Simulate Scale Read' for defense demo mode.", 'info');
+                setRelScaleStatus('No physical USB scale selected — Manual entry or Simulate ready', 'is-warning');
+                kb.toast("No physical USB weighing scale detected/selected. Type qty manually or click 'Simulate Scale Read'.", 'info');
               } else {
-                setRelScaleStatus('USB scale port unavailable — Use Manual Entry or Simulate Scale Read', 'is-warning');
-                kb.toast("Could not open USB serial port. Use manual kg entry or click 'Simulate Scale Read'.", 'warning');
+                setRelScaleStatus('USB scale port unavailable — Use Manual Entry or Simulate', 'is-warning');
+                kb.toast("Could not open USB serial port. Use manual entry or click 'Simulate Scale Read'.", 'warning');
               }
             }
           });
@@ -974,16 +1107,30 @@
             for (const tr of rows) {
               const orderItemId = Number(tr.dataset.oiId);
               const avail = Number(tr.dataset.avail);
-              const reportedKg = Number(tr.querySelector('.rel-reported-inp').value);
-              if (!(reportedKg > 0)) {
-                kb.toast('All items must have a positive Reported Kg.', 'warning');
+              const remaining = Number(tr.dataset.remaining);
+              const unit = tr.dataset.unit || 'Kg';
+              const inp = tr.querySelector('.rel-reported-inp');
+              if (inp.disabled) continue;
+              const reportedQty = Number(inp.value);
+              if (!reportedQty || reportedQty === 0) continue; // omitted in this partial DR
+              if (reportedQty < 0) {
+                kb.toast('Dispatch quantities cannot be negative.', 'warning');
                 return;
               }
-              if (reportedKg > avail + 0.0005) {
-                kb.toast(`Reported Kg (${kb.fmtKg(reportedKg)}) exceeds available FIFO stock (${kb.fmtKg(avail)}).`, 'error');
+              if (reportedQty > avail + 0.0005) {
+                kb.toast(`Dispatch qty (${kb.fmtQty(reportedQty, unit)}) exceeds available FIFO stock (${kb.fmtQty(avail, unit)}).`, 'error');
                 return;
               }
-              releaseItems.push({ orderItemId, reportedKg });
+              if (reportedQty > remaining + 0.001) {
+                kb.toast(`Dispatch qty (${kb.fmtQty(reportedQty, unit)}) exceeds remaining order qty (${kb.fmtQty(remaining, unit)}).`, 'error');
+                return;
+              }
+              releaseItems.push({ orderItemId, reportedQty });
+            }
+
+            if (!releaseItems.length) {
+              kb.toast('Enter a positive dispatch quantity for at least one line item.', 'warning');
+              return;
             }
 
             submitBtn.disabled = true;
@@ -991,6 +1138,7 @@
               const res = await kb.api('POST', '/releases', {
                 orderId: order.OrderID,
                 deliveryReceiptNo: drInp.value.trim() || null,
+                releaseDate: drDateInp?.value || undefined,
                 items: releaseItems
               });
               await disconnectRelScale();
@@ -1004,9 +1152,11 @@
               if (consumed.length) {
                 const traceRows = [];
                 consumed.forEach((entry) => {
+                  const unit = entry.billingUnit || entry.BillingUnit || 'Kg';
                   if (Array.isArray(entry.batches)) {
                     entry.batches.forEach((b) => traceRows.push({
                       item: entry.itemCode || entry.ItemCode || `Item #${entry.itemId || ''}`,
+                      unit,
                       batchNo: b.BatchNo,
                       deducted: b.DeductedKg,
                       remaining: b.NewRemainingKg
@@ -1014,6 +1164,7 @@
                   } else if (entry.BatchNo) {
                     traceRows.push({
                       item: entry.ItemCode || `OrderItem #${entry.OrderItemID || ''}`,
+                      unit,
                       batchNo: entry.BatchNo,
                       deducted: entry.DeductedKg ?? entry.ReportedKg,
                       remaining: entry.NewRemainingKg
@@ -1029,19 +1180,19 @@
                         <div class="info-callout-icon">&#10003;</div>
                         <div class="info-callout-body">
                           <div class="info-callout-title">sp_DeductStockFIFO Completed</div>
-                          Oldest active batches were deducted in strict FIFO order. Order <strong>${kb.esc(order.OrderNo)}</strong> is now ready for Billing Quantity Verification.
+                          Oldest active batches were deducted in strict FIFO order. DR <strong>${kb.esc(res.release?.DeliveryReceiptNo || order.OrderNo)}</strong> is now ready for Billing Quantity Verification.
                         </div>
                       </div>
                       <div class="table-wrap">
                         <table class="data-table">
-                          <thead><tr><th>Item</th><th>Batch No</th><th class="text-right">Deducted Kg</th><th class="text-right">New Remaining</th></tr></thead>
+                          <thead><tr><th>Item</th><th>Batch No</th><th class="text-right">Deducted</th><th class="text-right">New Remaining</th></tr></thead>
                           <tbody>
                             ${traceRows.map((r) => `
                               <tr>
                                 <td class="font-semibold">${kb.esc(r.item)}</td>
                                 <td class="num font-bold text-navy">${kb.esc(r.batchNo)}</td>
-                                <td class="num text-right text-danger font-semibold">-${kb.fmtKg(r.deducted)}</td>
-                                <td class="num text-right">${r.remaining != null ? kb.fmtKg(r.remaining) : '—'}</td>
+                                <td class="num text-right text-danger font-semibold">-${kb.fmtQty(r.deducted, r.unit)}</td>
+                                <td class="num text-right">${r.remaining != null ? kb.fmtQty(r.remaining, r.unit) : '—'}</td>
                               </tr>
                             `).join('')}
                           </tbody>
@@ -1075,6 +1226,11 @@
                   <option value="${c.CategoryID}" ${String(state.itemCategoryFilter) === String(c.CategoryID) ? 'selected' : ''}>${kb.esc(c.CategoryName)}</option>
                 `).join('')}
               </select>
+              <div class="filter-pills" id="inv-unit-pills">
+                ${['all', 'Piece', 'Kg'].map((u) => `
+                  <button type="button" class="pill-btn ${state.itemUnitFilter === u ? 'active' : ''}" data-unit="${u}">${u === 'all' ? 'All Units' : u}</button>
+                `).join('')}
+              </div>
               <label class="checkbox-row" style="font-size:12.5px;">
                 <input type="checkbox" id="inv-lowstock-only" ${state.lowStockOnly ? 'checked' : ''} />
                 <span>Low Stock Only</span>
@@ -1094,12 +1250,13 @@
                 <thead>
                   <tr>
                     <th>Steel Item</th>
+                    <th>Unit</th>
                     <th>Category</th>
-                    <th>Specifications</th>
-                    <th class="text-right">Price / kg</th>
-                    <th class="text-right">Stock (kg)</th>
+                    <th>Mayer Steel Specs</th>
+                    <th class="text-right">Unit Price (VAT-Inc)</th>
+                    <th class="text-right">Stock Qty</th>
                     <th class="text-right">Reorder Level</th>
-                    <th>Stock Status</th>
+                    <th>Status</th>
                     ${isWarehouse ? '<th class="text-right">Actions</th>' : ''}
                   </tr>
                 </thead>
@@ -1117,15 +1274,19 @@
         const q = state.itemSearch.trim().toLowerCase();
         const filtered = state.items.filter((it) => {
           if (state.itemCategoryFilter !== 'all' && Number(it.CategoryID) !== Number(state.itemCategoryFilter)) return false;
-          if (state.lowStockOnly && !(Number(it.StockKg) <= Number(it.ReorderLevelKg))) return false;
-          if (q && !`${it.ItemCode} ${it.ItemName} ${it.CategoryName || ''}`.toLowerCase().includes(q)) return false;
+          if (state.itemUnitFilter !== 'all' && kb.getBillingUnit(it) !== state.itemUnitFilter) return false;
+          if (state.lowStockOnly && !(itemStock(it) <= itemReorder(it))) return false;
+          if (q && !`${it.ItemCode} ${it.ItemName} ${it.CategoryName || ''} ${it.NominalSize || ''} ${it.ScheduleGauge || ''}`.toLowerCase().includes(q)) return false;
           return true;
         });
 
         countEl.textContent = `${filtered.length} of ${state.items.length} SKU(s)`;
 
         tbody.innerHTML = filtered.length ? filtered.map((it) => {
-          const isLow = Boolean(it.IsActive) && Number(it.StockKg) <= Number(it.ReorderLevelKg);
+          const stk = itemStock(it);
+          const reo = itemReorder(it);
+          const prc = itemPrice(it);
+          const isLow = Boolean(it.IsActive) && stk <= reo;
           const isHl = highlightId && Number(it.ItemID) === highlightId;
           return `
             <tr class="${isHl ? 'row-highlight' : (isLow ? 'row-low-stock' : '')}" data-id="${it.ItemID}">
@@ -1133,11 +1294,12 @@
                 <div class="font-bold text-navy">${kb.esc(it.ItemCode)}</div>
                 <div class="text-sm">${kb.esc(it.ItemName)}</div>
               </td>
+              <td>${kb.unitBadge(it)}</td>
               <td><span class="badge badge-neutral">${kb.esc(it.CategoryName || '')}</span></td>
               <td class="text-xs text-muted">${kb.esc(formatSpecs(it))}</td>
-              <td class="num text-right">${it.PricePerKg != null ? kb.fmtPeso(it.PricePerKg) : '<span class="text-muted">Unpriced</span>'}</td>
-              <td class="num text-right font-bold" style="color:${isLow ? '#DC2626' : '#1B365D'};">${kb.fmtKg(it.StockKg)}</td>
-              <td class="num text-right text-muted">${kb.fmtKg(it.ReorderLevelKg)}</td>
+              <td class="num text-right">${prc != null ? kb.fmtUnitPrice(prc, it) : '<span class="text-muted">Unpriced</span>'}</td>
+              <td class="num text-right font-bold" style="color:${isLow ? '#DC2626' : '#1B365D'};">${kb.fmtQty(stk, it)}</td>
+              <td class="num text-right text-muted">${kb.fmtQty(reo, it)}</td>
               <td>
                 ${!it.IsActive ? kb.statusBadge('Inactive') : isLow ? kb.statusBadge('Low Stock') : kb.statusBadge('In Stock')}
               </td>
@@ -1151,7 +1313,7 @@
               ` : ''}
             </tr>
           `;
-        }).join('') : `<tr><td colspan="${isWarehouse ? 8 : 7}"><div class="empty-state">No steel items match your filter.</div></td></tr>`;
+        }).join('') : `<tr><td colspan="${isWarehouse ? 9 : 8}"><div class="empty-state">No steel items match your filter.</div></td></tr>`;
       }
 
       tabBody.querySelector('#inv-item-search').addEventListener('input', (e) => {
@@ -1160,6 +1322,13 @@
       });
       tabBody.querySelector('#inv-cat-filter').addEventListener('change', (e) => {
         state.itemCategoryFilter = e.target.value;
+        renderItemRows();
+      });
+      tabBody.querySelector('#inv-unit-pills').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-unit]');
+        if (!btn) return;
+        state.itemUnitFilter = btn.dataset.unit;
+        tabBody.querySelectorAll('#inv-unit-pills .pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
         renderItemRows();
       });
       tabBody.querySelector('#inv-lowstock-only').addEventListener('change', (e) => {
@@ -1265,13 +1434,14 @@
                         <td class="num font-bold text-navy">${kb.esc(b.BatchNo)}</td>
                         <td>
                           <div class="font-semibold">${kb.esc(b.ItemCode || '')} — ${kb.esc(b.ItemName || '')}</div>
+                          <div class="mt-1">${kb.unitBadge(b)}</div>
                         </td>
                         <td>${kb.statusBadge(b.SourceType)}</td>
                         <td class="num text-xs">${kb.fmtDateTime(b.DateRecorded)}</td>
                         <td>
                           <div class="flex justify-between text-xs num mb-1">
-                            <strong>${kb.fmtKg(rem)}</strong>
-                            <span class="text-muted">of ${kb.fmtKg(qty)} (${pct}%)</span>
+                            <strong>${kb.fmtQty(rem, b)}</strong>
+                            <span class="text-muted">of ${kb.fmtQty(qty, b)} (${pct}%)</span>
                           </div>
                           <div class="progress-bar">
                             <div class="progress-fill ${fillCls}" style="width:${pct}%;"></div>
@@ -1315,7 +1485,10 @@
 
       tabBody.innerHTML = state.pendingOrders.map((ord) => {
         const items = ord.items || [];
-        const allInStock = items.every((i) => Number(i.StockKg || 0) >= Number(i.OrderedKg || 0));
+        const remItems = items.filter((i) => Number(i.RemainingQty ?? i.OrderedQty ?? 0) > 0.0005);
+        const allInStock = ord.allInStock !== undefined
+          ? Boolean(ord.allInStock)
+          : remItems.every((i) => itemStock(i) >= Number(i.RemainingQty ?? i.OrderedQty ?? 0));
         return `
           <div class="card" style="border-left:4px solid ${allInStock ? '#0F766E' : '#D97706'};">
             <div class="card-header">
@@ -1324,6 +1497,7 @@
                   <span class="card-title num">${kb.esc(ord.OrderNo)}</span>
                   <span>&mdash; ${kb.esc(ord.CustomerName)}</span>
                   <span class="badge badge-neutral">${kb.esc(ord.FulfillmentType)}</span>
+                  ${ord.isPartialFollowUp ? `<span class="badge badge-copper">Partial Follow-Up (${ord.ExistingReleaseCount} DR sent)</span>` : ''}
                   ${allInStock
                     ? '<span class="badge badge-success">Stock Sufficient</span>'
                     : '<span class="badge badge-warning">Partial / Requires Production</span>'}
@@ -1331,7 +1505,7 @@
                 <div class="card-subtitle">Order Date: <span class="num">${kb.fmtDate(ord.OrderDate)}</span></div>
               </div>
               <button class="btn btn-primary btn-open-release" data-order-id="${ord.OrderID}">
-                Weigh &amp; Submit Release (FIFO)
+                ${ord.isPartialFollowUp ? 'Submit Follow-Up Release (DR)' : 'Dispatch & Submit Release (FIFO)'}
               </button>
             </div>
             <div class="card-body no-pad">
@@ -1340,22 +1514,29 @@
                   <thead>
                     <tr>
                       <th>Steel Item</th>
+                      <th>Unit</th>
                       <th>Specifications</th>
-                      <th class="text-right">Ordered Kg</th>
+                      <th class="text-right">Ordered</th>
+                      <th class="text-right">Remaining</th>
                       <th class="text-right">Available FIFO Stock</th>
                       <th>Availability</th>
                     </tr>
                   </thead>
                   <tbody>
                     ${items.map((it) => {
-                      const ok = Number(it.StockKg || 0) >= Number(it.OrderedKg || 0);
+                      const ordered = Number(it.OrderedQty ?? it.OrderedKg ?? 0);
+                      const remaining = Number(it.RemainingQty ?? ordered);
+                      const avail = itemStock(it);
+                      const ok = avail >= remaining;
                       return `
                         <tr>
                           <td class="font-semibold">${kb.esc(it.ItemCode)} — ${kb.esc(it.ItemName)}</td>
+                          <td>${kb.unitBadge(it)}</td>
                           <td class="text-xs text-muted">${kb.esc(formatSpecs(it))}</td>
-                          <td class="num text-right font-semibold">${kb.fmtKg(it.OrderedKg)}</td>
-                          <td class="num text-right">${kb.fmtKg(it.StockKg)}</td>
-                          <td>${ok ? '<span class="badge badge-success">Ready</span>' : '<span class="badge badge-danger">Short Stock</span>'}</td>
+                          <td class="num text-right">${kb.fmtQty(ordered, it)}</td>
+                          <td class="num text-right font-semibold">${kb.fmtQty(remaining, it)}</td>
+                          <td class="num text-right">${kb.fmtQty(avail, it)}</td>
+                          <td>${remaining <= 0.0005 ? '<span class="badge badge-info">Fully Sent</span>' : ok ? '<span class="badge badge-success">Ready</span>' : '<span class="badge badge-danger">Short Stock</span>'}</td>
                         </tr>
                       `;
                     }).join('')}
@@ -1413,8 +1594,8 @@
                     <th>Date &amp; Time</th>
                     <th>Type</th>
                     <th>Steel Item</th>
-                    <th>Batch No</th>
-                    <th class="text-right">Quantity Delta (kg)</th>
+                    <th>FIFO Batch</th>
+                    <th class="text-right">Quantity Delta</th>
                     <th>Reference</th>
                     <th>Reason</th>
                     <th>Staff</th>
@@ -1427,10 +1608,13 @@
                       <tr>
                         <td class="num text-xs">${kb.fmtDateTime(m.MovedAt)}</td>
                         <td>${kb.statusBadge(m.MovementType)}</td>
-                        <td class="font-semibold">${kb.esc(m.ItemCode || '')} ${kb.esc(m.ItemName || '')}</td>
+                        <td>
+                          <div class="font-semibold">${kb.esc(m.ItemCode || '')} ${kb.esc(m.ItemName || '')}</div>
+                          <div>${kb.unitBadge(m)}</div>
+                        </td>
                         <td class="num text-xs">${kb.esc(m.BatchNo || '—')}</td>
                         <td class="num text-right font-bold" style="color:${qty >= 0 ? '#0F766E' : '#DC2626'};">
-                          ${qty > 0 ? '+' : ''}${kb.fmtKg(qty)}
+                          ${qty > 0 ? '+' : '-'}${kb.fmtQty(Math.abs(qty), m)}
                         </td>
                         <td class="num text-xs">${kb.esc(m.ReferenceNo || '—')}</td>
                         <td class="text-xs" style="max-width:240px;">${kb.esc(m.Reason || '—')}</td>

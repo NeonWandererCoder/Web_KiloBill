@@ -23,6 +23,14 @@ function round3(n) {
   return Math.round((Number(n) + Number.EPSILON) * 1000) / 1000;
 }
 
+function round2(n) {
+  return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+}
+
+function unitLabel(billingUnit) {
+  return billingUnit === 'Piece' ? 'pcs' : 'kg';
+}
+
 function getSqlErrorNumber(err) {
   return (
     err?.number ??
@@ -71,17 +79,21 @@ router.get(
           o.CustomerID,
           c.CustomerCode,
           c.CustomerName,
+          c.CreditTermDays,
+          c.IsVATExempt,
           wr.ReleaseDate,
+          CAST(wr.ReleaseDate AS DATE) AS DRDate,
           wr.DeliveryReceiptNo,
           wr.ReleasedBy,
           u.FullName AS ReleasedByName,
           inv.InvoiceID,
-          inv.InvoiceNo
+          inv.InvoiceNo,
+          CASE WHEN inv.InvoiceID IS NOT NULL THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS IsInvoiced
         FROM dbo.WarehouseRelease AS wr
         INNER JOIN dbo.CustomerOrder AS o ON o.OrderID = wr.OrderID
         INNER JOIN dbo.Customer AS c ON c.CustomerID = o.CustomerID
         INNER JOIN dbo.UserAccount AS u ON u.UserID = wr.ReleasedBy
-        LEFT JOIN dbo.Invoice AS inv ON inv.OrderID = o.OrderID
+        LEFT JOIN dbo.Invoice AS inv ON inv.ReleaseID = wr.ReleaseID
         WHERE (@OrderID IS NULL OR wr.OrderID = @OrderID)
           AND (
             @Query IS NULL
@@ -89,6 +101,7 @@ router.get(
             OR wr.DeliveryReceiptNo LIKE N'%' + @Query + N'%'
             OR c.CustomerName LIKE N'%' + @Query + N'%'
             OR c.CustomerCode LIKE N'%' + @Query + N'%'
+            OR inv.InvoiceNo LIKE N'%' + @Query + N'%'
           )
         ORDER BY wr.ReleaseDate DESC, wr.ReleaseID DESC
         `,
@@ -107,6 +120,7 @@ router.get(
             pendingVerification: 0,
             flaggedMismatches: 0,
             verifiedReady: 0,
+            invoicedCount: 0,
           },
         });
       }
@@ -120,12 +134,17 @@ router.get(
           oi.ItemID,
           s.ItemCode,
           s.ItemName,
-          s.OuterDiameterMm,
-          s.WallThicknessMm,
+          s.BillingUnit,
+          s.NominalSize,
+          s.ScheduleGauge,
+          s.EndType,
           s.LengthM,
-          oi.OrderedKg,
+          s.StandardWeightKg,
+          oi.OrderedQty,
+          oi.DiscountPct,
           p.PriceID,
-          p.PricePerKg,
+          p.UnitPrice,
+          CAST(ROUND(p.UnitPrice * (1.0 - (oi.DiscountPct / 100.0)), 2) AS DECIMAL(10,2)) AS NetUnitPrice,
           ri.BatchID,
           sb.BatchNo,
           ri.ReportedKg,
@@ -161,6 +180,13 @@ router.get(
           verificationStatus = 'Verified';
         }
 
+        const totalOrderedQty = round3(items.reduce((s, i) => s + Number(i.OrderedQty || 0), 0));
+        const totalReportedQty = round3(items.reduce((s, i) => s + Number(i.ReportedKg || 0), 0));
+        const totalDeliveryReceiptQty = round3(
+          items.reduce((s, i) => s + Number(i.DeliveryReceiptKg || 0), 0)
+        );
+        const totalVerifiedQty = round3(items.reduce((s, i) => s + Number(i.VerifiedKg || 0), 0));
+
         return {
           ...rel,
           items,
@@ -171,10 +197,15 @@ router.get(
             pendingCount,
             verificationStatus,
             allVerified: totalItems > 0 && verifiedCount === totalItems && flaggedCount === 0,
-            totalOrderedKg: round3(items.reduce((s, i) => s + Number(i.OrderedKg || 0), 0)),
-            totalReportedKg: round3(items.reduce((s, i) => s + Number(i.ReportedKg || 0), 0)),
-            totalDeliveryReceiptKg: round3(items.reduce((s, i) => s + Number(i.DeliveryReceiptKg || 0), 0)),
-            totalVerifiedKg: round3(items.reduce((s, i) => s + Number(i.VerifiedKg || 0), 0)),
+            isInvoiced: Boolean(rel.InvoiceID),
+            totalOrderedQty,
+            totalReportedQty,
+            totalDeliveryReceiptQty,
+            totalVerifiedQty,
+            totalOrderedKg: totalOrderedQty,
+            totalReportedKg: totalReportedQty,
+            totalDeliveryReceiptKg: totalDeliveryReceiptQty,
+            totalVerifiedKg: totalVerifiedQty,
           },
         };
       });
@@ -190,6 +221,7 @@ router.get(
         verifiedReady: enriched.filter(
           (r) => r.verificationSummary.allVerified && !r.InvoiceID && r.OrderStatus !== 'Cancelled'
         ).length,
+        invoicedCount: enriched.filter((r) => Boolean(r.InvoiceID)).length,
       };
 
       const filtered = enriched.filter((r) => {
@@ -207,7 +239,7 @@ router.get(
   }
 );
 
-// GET /api/releases/pending-orders (Warehouse Staff ONLY)
+// GET /api/releases/pending-orders (Warehouse Staff ONLY — supports partial deliveries V15)
 router.get(
   '/pending-orders',
   requireAuth,
@@ -216,6 +248,24 @@ router.get(
     try {
       const ordersRes = await db.query(
         `
+        WITH ReleasedPerOrderItem AS (
+          SELECT
+            ri.OrderItemID,
+            CAST(ISNULL(SUM(ri.ReportedKg), 0) AS DECIMAL(12,3)) AS ReleasedQty
+          FROM dbo.ReleaseItem AS ri
+          GROUP BY ri.OrderItemID
+        ),
+        OrdersWithRemaining AS (
+          SELECT DISTINCT oi.OrderID
+          FROM dbo.OrderItem AS oi
+          LEFT JOIN ReleasedPerOrderItem AS r ON r.OrderItemID = oi.OrderItemID
+          WHERE oi.OrderedQty - ISNULL(r.ReleasedQty, 0) > 0.0005
+        ),
+        ReleaseCounts AS (
+          SELECT OrderID, COUNT(*) AS ExistingReleaseCount
+          FROM dbo.WarehouseRelease
+          GROUP BY OrderID
+        )
         SELECT
           o.OrderID,
           o.OrderNo,
@@ -225,11 +275,14 @@ router.get(
           o.CustomerID,
           c.CustomerCode,
           c.CustomerName,
-          u.FullName AS CreatedByName
+          u.FullName AS CreatedByName,
+          ISNULL(rc.ExistingReleaseCount, 0) AS ExistingReleaseCount
         FROM dbo.CustomerOrder AS o
+        INNER JOIN OrdersWithRemaining AS owr ON owr.OrderID = o.OrderID
         INNER JOIN dbo.Customer AS c ON c.CustomerID = o.CustomerID
         INNER JOIN dbo.UserAccount AS u ON u.UserID = o.CreatedBy
-        WHERE o.[Status] = N'Pending'
+        LEFT JOIN ReleaseCounts AS rc ON rc.OrderID = o.OrderID
+        WHERE o.[Status] NOT IN (N'Invoiced', N'Cancelled')
         ORDER BY o.OrderDate ASC, o.OrderID ASC
         `
       );
@@ -241,6 +294,13 @@ router.get(
 
       const itemsRes = await db.query(
         `
+        WITH ReleasedPerOrderItem AS (
+          SELECT
+            ri.OrderItemID,
+            CAST(ISNULL(SUM(ri.ReportedKg), 0) AS DECIMAL(12,3)) AS ReleasedQty
+          FROM dbo.ReleaseItem AS ri
+          GROUP BY ri.OrderItemID
+        )
         SELECT
           oi.OrderItemID,
           oi.OrderID,
@@ -248,18 +308,38 @@ router.get(
           s.ItemCode,
           s.ItemName,
           cat.CategoryName,
-          s.OuterDiameterMm,
-          s.WallThicknessMm,
+          s.BillingUnit,
+          s.NominalSize,
+          s.ScheduleGauge,
+          s.EndType,
           s.LengthM,
-          s.StockKg,
-          s.ReorderLevelKg,
-          oi.OrderedKg,
-          CASE WHEN s.StockKg >= oi.OrderedKg THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END AS HasSufficientStock
+          s.StandardWeightKg,
+          s.StockQty,
+          s.ReorderLevel,
+          oi.OrderedQty,
+          oi.DiscountPct,
+          ISNULL(r.ReleasedQty, CAST(0.000 AS DECIMAL(12,3))) AS ReleasedQty,
+          CAST(
+            CASE
+              WHEN oi.OrderedQty - ISNULL(r.ReleasedQty, 0) > 0
+              THEN oi.OrderedQty - ISNULL(r.ReleasedQty, 0)
+              ELSE 0.000
+            END
+            AS DECIMAL(12,3)
+          ) AS RemainingQty,
+          CASE
+            WHEN s.StockQty >= (
+              CASE WHEN oi.OrderedQty - ISNULL(r.ReleasedQty, 0) > 0 THEN oi.OrderedQty - ISNULL(r.ReleasedQty, 0) ELSE 0 END
+            )
+            THEN CAST(1 AS BIT)
+            ELSE CAST(0 AS BIT)
+          END AS HasSufficientStock
         FROM dbo.OrderItem AS oi
         INNER JOIN dbo.CustomerOrder AS o ON o.OrderID = oi.OrderID
         INNER JOIN dbo.SteelItem AS s ON s.ItemID = oi.ItemID
         INNER JOIN dbo.ItemCategory AS cat ON cat.CategoryID = s.CategoryID
-        WHERE o.[Status] = N'Pending'
+        LEFT JOIN ReleasedPerOrderItem AS r ON r.OrderItemID = oi.OrderItemID
+        WHERE o.[Status] NOT IN (N'Invoiced', N'Cancelled')
         ORDER BY oi.OrderID ASC, oi.OrderItemID ASC
         `
       );
@@ -272,11 +352,14 @@ router.get(
 
       const hydrated = orders.map((o) => {
         const items = itemsByOrder.get(o.OrderID) || [];
+        const remainingItems = items.filter((it) => Number(it.RemainingQty) > 0.0005);
         return {
           ...o,
+          isPartialFollowUp: Number(o.ExistingReleaseCount || 0) > 0,
           items,
-          totalOrderedKg: round3(items.reduce((acc, it) => acc + Number(it.OrderedKg || 0), 0)),
-          allInStock: items.length > 0 && items.every((it) => Boolean(it.HasSufficientStock)),
+          totalOrderedQty: round3(items.reduce((acc, it) => acc + Number(it.OrderedQty || 0), 0)),
+          totalRemainingQty: round3(items.reduce((acc, it) => acc + Number(it.RemainingQty || 0), 0)),
+          allInStock: remainingItems.length > 0 && remainingItems.every((it) => Boolean(it.HasSufficientStock)),
         };
       });
 
@@ -287,7 +370,7 @@ router.get(
   }
 );
 
-// POST /api/releases (Warehouse Staff ONLY — REQ014, REQ091)
+// POST /api/releases (Warehouse Staff ONLY — REQ014, REQ091, V15 Partial Deliveries)
 router.post(
   '/',
   requireAuth,
@@ -296,29 +379,35 @@ router.post(
     try {
       const orderId = Number(pick(req.body, 'orderId', 'OrderID'));
       const deliveryReceiptNo = cleanStr(pick(req.body, 'deliveryReceiptNo', 'DeliveryReceiptNo'), 20);
+      const rawReleaseDate = cleanStr(pick(req.body, 'releaseDate', 'ReleaseDate', 'drDate', 'DRDate'), 30);
       const rawItems = pick(req.body, 'items', 'Items');
 
       if (!Number.isInteger(orderId) || orderId <= 0) {
         return res.status(400).json({ error: 'Valid orderId is required.' });
       }
+      if (rawReleaseDate && !/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?/.test(rawReleaseDate)) {
+        return res.status(400).json({ error: 'ReleaseDate must be in YYYY-MM-DD (or ISO datetime) format.' });
+      }
       if (!Array.isArray(rawItems) || rawItems.length === 0) {
-        return res.status(400).json({ error: 'Release items with reportedKg are required.' });
+        return res.status(400).json({ error: 'Release items with reportedQty are required.' });
       }
 
       const submittedMap = new Map();
       for (const it of rawItems) {
         const orderItemId = Number(pick(it, 'orderItemId', 'OrderItemID'));
-        const reportedKg = round3(Number(pick(it, 'reportedKg', 'ReportedKg')));
+        const reportedQty = round3(
+          Number(pick(it, 'reportedQty', 'ReportedQty', 'quantity', 'Quantity', 'reportedKg', 'ReportedKg'))
+        );
         if (!Number.isInteger(orderItemId) || orderItemId <= 0) {
           return res.status(400).json({ error: 'Each release item requires a valid orderItemId.' });
         }
-        if (!Number.isFinite(reportedKg) || reportedKg <= 0) {
-          return res.status(400).json({ error: 'Each release item requires reportedKg > 0.' });
+        if (!Number.isFinite(reportedQty) || reportedQty <= 0) {
+          return res.status(400).json({ error: 'Each release item requires reportedQty > 0.' });
         }
         if (submittedMap.has(orderItemId)) {
           return res.status(400).json({ error: `Duplicate orderItemId ${orderItemId} in release payload.` });
         }
-        submittedMap.set(orderItemId, reportedKg);
+        submittedMap.set(orderItemId, reportedQty);
       }
 
       const result = await db.withTransaction(async (tx) => {
@@ -336,17 +425,34 @@ router.post(
           throw err;
         }
         const order = orderRes.recordset[0];
-        if (order.Status !== 'Pending') {
-          const err = new Error(`Order ${order.OrderNo} is ${order.Status} and cannot be released again.`);
+        if (order.Status === 'Cancelled' || order.Status === 'Invoiced') {
+          const err = new Error(`Order ${order.OrderNo} is ${order.Status} and cannot accept new releases.`);
           err.statusCode = 400;
           throw err;
         }
 
         const orderItemsRes = await tx.query(
           `
-          SELECT oi.OrderItemID, oi.ItemID, oi.OrderedKg, s.ItemCode, s.ItemName
+          WITH ReleasedPerOrderItem AS (
+            SELECT
+              ri.OrderItemID,
+              CAST(ISNULL(SUM(ri.ReportedKg), 0) AS DECIMAL(12,3)) AS AlreadyReleasedQty
+            FROM dbo.ReleaseItem AS ri
+            INNER JOIN dbo.WarehouseRelease AS wr ON wr.ReleaseID = ri.ReleaseID
+            WHERE wr.OrderID = @OrderID
+            GROUP BY ri.OrderItemID
+          )
+          SELECT
+            oi.OrderItemID,
+            oi.ItemID,
+            oi.OrderedQty,
+            ISNULL(r.AlreadyReleasedQty, CAST(0.000 AS DECIMAL(12,3))) AS AlreadyReleasedQty,
+            s.ItemCode,
+            s.ItemName,
+            s.BillingUnit
           FROM dbo.OrderItem AS oi
           INNER JOIN dbo.SteelItem AS s ON s.ItemID = oi.ItemID
+          LEFT JOIN ReleasedPerOrderItem AS r ON r.OrderItemID = oi.OrderItemID
           WHERE oi.OrderID = @OrderID
           ORDER BY oi.OrderItemID ASC
           `,
@@ -359,43 +465,68 @@ router.post(
           throw err;
         }
 
-        const validOrderItemIds = new Set(orderItems.map((oi) => Number(oi.OrderItemID)));
-        for (const key of submittedMap.keys()) {
-          if (!validOrderItemIds.has(key)) {
-            const err = new Error(`OrderItemID ${key} does not belong to Order ${order.OrderNo}.`);
+        const orderItemMap = new Map(orderItems.map((oi) => [Number(oi.OrderItemID), oi]));
+        for (const [oiId, qty] of submittedMap.entries()) {
+          const oi = orderItemMap.get(oiId);
+          if (!oi) {
+            const err = new Error(`OrderItemID ${oiId} does not belong to Order ${order.OrderNo}.`);
+            err.statusCode = 400;
+            throw err;
+          }
+          const remaining = round3(Number(oi.OrderedQty) - Number(oi.AlreadyReleasedQty));
+          if (remaining <= 0.0005) {
+            const err = new Error(
+              `${oi.ItemCode} on Order ${order.OrderNo} has already been fully released (${Number(oi.AlreadyReleasedQty)} ${unitLabel(oi.BillingUnit)}).`
+            );
+            err.statusCode = 400;
+            throw err;
+          }
+          if (qty > remaining + 0.001) {
+            const err = new Error(
+              `Release quantity (${qty} ${unitLabel(oi.BillingUnit)}) exceeds remaining unreleased quantity (${remaining} ${unitLabel(oi.BillingUnit)}) for ${oi.ItemCode} on Order ${order.OrderNo}.`
+            );
             err.statusCode = 400;
             throw err;
           }
         }
-        if (submittedMap.size !== orderItems.length) {
-          const err = new Error('All order items must be included in the warehouse release report.');
-          err.statusCode = 400;
-          throw err;
-        }
 
-        const relInsert = await tx.query(
-          `
-          INSERT INTO dbo.WarehouseRelease (OrderID, DeliveryReceiptNo, ReleasedBy)
-          OUTPUT INSERTED.*
-          VALUES (@OrderID, @DeliveryReceiptNo, @ReleasedBy)
-          `,
-          {
-            OrderID: orderId,
-            DeliveryReceiptNo: deliveryReceiptNo,
-            ReleasedBy: req.user.userId,
-          }
-        );
+        const relInsert = rawReleaseDate
+          ? await tx.query(
+              `
+              INSERT INTO dbo.WarehouseRelease (OrderID, ReleaseDate, DeliveryReceiptNo, ReleasedBy)
+              OUTPUT INSERTED.*, CAST(INSERTED.ReleaseDate AS DATE) AS DRDate
+              VALUES (@OrderID, CAST(@ReleaseDate AS DATETIME2), @DeliveryReceiptNo, @ReleasedBy)
+              `,
+              {
+                OrderID: orderId,
+                ReleaseDate: rawReleaseDate,
+                DeliveryReceiptNo: deliveryReceiptNo,
+                ReleasedBy: req.user.userId,
+              }
+            )
+          : await tx.query(
+              `
+              INSERT INTO dbo.WarehouseRelease (OrderID, DeliveryReceiptNo, ReleasedBy)
+              OUTPUT INSERTED.*, CAST(INSERTED.ReleaseDate AS DATE) AS DRDate
+              VALUES (@OrderID, @DeliveryReceiptNo, @ReleasedBy)
+              `,
+              {
+                OrderID: orderId,
+                DeliveryReceiptNo: deliveryReceiptNo,
+                ReleasedBy: req.user.userId,
+              }
+            );
         const release = relInsert.recordset[0];
 
         const refNo = (deliveryReceiptNo || order.OrderNo).slice(0, 30);
         const createdItems = [];
         const fifoDeductions = [];
 
-        for (const oi of orderItems) {
-          const reportedKg = submittedMap.get(Number(oi.OrderItemID));
+        for (const [oiId, reportedQty] of submittedMap.entries()) {
+          const oi = orderItemMap.get(oiId);
           const fifo = await tx.execFIFO({
             itemId: oi.ItemID,
-            quantityKg: reportedKg,
+            quantityKg: reportedQty,
             movementType: 'Release',
             referenceNo: refNo,
             movedBy: req.user.userId,
@@ -415,7 +546,7 @@ router.post(
               ReleaseID: release.ReleaseID,
               OrderItemID: oi.OrderItemID,
               BatchID: fifo.primaryBatchId,
-              ReportedKg: reportedKg,
+              ReportedKg: reportedQty,
             }
           );
 
@@ -424,19 +555,22 @@ router.post(
             ItemID: oi.ItemID,
             ItemCode: oi.ItemCode,
             ItemName: oi.ItemName,
-            OrderedKg: Number(oi.OrderedKg),
+            BillingUnit: oi.BillingUnit,
+            OrderedQty: Number(oi.OrderedQty),
             fifoBatches: fifo.batches || [],
           });
           fifoDeductions.push({
             orderItemId: oi.OrderItemID,
             itemId: oi.ItemID,
             itemCode: oi.ItemCode,
-            reportedKg,
+            billingUnit: oi.BillingUnit,
+            reportedQty,
             primaryBatchId: fifo.primaryBatchId,
             batches: fifo.batches || [],
           });
         }
 
+        const prevStatus = order.Status;
         await tx.query(
           `UPDATE dbo.CustomerOrder SET [Status] = N'Released' WHERE OrderID = @OrderID`,
           { OrderID: orderId }
@@ -448,7 +582,7 @@ router.post(
             tableName: 'WarehouseRelease',
             recordId: release.ReleaseID,
             actionType: 'Insert',
-            oldValue: { OrderID: orderId, OrderStatus: 'Pending' },
+            oldValue: { OrderID: orderId, OrderStatus: prevStatus },
             newValue: {
               ReleaseID: release.ReleaseID,
               OrderID: orderId,
@@ -509,7 +643,7 @@ router.put(
             inv.InvoiceID
           FROM dbo.WarehouseRelease AS wr
           INNER JOIN dbo.CustomerOrder AS o ON o.OrderID = wr.OrderID
-          LEFT JOIN dbo.Invoice AS inv ON inv.OrderID = o.OrderID
+          LEFT JOIN dbo.Invoice AS inv ON inv.ReleaseID = wr.ReleaseID
           WHERE wr.ReleaseID = @ReleaseID
           `,
           { ReleaseID: releaseId }
@@ -520,13 +654,13 @@ router.put(
           throw err;
         }
         const release = relRes.recordset[0];
-        if (release.OrderStatus === 'Invoiced' || release.InvoiceID) {
-          const err = new Error('Cannot verify or modify weights for an already invoiced order.');
+        if (release.InvoiceID) {
+          const err = new Error('Cannot verify or modify quantities for an already invoiced delivery receipt.');
           err.statusCode = 400;
           throw err;
         }
         if (release.OrderStatus === 'Cancelled') {
-          const err = new Error('Cannot verify weights for a cancelled order.');
+          const err = new Error('Cannot verify quantities for a cancelled order.');
           err.statusCode = 400;
           throw err;
         }
@@ -537,7 +671,8 @@ router.put(
             ri.*,
             oi.ItemID,
             s.ItemCode,
-            s.ItemName
+            s.ItemName,
+            s.BillingUnit
           FROM dbo.ReleaseItem AS ri
           INNER JOIN dbo.OrderItem AS oi ON oi.OrderItemID = ri.OrderItemID
           INNER JOIN dbo.SteelItem AS s ON s.ItemID = oi.ItemID
@@ -567,49 +702,57 @@ router.put(
             throw err;
           }
 
-          const rawDrKg = pick(entry, 'deliveryReceiptKg', 'DeliveryReceiptKg');
-          const drKg = round3(Number(rawDrKg));
-          if (!Number.isFinite(drKg) || drKg <= 0) {
-            const err = new Error(`ReleaseItemID ${releaseItemId}: deliveryReceiptKg must be > 0.`);
+          const rawDrQty = pick(
+            entry,
+            'deliveryReceiptQty',
+            'DeliveryReceiptQty',
+            'deliveryReceiptKg',
+            'DeliveryReceiptKg'
+          );
+          const drQty = round3(Number(rawDrQty));
+          if (!Number.isFinite(drQty) || drQty <= 0) {
+            const err = new Error(`ReleaseItemID ${releaseItemId}: deliveryReceiptQty must be > 0.`);
             err.statusCode = 400;
             throw err;
           }
 
-          const rawVerified = pick(entry, 'verifiedKg', 'VerifiedKg');
+          const rawVerified = pick(entry, 'verifiedQty', 'VerifiedQty', 'verifiedKg', 'VerifiedKg');
           const hasExplicitVerified =
             rawVerified !== undefined && rawVerified !== null && String(rawVerified).trim() !== '';
-          const explicitVerifiedKg = hasExplicitVerified ? round3(Number(rawVerified)) : null;
+          const explicitVerifiedQty = hasExplicitVerified ? round3(Number(rawVerified)) : null;
 
-          if (hasExplicitVerified && (!Number.isFinite(explicitVerifiedKg) || explicitVerifiedKg <= 0)) {
-            const err = new Error(`ReleaseItemID ${releaseItemId}: verifiedKg must be > 0 when provided.`);
+          if (hasExplicitVerified && (!Number.isFinite(explicitVerifiedQty) || explicitVerifiedQty <= 0)) {
+            const err = new Error(`ReleaseItemID ${releaseItemId}: verifiedQty must be > 0 when provided.`);
             err.statusCode = 400;
             throw err;
           }
 
-          const reportedKg = round3(Number(existing.ReportedKg));
-          const isExactMatch = Math.abs(drKg - reportedKg) < 0.0005;
+          const reportedQty = round3(Number(existing.ReportedKg));
+          const isExactMatch = Math.abs(drQty - reportedQty) < 0.0005;
+          const unit = unitLabel(existing.BillingUnit);
+          const dec = existing.BillingUnit === 'Piece' ? 0 : 3;
 
-          let nextVerifiedKg = null;
+          let nextVerifiedQty = null;
           let nextIsFlagged = 0;
 
           if (isExactMatch && !hasExplicitVerified) {
             // Exact match -> auto-verified (REQ018)
-            nextVerifiedKg = reportedKg;
+            nextVerifiedQty = reportedQty;
             nextIsFlagged = 0;
           } else if (isExactMatch && hasExplicitVerified) {
-            nextVerifiedKg = explicitVerifiedKg;
+            nextVerifiedQty = explicitVerifiedQty;
             nextIsFlagged = 0;
           } else if (!isExactMatch && !hasExplicitVerified) {
             // Mismatch without final confirmation -> flag & notify Billing Clerk (REQ016)
-            nextVerifiedKg = null;
+            nextVerifiedQty = null;
             nextIsFlagged = 1;
             mismatchesCreated += 1;
 
             if (billingRoleId) {
-              const variance = round3(drKg - reportedKg);
+              const variance = round3(drQty - reportedQty);
               const sign = variance > 0 ? '+' : '';
               const drLabel = release.DeliveryReceiptNo || release.OrderNo;
-              const msg = `Weight mismatch flagged on ${drLabel} (${release.OrderNo}): Reported ${reportedKg.toFixed(3)} kg vs Delivery Receipt ${drKg.toFixed(3)} kg (${sign}${variance.toFixed(3)} kg) for ${existing.ItemCode}.`.slice(
+              const msg = `Qty/weight mismatch flagged on ${drLabel} (${release.OrderNo}): Reported ${reportedQty.toFixed(dec)} ${unit} vs DR ${drQty.toFixed(dec)} ${unit} (${sign}${variance.toFixed(dec)} ${unit}) for ${existing.ItemCode}.`.slice(
                 0,
                 255
               );
@@ -629,13 +772,14 @@ router.put(
             }
           } else {
             // Mismatch resolved after warehouse confirmation -> accept final VerifiedKg (REQ017)
-            nextVerifiedKg = explicitVerifiedKg;
+            nextVerifiedQty = explicitVerifiedQty;
             nextIsFlagged = 0;
           }
 
           auditBefore.push({
             ReleaseItemID: releaseItemId,
-            ReportedKg: reportedKg,
+            BillingUnit: existing.BillingUnit,
+            ReportedKg: reportedQty,
             DeliveryReceiptKg: existing.DeliveryReceiptKg,
             VerifiedKg: existing.VerifiedKg,
             IsFlagged: Boolean(existing.IsFlagged),
@@ -652,14 +796,14 @@ router.put(
             `,
             {
               ReleaseItemID: releaseItemId,
-              DeliveryReceiptKg: drKg,
-              VerifiedKg: nextVerifiedKg,
+              DeliveryReceiptKg: drQty,
+              VerifiedKg: nextVerifiedQty,
               IsFlagged: nextIsFlagged,
             }
           );
 
           // If resolved, clear unread WeightMismatch notifications for this item/release
-          if (nextIsFlagged === 0 && nextVerifiedKg !== null) {
+          if (nextIsFlagged === 0 && nextVerifiedQty !== null) {
             await tx.query(
               `
               UPDATE dbo.[Notification]
@@ -675,14 +819,15 @@ router.put(
 
           auditAfter.push({
             ReleaseItemID: releaseItemId,
-            ReportedKg: reportedKg,
-            DeliveryReceiptKg: drKg,
-            VerifiedKg: nextVerifiedKg,
+            BillingUnit: existing.BillingUnit,
+            ReportedKg: reportedQty,
+            DeliveryReceiptKg: drQty,
+            VerifiedKg: nextVerifiedQty,
             IsFlagged: Boolean(nextIsFlagged),
           });
         }
 
-        // Re-check all ReleaseItems for this Order
+        // Re-check all ReleaseItems for this Order & this Release
         const updatedItemsRes = await tx.query(
           `
           SELECT
@@ -692,7 +837,11 @@ router.put(
             oi.ItemID,
             s.ItemCode,
             s.ItemName,
-            oi.OrderedKg,
+            s.BillingUnit,
+            s.NominalSize,
+            s.ScheduleGauge,
+            oi.OrderedQty,
+            oi.DiscountPct,
             ri.BatchID,
             sb.BatchNo,
             ri.ReportedKg,
@@ -711,13 +860,18 @@ router.put(
         );
 
         const allOrderReleaseItems = updatedItemsRes.recordset;
-        const anyFlagged = allOrderReleaseItems.some((i) => Boolean(i.IsFlagged));
-        const allVerified =
+        const thisReleaseItems = allOrderReleaseItems.filter((i) => Number(i.ReleaseID) === releaseId);
+        const thisReleaseAnyFlagged = thisReleaseItems.some((i) => Boolean(i.IsFlagged));
+        const thisReleaseAllVerified =
+          thisReleaseItems.length > 0 &&
+          thisReleaseItems.every((i) => i.VerifiedKg !== null && !i.IsFlagged);
+
+        const allOrderReleasesVerified =
           allOrderReleaseItems.length > 0 &&
           allOrderReleaseItems.every((i) => i.VerifiedKg !== null && !i.IsFlagged);
 
         let nextOrderStatus = release.OrderStatus;
-        if (allVerified && release.OrderStatus === 'Released') {
+        if (allOrderReleasesVerified && release.OrderStatus === 'Released') {
           nextOrderStatus = release.ConfirmedAt ? 'Confirmed' : 'Verified';
           await tx.query(
             `UPDATE dbo.CustomerOrder SET [Status] = @Status WHERE OrderID = @OrderID`,
@@ -742,10 +896,11 @@ router.put(
           orderId: release.OrderID,
           orderNo: release.OrderNo,
           orderStatus: nextOrderStatus,
-          allVerified,
-          anyFlagged,
+          allVerified: thisReleaseAllVerified,
+          allOrderReleasesVerified,
+          anyFlagged: thisReleaseAnyFlagged,
           mismatchesCreated,
-          items: allOrderReleaseItems.filter((i) => Number(i.ReleaseID) === releaseId),
+          items: thisReleaseItems,
         };
       });
 

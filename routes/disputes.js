@@ -115,10 +115,13 @@ router.get(
             d.DisputeID,
             d.InvoiceID,
             b.InvoiceNo,
+            b.DeliveryReceiptNo,
             b.CustomerID,
             b.CustomerCode,
             b.CustomerName,
             b.TotalAmount AS InvoiceTotalAmount,
+            b.InvoiceWithholdingTax,
+            b.WithholdingTotal,
             b.RemainingBalance AS InvoiceRemainingBalance,
             b.PaymentStatus AS InvoicePaymentStatus,
             d.DisputeType,
@@ -193,11 +196,11 @@ router.get(
   }
 );
 
-// POST /api/disputes (Billing Clerk ONLY — REQ040)
+// POST /api/disputes (Intake logging: Billing Clerk, Accounting Staff, Admin / Management — V14)
 router.post(
   '/disputes',
   requireAuth,
-  requireRole('Billing Clerk'),
+  requireRole('Billing Clerk', 'Accounting Staff', 'Admin / Management'),
   async (req, res) => {
     try {
       const invoiceId = Number(pick(req.body, 'invoiceId', 'InvoiceID'));
@@ -284,11 +287,11 @@ router.post(
   }
 );
 
-// PATCH /api/disputes/:id/resolve (Billing Clerk ONLY — REQ041)
+// PATCH /api/disputes/:id/resolve (Accounting Staff & Admin / Management ONLY — V14 RBAC; Billing Clerk 403)
 router.patch(
   '/disputes/:id/resolve',
   requireAuth,
-  requireRole('Billing Clerk'),
+  requireRole('Accounting Staff', 'Admin / Management'),
   async (req, res) => {
     try {
       const disputeId = Number(req.params.id);
@@ -394,10 +397,13 @@ router.get(
           m.MemoNo,
           m.InvoiceID,
           b.InvoiceNo,
+          b.DeliveryReceiptNo,
           b.CustomerID,
           b.CustomerCode,
           b.CustomerName,
           b.TotalAmount AS InvoiceTotalAmount,
+          b.InvoiceWithholdingTax,
+          b.WithholdingTotal,
           b.RemainingBalance AS InvoiceRemainingBalance,
           b.PaymentStatus AS InvoicePaymentStatus,
           m.DisputeID,
@@ -451,11 +457,11 @@ router.get(
   }
 );
 
-// POST /api/memos (Billing Clerk ONLY — REQ042)
+// POST /api/memos (Accounting Staff & Admin / Management ONLY — V14 RBAC; Billing Clerk 403)
 router.post(
   '/memos',
   requireAuth,
-  requireRole('Billing Clerk'),
+  requireRole('Accounting Staff', 'Admin / Management'),
   async (req, res) => {
     try {
       const invoiceId = Number(pick(req.body, 'invoiceId', 'InvoiceID'));
