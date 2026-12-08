@@ -776,32 +776,32 @@
   function getDefaultNavActionsForRole(roleName) {
     if (roleName === ROLES.BILLING) {
       return filterNavActions(roleName, [
-        { screen: 'orders', label: 'Open Customer Orders' },
+        { screen: 'orders', label: 'Open Orders' },
         { screen: 'verify-quantity', label: 'Open Verify Releases' },
-        { screen: 'invoices', label: 'Open Issue & Print Invoices' },
-        { screen: 'pos', label: 'Open Point of Sale (POS)' },
-        { screen: 'price-list', label: 'Open Dynamic Price List' }
+        { screen: 'invoices', label: 'Open Sales Invoices' },
+        { screen: 'pos', label: 'Open Point of Sale' },
+        { screen: 'price-list', label: 'Open Price List' }
       ]);
     }
     if (roleName === ROLES.ACCOUNTING) {
       return filterNavActions(roleName, [
-        { screen: 'receivables', label: 'Open Receivables & Aging' },
-        { screen: 'disputes', label: 'Open Disputes & Memos' },
+        { screen: 'receivables', label: 'Open Receivables' },
+        { screen: 'disputes', label: 'Open Disputes' },
         { screen: 'customers', label: 'Open Customers' },
         { screen: 'dashboard', label: 'Open Dashboard' }
       ]);
     }
     if (roleName === ROLES.WAREHOUSE) {
       return filterNavActions(roleName, [
-        { screen: 'inventory', label: 'Open Inventory & FIFO' },
+        { screen: 'inventory', label: 'Open Inventory' },
         { screen: 'dashboard', label: 'Open Dashboard' }
       ]);
     }
     return filterNavActions(roleName, [
-      { screen: 'price-list', label: 'Open Dynamic Price List' },
-      { screen: 'reports', label: 'Open Executive Reports' },
-      { screen: 'inventory', label: 'Open Inventory & FIFO' },
-      { screen: 'users', label: 'Open User Accounts' }
+      { screen: 'price-list', label: 'Open Price List' },
+      { screen: 'reports', label: 'Open Reports' },
+      { screen: 'inventory', label: 'Open Inventory' },
+      { screen: 'users', label: 'Open Users' }
     ]);
   }
 
@@ -846,9 +846,9 @@
           topic: 'users',
           answer: tl
             ? 'Narito kung paano pamahalaan ang User Accounts at mag-reset ng password:\n1. Buksan ang User Accounts sa sidebar.\n2. I-click ang "+ Create User" para gumawa ng bagong staff account at pumili ng role.\n3. Para mag-reset ng password, i-click ang "Reset Password" sa tabi ng user at mag-set ng temporary password (hihingan sila ng bagong personal password sa susunod na login).\n4. Maaari mo ring i-activate o i-deactivate ang account anumang oras.'
-            : 'Here is how to manage User Accounts and reset passwords:\n1. Open User Accounts from the sidebar.\n2. Click "+ Create User" to add a staff account and assign one of the 4 roles.\n3. To reset a password, click "Reset Password" beside the staff member and enter a temporary password (they will be required to set a personal password on next login).\n4. You can also activate or deactivate accounts anytime.',
+            : 'Here is how to manage User Accounts and reset passwords:\n1. Open Users from the sidebar.\n2. Click "+ Create User" to add a staff account and assign one of the 4 roles.\n3. To reset a password, click "Reset Password" beside the staff member and enter a temporary password (they will be required to set a personal password on next login).\n4. You can also activate or deactivate accounts anytime.',
           navigationActions: filterNavActions(roleName, [
-            { screen: 'users', label: 'Open User Accounts' },
+            { screen: 'users', label: 'Open Users' },
             { screen: 'audit-log', label: 'Open Audit Log' }
           ])
         };
@@ -888,33 +888,33 @@
         return {
           topic: 'pos',
           answer: tl
-            ? 'Narito kung paano gumawa ng walk-in Counter Sales Invoice sa Point of Sale (POS):\n1. Buksan ang Point of Sale (POS) sa sidebar.\n2. Piliin ang "Walk-In Customer" at ilagay ang Customer Name (para lumabas sa printed Sales Invoice) at optional Salesman / Agent, o pumili ng registered customer.\n3. Magdagdag ng pipes (per Piece) o scrap/bulk steel (per Kg gamit ang USB scale o manual weight).\n4. Piliin ang Payment Method (Cash, GCash/Maya, Bank Transfer, Dated Check, PDC, Credit, o Other) at optional 1% EWT.\n5. I-click ang "Complete Sale" upang awtomatikong mag-deduct sa FIFO stock at i-print ang Counter Sales Invoice (SI-POS-...).'
-            : 'Here is how to process a walk-in Counter Sales Invoice in Point of Sale (POS):\n1. Open Point of Sale (POS) from the sidebar.\n2. Keep "Walk-In Customer" selected and type the Customer Name for the printed Sales Invoice (plus optional Salesman / Agent), or pick a registered account.\n3. Add pipes (per Piece) or scrap/bulk steel (per Kg via USB scale or manual entry).\n4. Choose the Payment Method (Cash, GCash/Maya, Bank Transfer, Dated Check, PDC, Credit, or Other) and optional 1% EWT.\n5. Complete the sale to automatically deduct FIFO stock and print the Counter Sales Invoice (SI-POS-...).',
+            ? 'Narito kung paano gumawa ng walk-in Counter Sales Invoice sa Point of Sale:\n1. Buksan ang Point of Sale sa sidebar.\n2. Piliin ang "Walk-In Customer" at ilagay ang Customer Name (para lumabas sa printed Sales Invoice) at optional Salesman / Agent, o pumili ng registered customer.\n3. Magdagdag ng pipes (per Piece) o scrap/bulk steel (per Kg gamit ang USB scale o manual weight).\n4. Piliin ang Payment Method (Cash, GCash/Maya, Bank Transfer, Dated Check, PDC, Credit, o Other) at optional 1% EWT.\n5. I-click ang "Complete Sale" upang awtomatikong mag-deduct sa FIFO stock at i-print ang Counter Sales Invoice (SI-POS-...).'
+            : 'Here is how to process a walk-in Counter Sales Invoice in Point of Sale:\n1. Open Point of Sale from the sidebar.\n2. Keep "Walk-In Customer" selected and type the Customer Name for the printed Sales Invoice (plus optional Salesman / Agent), or pick a registered account.\n3. Add pipes (per Piece) or scrap/bulk steel (per Kg via USB scale or manual entry).\n4. Choose the Payment Method (Cash, GCash/Maya, Bank Transfer, Dated Check, PDC, Credit, or Other) and optional 1% EWT.\n5. Complete the sale to automatically deduct FIFO stock and print the Counter Sales Invoice (SI-POS-...).',
           navigationActions: filterNavActions(roleName, [
-            { screen: 'pos', label: 'Open Point of Sale (POS)' },
-            { screen: 'price-list', label: 'Open Dynamic Price List' }
+            { screen: 'pos', label: 'Open Point of Sale' },
+            { screen: 'price-list', label: 'Open Price List' }
           ])
         };
       }
       const extraTl = roleName === ROLES.ADMIN
-        ? 'Bilang Admin / Management, makikita mo ang lahat ng POS sales sa Executive Reports.'
+        ? 'Bilang Admin / Management, makikita mo ang lahat ng POS sales sa Reports.'
         : roleName === ROLES.ACCOUNTING
-        ? 'Bilang Accounting Staff, makikita mo ang mga Credit POS Sales Invoices sa Receivables & Aging.'
-        : 'Bilang Warehouse Staff, makikita mo ang stock deductions sa Inventory & FIFO.';
+        ? 'Bilang Accounting Staff, makikita mo ang mga Credit POS Sales Invoices sa Receivables.'
+        : 'Bilang Warehouse Staff, makikita mo ang stock deductions sa Inventory.';
       const extraEn = roleName === ROLES.ADMIN
-        ? 'As Admin / Management, you can review all POS sales inside Executive Reports.'
+        ? 'As Admin / Management, you can review all POS sales inside Reports.'
         : roleName === ROLES.ACCOUNTING
-        ? 'As Accounting Staff, Credit POS Sales Invoices appear automatically in Receivables & Aging.'
-        : 'As Warehouse Staff, POS FIFO stock deductions are tracked in Inventory & FIFO.';
+        ? 'As Accounting Staff, Credit POS Sales Invoices appear automatically in Receivables.'
+        : 'As Warehouse Staff, POS FIFO stock deductions are tracked in Inventory.';
       return {
         topic: 'pos',
         answer: tl
-          ? 'Ang Point of Sale (POS) counter ay pinamamahalaan ng Billing Clerk role (ang role mo ay ' + roleName + '). ' + extraTl
-          : 'Walk-in Point of Sale (POS) counter checkout is handled by the Billing Clerk role (your current role is ' + roleName + '). ' + extraEn,
+          ? 'Ang Point of Sale counter ay pinamamahalaan ng Billing Clerk role (ang role mo ay ' + roleName + '). ' + extraTl
+          : 'Walk-in Point of Sale counter checkout is handled by the Billing Clerk role (your current role is ' + roleName + '). ' + extraEn,
         navigationActions: filterNavActions(roleName, [
-          { screen: 'reports', label: 'Open Executive Reports' },
-          { screen: 'receivables', label: 'Open Receivables & Aging' },
-          { screen: 'inventory', label: 'Open Inventory & FIFO' }
+          { screen: 'reports', label: 'Open Reports' },
+          { screen: 'receivables', label: 'Open Receivables' },
+          { screen: 'inventory', label: 'Open Inventory' }
         ])
       };
     }
@@ -926,11 +926,11 @@
         return {
           topic: 'disputes',
           answer: tl
-            ? 'Narito kung paano i-resolve ang Billing Dispute at mag-issue ng Credit o Debit Memo:\n1. Buksan ang Disputes & Memos sa sidebar.\n2. Sa tab ng Disputes, suriin ang open dispute at i-click ang "Resolve" kapag tapos na ang beripikasyon.\n3. Para ayusin ang balanse ng immutable na Sales Invoice, i-click ang "+ Issue Credit / Debit Memo", piliin ang Invoice, Memo Type (Credit o Debit), halaga, at dahilan.\n4. Awtomatikong mag-a-update ang Remaining Balance ng invoice.'
-            : 'Here is how to resolve Billing Disputes and issue Credit or Debit Memos:\n1. Open Disputes & Memos from the sidebar.\n2. Review open disputes and click "Resolve" once verified.\n3. To adjust an issued Sales Invoice balance, click "+ Issue Credit / Debit Memo", choose the Invoice, Memo Type (Credit to reduce balance or Debit to add charges), Amount, and Reason.\n4. The invoice Remaining Balance updates automatically and is logged in the Audit Trail.',
+            ? 'Narito kung paano i-resolve ang Billing Dispute at mag-issue ng Credit o Debit Memo:\n1. Buksan ang Disputes sa sidebar.\n2. Sa tab ng Disputes, suriin ang open dispute at i-click ang "Resolve" kapag tapos na ang beripikasyon.\n3. Para ayusin ang balanse ng immutable na Sales Invoice, i-click ang "+ Issue Credit / Debit Memo", piliin ang Invoice, Memo Type (Credit o Debit), halaga, at dahilan.\n4. Awtomatikong mag-a-update ang Remaining Balance ng invoice.'
+            : 'Here is how to resolve Billing Disputes and issue Credit or Debit Memos:\n1. Open Disputes from the sidebar.\n2. Review open disputes and click "Resolve" once verified.\n3. To adjust an issued Sales Invoice balance, click "+ Issue Credit / Debit Memo", choose the Invoice, Memo Type (Credit to reduce balance or Debit to add charges), Amount, and Reason.\n4. The invoice Remaining Balance updates automatically and is logged in the Audit Trail.',
           navigationActions: filterNavActions(roleName, [
-            { screen: 'disputes', label: 'Open Disputes & Memos' },
-            { screen: 'receivables', label: 'Open Receivables & Aging' }
+            { screen: 'disputes', label: 'Open Disputes' },
+            { screen: 'receivables', label: 'Open Receivables' }
           ])
         };
       }
@@ -939,29 +939,29 @@
           return {
             topic: 'disputes',
             answer: tl
-              ? 'Ang pag-approve at pag-issue ng Credit / Debit Memo (at pag-resolve ng disputes) ay responsibilidad ng Accounting Staff o Admin / Management — hindi ng Billing Clerk.\n\nBilang Billing Clerk, maaari kang mag-file ng customer billing dispute sa Disputes & Memos para masuri at maaprubahan ng Accounting:\n1. Buksan ang Disputes & Memos.\n2. I-click ang "+ File Dispute", piliin ang Invoice, uri ng dispute (Quantity o Price), at detalye.'
-              : 'Approving/issuing Credit & Debit Memos and resolving disputes are handled by Accounting Staff or Admin / Management, not by Billing Clerk.\n\nAs a Billing Clerk, you can log the customer dispute for Accounting review:\n1. Open Disputes & Memos.\n2. Click "+ File Dispute", select the Sales Invoice, choose Quantity or Price dispute, and submit the details.',
+              ? 'Ang pag-approve at pag-issue ng Credit / Debit Memo (at pag-resolve ng disputes) ay responsibilidad ng Accounting Staff o Admin / Management — hindi ng Billing Clerk.\n\nBilang Billing Clerk, maaari kang mag-file ng customer billing dispute sa Disputes para masuri at maaprubahan ng Accounting:\n1. Buksan ang Disputes.\n2. I-click ang "+ File Dispute", piliin ang Invoice, uri ng dispute (Quantity o Price), at detalye.'
+              : 'Approving/issuing Credit & Debit Memos and resolving disputes are handled by Accounting Staff or Admin / Management, not by Billing Clerk.\n\nAs a Billing Clerk, you can log the customer dispute for Accounting review:\n1. Open Disputes.\n2. Click "+ File Dispute", select the Sales Invoice, choose Quantity or Price dispute, and submit the details.',
             navigationActions: filterNavActions(roleName, [
-              { screen: 'disputes', label: 'Open Disputes & Memos' },
-              { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+              { screen: 'disputes', label: 'Open Disputes' },
+              { screen: 'invoices', label: 'Open Sales Invoices' }
             ])
           };
         }
         return {
           topic: 'disputes',
           answer: tl
-            ? 'Narito kung paano mag-file ng Billing Dispute:\n1. Buksan ang Disputes & Memos sa sidebar.\n2. I-click ang "+ File Dispute".\n3. Piliin ang kaukulang Sales Invoice, piliin kung Quantity o Price dispute, at ilagay ang kumpletong dahilan.\n4. Kapag na-submit na, susuriin ito ng Accounting Staff o Admin / Management para sa Credit/Debit Memo approval.'
-            : 'Here is how to file a Billing Dispute:\n1. Open Disputes & Memos from the sidebar.\n2. Click "+ File Dispute".\n3. Select the Sales Invoice, pick Quantity or Price dispute, and describe the discrepancy.\n4. Once filed, Accounting Staff or Admin / Management will review, resolve, and issue any approved Credit/Debit Memo.',
-          navigationActions: filterNavActions(roleName, [{ screen: 'disputes', label: 'Open Disputes & Memos' }])
+            ? 'Narito kung paano mag-file ng Billing Dispute:\n1. Buksan ang Disputes sa sidebar.\n2. I-click ang "+ File Dispute".\n3. Piliin ang kaukulang Sales Invoice, piliin kung Quantity o Price dispute, at ilagay ang kumpletong dahilan.\n4. Kapag na-submit na, susuriin ito ng Accounting Staff o Admin / Management para sa Credit/Debit Memo approval.'
+            : 'Here is how to file a Billing Dispute:\n1. Open Disputes from the sidebar.\n2. Click "+ File Dispute".\n3. Select the Sales Invoice, pick Quantity or Price dispute, and describe the discrepancy.\n4. Once filed, Accounting Staff or Admin / Management will review, resolve, and issue any approved Credit/Debit Memo.',
+          navigationActions: filterNavActions(roleName, [{ screen: 'disputes', label: 'Open Disputes' }])
         };
       }
       return {
         topic: 'disputes',
         answer: tl
-          ? 'Ang Billing Disputes ay nire-record ng Billing Clerk at inaaprubahan/nire-resolve ng Accounting Staff o Admin / Management. Bilang Warehouse Staff, nakatuon ang iyong access sa Inventory & FIFO.'
-          : 'Billing Disputes are filed by Billing Clerk and resolved (with Credit/Debit Memos) by Accounting Staff or Admin / Management. Your Warehouse Staff role is scoped to Inventory & FIFO.',
+          ? 'Ang Billing Disputes ay nire-record ng Billing Clerk at inaaprubahan/nire-resolve ng Accounting Staff o Admin / Management. Bilang Warehouse Staff, nakatuon ang iyong access sa Inventory.'
+          : 'Billing Disputes are filed by Billing Clerk and resolved (with Credit/Debit Memos) by Accounting Staff or Admin / Management. Your Warehouse Staff role is scoped to Inventory.',
         navigationActions: filterNavActions(roleName, [
-          { screen: 'inventory', label: 'Open Inventory & FIFO' },
+          { screen: 'inventory', label: 'Open Inventory' },
           { screen: 'dashboard', label: 'Open Dashboard' }
         ])
       };
@@ -973,10 +973,10 @@
         return {
           topic: 'receivables',
           answer: tl
-            ? 'Narito kung paano mag-record ng bayad (Payment) at BIR Form 2307 EWT, o tingnan ang Aging at SOA:\n1. Buksan ang Receivables & Aging sa sidebar.\n2. Piliin ang open o overdue na Sales Invoice at i-click ang "Record Payment".\n3. Piliin ang Payment Method (Cash, Dated Check, PDC, Bank Transfer, GCash/Maya, o Other), ilagay ang Amount Received, Reference No., at optional Withholding Tax (BIR 2307 EWT).\n4. I-save upang awtomatikong mabawasan ang Remaining Balance.\n5. Maaari ka ring mag-switch sa Aging Report tab o mag-print ng Statement of Account (SOA) ng customer.'
-            : 'Here is how to record a customer payment, BIR Form 2307 EWT, and review Aging / SOA:\n1. Open Receivables & Aging from the sidebar.\n2. Locate the open or overdue Sales Invoice and click "Record Payment".\n3. Choose the Payment Method (Cash, Dated Check, PDC, Bank Transfer, GCash/Maya, or Other), enter Amount Received, Reference No., and optional Withholding Tax (BIR 2307 EWT).\n4. Save to update the live Remaining Balance immediately.\n5. Use the Aging Report and Customer SOA views to export or print statements.',
+            ? 'Narito kung paano mag-record ng bayad (Payment) at BIR Form 2307 EWT, o tingnan ang Aging at SOA:\n1. Buksan ang Receivables sa sidebar.\n2. Piliin ang open o overdue na Sales Invoice at i-click ang "Record Payment".\n3. Piliin ang Payment Method (Cash, Dated Check, PDC, Bank Transfer, GCash/Maya, o Other), ilagay ang Amount Received, Reference No., at optional Withholding Tax (BIR 2307 EWT).\n4. I-save upang awtomatikong mabawasan ang Remaining Balance.\n5. Maaari ka ring mag-switch sa Aging Report tab o mag-print ng Statement of Account (SOA) ng customer.'
+            : 'Here is how to record a customer payment, BIR Form 2307 EWT, and review Aging / SOA:\n1. Open Receivables from the sidebar.\n2. Locate the open or overdue Sales Invoice and click "Record Payment".\n3. Choose the Payment Method (Cash, Dated Check, PDC, Bank Transfer, GCash/Maya, or Other), enter Amount Received, Reference No., and optional Withholding Tax (BIR 2307 EWT).\n4. Save to update the live Remaining Balance immediately.\n5. Use the Aging Report and Customer SOA views to export or print statements.',
           navigationActions: filterNavActions(roleName, [
-            { screen: 'receivables', label: 'Open Receivables & Aging' },
+            { screen: 'receivables', label: 'Open Receivables' },
             { screen: 'customers', label: 'Open Customers' }
           ])
         };
@@ -985,11 +985,11 @@
         return {
           topic: 'receivables',
           answer: tl
-            ? 'Ang pag-record ng customer payments at BIR Form 2307 EWT ay gawain ng Accounting Staff — hindi ng Billing Clerk.\n\nBilang Billing Clerk, maaari mo pa ring tingnan (read-only) ang mga open balances, aging, at Statement of Account (SOA) sa Receivables & Aging, o pamahalaan ang Sales Invoices sa Issue & Print Invoices.'
-            : 'Recording customer payments and BIR Form 2307 EWT collections is handled by Accounting Staff, not by Billing Clerk.\n\nAs a Billing Clerk, you can still view customer balances, aging buckets, and Statements of Account (read-only) in Receivables & Aging, or manage invoicing in Issue & Print Invoices.',
+            ? 'Ang pag-record ng customer payments at BIR Form 2307 EWT ay gawain ng Accounting Staff — hindi ng Billing Clerk.\n\nBilang Billing Clerk, maaari mo pa ring tingnan (read-only) ang mga open balances, aging, at Statement of Account (SOA) sa Receivables, o pamahalaan ang Sales Invoices sa Sales Invoices.'
+            : 'Recording customer payments and BIR Form 2307 EWT collections is handled by Accounting Staff, not by Billing Clerk.\n\nAs a Billing Clerk, you can still view customer balances, aging buckets, and Statements of Account (read-only) in Receivables, or manage invoicing in Sales Invoices.',
           navigationActions: filterNavActions(roleName, [
-            { screen: 'receivables', label: 'View Receivables & Aging' },
-            { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+            { screen: 'receivables', label: 'View Receivables' },
+            { screen: 'invoices', label: 'Open Sales Invoices' }
           ])
         };
       }
@@ -997,56 +997,56 @@
         return {
           topic: 'receivables',
           answer: tl
-            ? 'Ang pag-record ng customer payments at collections ay pinamamahalaan ng Accounting Staff sa Receivables & Aging. Bilang Admin / Management, maaari mong suriin ang kabuuang sales sa Executive Reports at aprubahan ang adjustments sa Disputes & Memos.'
-            : 'Recording customer payments and managing collections is handled by Accounting Staff in Receivables & Aging. As Admin / Management, you can analyze combined sales in Executive Reports and approve Credit/Debit Memos in Disputes & Memos.',
+            ? 'Ang pag-record ng customer payments at collections ay pinamamahalaan ng Accounting Staff sa Receivables. Bilang Admin / Management, maaari mong suriin ang kabuuang sales sa Reports at aprubahan ang adjustments sa Disputes.'
+            : 'Recording customer payments and managing collections is handled by Accounting Staff in Receivables. As Admin / Management, you can analyze combined sales in Reports and approve Credit/Debit Memos in Disputes.',
           navigationActions: filterNavActions(roleName, [
-            { screen: 'reports', label: 'Open Executive Reports' },
-            { screen: 'disputes', label: 'Open Disputes & Memos' }
+            { screen: 'reports', label: 'Open Reports' },
+            { screen: 'disputes', label: 'Open Disputes' }
           ])
         };
       }
       return {
         topic: 'receivables',
         answer: tl
-          ? 'Ang pag-record ng bayad at receivables tracking ay responsibilidad ng Accounting Staff. Ang Warehouse Staff role ay nakatuon lamang sa Inventory & FIFO.'
-          : 'Recording payments and managing receivables is handled by Accounting Staff. Your Warehouse Staff role is scoped to Inventory & FIFO operations.',
+          ? 'Ang pag-record ng bayad at receivables tracking ay responsibilidad ng Accounting Staff. Ang Warehouse Staff role ay nakatuon lamang sa Inventory.'
+          : 'Recording payments and managing receivables is handled by Accounting Staff. Your Warehouse Staff role is scoped to Inventory operations.',
         navigationActions: filterNavActions(roleName, [
-          { screen: 'inventory', label: 'Open Inventory & FIFO' },
+          { screen: 'inventory', label: 'Open Inventory' },
           { screen: 'dashboard', label: 'Open Dashboard' }
         ])
       };
     }
 
-    // 6. Executive Reports
+    // 6. Reports
     if (/\b(executive\s+report|daily\s+sales\s+report|inventory\s+summary|reports?\s+(?:screen|page|module)|export\s+(?:sales|inventory)|ulat|report)\b/i.test(q)) {
       if (roleName === ROLES.ADMIN) {
         return {
           topic: 'reports',
           answer: tl
-            ? 'Narito kung paano gumawa at mag-export ng Executive Reports:\n1. Buksan ang Executive Reports sa sidebar.\n2. Piliin ang "Daily Sales Report" (pinagsamang Order Invoices at POS Sales) o "Inventory Summary & Reorder Report".\n3. Pumili ng date range (30d / 90d / 180d o custom From–To) at i-click ang "Generate Report".\n4. I-click ang "Export CSV" o "Print Report" para sa kopya ng management.'
-            : 'Here is how to generate and export Executive Reports:\n1. Open Executive Reports from the sidebar.\n2. Choose between "Daily Sales Report" (combined Order Invoices + POS Counter Sales) or "Inventory Summary & Reorder Report".\n3. Set your date range (30d / 90d / 180d or custom dates) and click "Generate Report".\n4. Click "Export CSV" or "Print Report" for management copies.',
-          navigationActions: filterNavActions(roleName, [{ screen: 'reports', label: 'Open Executive Reports' }])
+            ? 'Narito kung paano gumawa at mag-export ng Reports:\n1. Buksan ang Reports sa sidebar.\n2. Piliin ang "Daily Sales Report" (pinagsamang Order Invoices at POS Sales) o "Inventory Summary & Reorder Report".\n3. Pumili ng date range (30d / 90d / 180d o custom From–To) at i-click ang "Generate Report".\n4. I-click ang "Export CSV" o "Print Report" para sa kopya ng management.'
+            : 'Here is how to generate and export Reports:\n1. Open Reports from the sidebar.\n2. Choose between "Daily Sales Report" (combined Order Invoices + POS Counter Sales) or "Inventory Summary & Reorder Report".\n3. Set your date range (30d / 90d / 180d or custom dates) and click "Generate Report".\n4. Click "Export CSV" or "Print Report" for management copies.',
+          navigationActions: filterNavActions(roleName, [{ screen: 'reports', label: 'Open Reports' }])
         };
       }
       const extraTl = roleName === ROLES.ACCOUNTING
-        ? 'Maaari kang mag-export ng Receivables Aging at Customer SOA sa Receivables & Aging.'
+        ? 'Maaari kang mag-export ng Receivables Aging at Customer SOA sa Receivables.'
         : roleName === ROLES.BILLING
-        ? 'Maaari mong tingnan ang iyong invoices at POS sales sa Issue & Print Invoices at Point of Sale (POS).'
-        : 'Maaari mong tingnan ang live stock levels at FIFO batches sa Inventory & FIFO.';
+        ? 'Maaari mong tingnan ang iyong invoices at POS sales sa Sales Invoices at Point of Sale.'
+        : 'Maaari mong tingnan ang live stock levels at FIFO batches sa Inventory.';
       const extraEn = roleName === ROLES.ACCOUNTING
-        ? 'You can export Receivables Aging and print Customer SOAs from Receivables & Aging.'
+        ? 'You can export Receivables Aging and print Customer SOAs from Receivables.'
         : roleName === ROLES.BILLING
-        ? 'You can review your issued invoices and POS transactions from Issue & Print Invoices and Point of Sale (POS).'
-        : 'You can inspect live stock levels and FIFO batches directly inside Inventory & FIFO.';
+        ? 'You can review your issued invoices and POS transactions from Sales Invoices and Point of Sale.'
+        : 'You can inspect live stock levels and FIFO batches directly inside Inventory.';
       return {
         topic: 'reports',
         answer: tl
-          ? 'Ang Executive Reports ay para lamang sa Admin / Management (ang role mo ay ' + roleName + '). ' + extraTl
-          : 'Executive Reports are restricted to Admin / Management (your current role is ' + roleName + '). ' + extraEn,
+          ? 'Ang Reports ay para lamang sa Admin / Management (ang role mo ay ' + roleName + '). ' + extraTl
+          : 'Reports are restricted to Admin / Management (your current role is ' + roleName + '). ' + extraEn,
         navigationActions: filterNavActions(roleName, [
-          { screen: 'receivables', label: 'Open Receivables & Aging' },
-          { screen: 'invoices', label: 'Open Issue & Print Invoices' },
-          { screen: 'inventory', label: 'Open Inventory & FIFO' }
+          { screen: 'receivables', label: 'Open Receivables' },
+          { screen: 'invoices', label: 'Open Sales Invoices' },
+          { screen: 'inventory', label: 'Open Inventory' }
         ])
       };
     }
@@ -1060,72 +1060,72 @@
         return {
           topic: 'verify-quantity',
           answer: tl
-            ? 'Narito kung paano i-verify ang Warehouse Release at Delivery Receipt (DR):\n1. Buksan ang Verify Releases sa sidebar.\n2. Piliin ang released Delivery Receipt (DR) at i-compare ang Warehouse Reported qty laban sa Delivery Receipt qty.\n3. Ilagay ang Verified qty para sa bawat item at i-click ang "Save Verification".\n4. Kapag tugma na lahat at walang flag, maaari nang i-issue ang Sales Invoice sa Issue & Print Invoices.'
-            : 'Here is how to verify Warehouse Releases against Delivery Receipts (DR):\n1. Open Verify Releases from the sidebar.\n2. Select a submitted Delivery Receipt and compare Warehouse Reported quantity against the Delivery Receipt quantity.\n3. Enter the final Verified quantity for each item and save.\n4. Once all items on the DR are verified with zero mismatch flags, proceed to Issue & Print Invoices.',
+            ? 'Narito kung paano i-verify ang Warehouse Release at Delivery Receipt (DR):\n1. Buksan ang Verify Releases sa sidebar.\n2. Piliin ang released Delivery Receipt (DR) at i-compare ang Warehouse Reported qty laban sa Delivery Receipt qty.\n3. Ilagay ang Verified qty para sa bawat item at i-click ang "Save Verification".\n4. Kapag tugma na lahat at walang flag, maaari nang i-issue ang Sales Invoice sa Sales Invoices.'
+            : 'Here is how to verify Warehouse Releases against Delivery Receipts (DR):\n1. Open Verify Releases from the sidebar.\n2. Select a submitted Delivery Receipt and compare Warehouse Reported quantity against the Delivery Receipt quantity.\n3. Enter the final Verified quantity for each item and save.\n4. Once all items on the DR are verified with zero mismatch flags, proceed to Sales Invoices.',
           navigationActions: filterNavActions(roleName, [
             { screen: 'verify-quantity', label: 'Open Verify Releases' },
-            { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+            { screen: 'invoices', label: 'Open Sales Invoices' }
           ])
         };
       }
       return {
         topic: 'verify-quantity',
         answer: tl
-          ? 'Ang pag-verify ng Delivery Receipt (DR) quantities at weight mismatches ay ginagawa ng Billing Clerk sa Verify Releases. ' + (roleName === ROLES.WAREHOUSE ? 'Bilang Warehouse Staff, ikaw ang nagsu-submit ng Warehouse Release sa Inventory & FIFO.' : 'Makikita ng Admin / Management ang stock movements sa Inventory & FIFO.')
-          : 'Verifying Delivery Receipt quantities and clearing mismatch flags is handled by the Billing Clerk in Verify Releases. ' + (roleName === ROLES.WAREHOUSE ? 'As Warehouse Staff, you submit the physical release quantities and DR number inside Inventory & FIFO.' : 'You can track related stock releases or invoices from your role screens below.'),
+          ? 'Ang pag-verify ng Delivery Receipt (DR) quantities at weight mismatches ay ginagawa ng Billing Clerk sa Verify Releases. ' + (roleName === ROLES.WAREHOUSE ? 'Bilang Warehouse Staff, ikaw ang nagsu-submit ng Warehouse Release sa Inventory.' : 'Makikita ng Admin / Management ang stock movements sa Inventory.')
+          : 'Verifying Delivery Receipt quantities and clearing mismatch flags is handled by the Billing Clerk in Verify Releases. ' + (roleName === ROLES.WAREHOUSE ? 'As Warehouse Staff, you submit the physical release quantities and DR number inside Inventory.' : 'You can track related stock releases or invoices from your role screens below.'),
         navigationActions: filterNavActions(roleName, [
-          { screen: 'inventory', label: 'Open Inventory & FIFO' },
-          { screen: 'reports', label: 'Open Executive Reports' },
-          { screen: 'receivables', label: 'Open Receivables & Aging' }
+          { screen: 'inventory', label: 'Open Inventory' },
+          { screen: 'reports', label: 'Open Reports' },
+          { screen: 'receivables', label: 'Open Receivables' }
         ])
       };
     }
 
-    // 8. Inventory & FIFO
+    // 8. Inventory
     if (asksSubmitRelease || /\b(inventory|imbentaryo|stock[\s-]?in|fifo|batch|batches|add\s+(?:steel\s+)?item|new\s+item|bagong\s+item|adjust\s+stock|stock\s+adjustment|receive\s+stock|produce\s+stock|reorder|low\s+stock)\b/i.test(q)) {
       if (roleName === ROLES.WAREHOUSE || roleName === ROLES.ADMIN) {
         if (asksSubmitRelease) {
           return {
             topic: 'inventory',
             answer: tl
-              ? 'Narito kung paano mag-submit ng Warehouse Release (partial o full delivery):\n1. Buksan ang Inventory & FIFO sa sidebar.\n2. Pumunta sa tab na "Warehouse Releases" (Pending Orders).\n3. Piliin ang pending Customer Order at i-click ang "Submit Release".\n4. Ilagay ang Delivery Receipt No. (DR No.) at ang aktwal na ni-release na dami (pcs o kg) — suportado ang partial delivery.\n5. I-submit upang awtomatikong mag-deduct ang stock gamit ang FIFO (oldest batch first) at maipasa sa Billing Clerk para sa verification.'
-              : 'Here is how to submit a Warehouse Release (full or partial delivery):\n1. Open Inventory & FIFO from the sidebar.\n2. Switch to the "Warehouse Releases" tab showing pending Customer Orders.\n3. Click "Submit Release" on the order, enter the Delivery Receipt No. (DR No.), and enter the released quantity (pcs or kg — partial deliveries are supported).\n4. Submit to deduct FIFO batches automatically (oldest first) and notify the Billing Clerk for verification.',
-            navigationActions: filterNavActions(roleName, [{ screen: 'inventory', label: 'Open Inventory & FIFO' }])
+              ? 'Narito kung paano mag-submit ng Warehouse Release (partial o full delivery):\n1. Buksan ang Inventory sa sidebar.\n2. Pumunta sa tab na "Warehouse Releases" (Pending Orders).\n3. Piliin ang pending Customer Order at i-click ang "Submit Release".\n4. Ilagay ang Delivery Receipt No. (DR No.) at ang aktwal na ni-release na dami (pcs o kg) — suportado ang partial delivery.\n5. I-submit upang awtomatikong mag-deduct ang stock gamit ang FIFO (oldest batch first) at maipasa sa Billing Clerk para sa verification.'
+              : 'Here is how to submit a Warehouse Release (full or partial delivery):\n1. Open Inventory from the sidebar.\n2. Switch to the "Warehouse Releases" tab showing pending Customer Orders.\n3. Click "Submit Release" on the order, enter the Delivery Receipt No. (DR No.), and enter the released quantity (pcs or kg — partial deliveries are supported).\n4. Submit to deduct FIFO batches automatically (oldest first) and notify the Billing Clerk for verification.',
+            navigationActions: filterNavActions(roleName, [{ screen: 'inventory', label: 'Open Inventory' }])
           };
         }
         return {
           topic: 'inventory',
           answer: tl
-            ? 'Narito kung paano pamahalaan ang Inventory at FIFO Batches:\n1. Buksan ang Inventory & FIFO sa sidebar.\n2. Sa Catalog tab, i-click ang "+ Add Steel Item" para magdagdag ng bagong tubo (Piece) o scrap (Kg).\n3. I-click ang "Stock-In" para mag-record ng bagong Received o Produced FIFO batch.\n4. Gamitin ang "Warehouse Releases" tab para mag-release ng orders, o "Stock Adjustment" (may required reason) para sa physical count reconciliation.'
-            : 'Here is how to manage Inventory & FIFO Batches:\n1. Open Inventory & FIFO from the sidebar.\n2. Use "+ Add Steel Item" to add a new Piece-based pipe or Kg-based scrap item.\n3. Click "Stock-In" to record new Received or Produced FIFO stock batches.\n4. Use the "Warehouse Releases" tab to fulfill customer orders, or "Stock Adjustment" (with a mandatory reason) for cycle-count adjustments.',
+            ? 'Narito kung paano pamahalaan ang Inventory at FIFO Batches:\n1. Buksan ang Inventory sa sidebar.\n2. Sa Catalog tab, i-click ang "+ Add Steel Item" para magdagdag ng bagong tubo (Piece) o scrap (Kg).\n3. I-click ang "Stock-In" para mag-record ng bagong Received o Produced FIFO batch.\n4. Gamitin ang "Warehouse Releases" tab para mag-release ng orders, o "Stock Adjustment" (may required reason) para sa physical count reconciliation.'
+            : 'Here is how to manage Inventory Batches:\n1. Open Inventory from the sidebar.\n2. Use "+ Add Steel Item" to add a new Piece-based pipe or Kg-based scrap item.\n3. Click "Stock-In" to record new Received or Produced FIFO stock batches.\n4. Use the "Warehouse Releases" tab to fulfill customer orders, or "Stock Adjustment" (with a mandatory reason) for cycle-count adjustments.',
           navigationActions: filterNavActions(roleName, [
-            { screen: 'inventory', label: 'Open Inventory & FIFO' },
-            { screen: 'reports', label: 'Open Executive Reports' }
+            { screen: 'inventory', label: 'Open Inventory' },
+            { screen: 'reports', label: 'Open Reports' }
           ])
         };
       }
       return {
         topic: 'inventory',
         answer: tl
-          ? 'Ang pamamahala ng Inventory, FIFO batches, at pag-submit ng Warehouse Release ay gawain ng Warehouse Staff at Admin / Management (ang role mo ay ' + roleName + '). ' + (roleName === ROLES.BILLING ? 'Bilang Billing Clerk, maaari mong i-verify ang mga submitted DR sa Verify Releases at tingnan ang live stock at presyo sa Dynamic Price List.' : 'Bilang Accounting Staff, ang iyong access ay nakatuon sa Receivables & Aging at Disputes & Memos.')
-          : 'Managing steel inventory, FIFO batches, and submitting Warehouse Releases are handled by Warehouse Staff and Admin / Management (your current role is ' + roleName + '). ' + (roleName === ROLES.BILLING ? 'As Billing Clerk, you can verify submitted releases in Verify Releases and check current stock and pricing in Dynamic Price List.' : 'As Accounting Staff, your workspace is focused on Receivables & Aging and Disputes & Memos.'),
+          ? 'Ang pamamahala ng Inventory, FIFO batches, at pag-submit ng Warehouse Release ay gawain ng Warehouse Staff at Admin / Management (ang role mo ay ' + roleName + '). ' + (roleName === ROLES.BILLING ? 'Bilang Billing Clerk, maaari mong i-verify ang mga submitted DR sa Verify Releases at tingnan ang live stock at presyo sa Price List.' : 'Bilang Accounting Staff, ang iyong access ay nakatuon sa Receivables at Disputes.')
+          : 'Managing steel inventory, FIFO batches, and submitting Warehouse Releases are handled by Warehouse Staff and Admin / Management (your current role is ' + roleName + '). ' + (roleName === ROLES.BILLING ? 'As Billing Clerk, you can verify submitted releases in Verify Releases and check current stock and pricing in Price List.' : 'As Accounting Staff, your workspace is focused on Receivables and Disputes.'),
         navigationActions: filterNavActions(roleName, [
           { screen: 'verify-quantity', label: 'Open Verify Releases' },
-          { screen: 'price-list', label: 'Open Dynamic Price List' },
-          { screen: 'receivables', label: 'Open Receivables & Aging' }
+          { screen: 'price-list', label: 'Open Price List' },
+          { screen: 'receivables', label: 'Open Receivables' }
         ])
       };
     }
 
-    // 9. Dynamic Price List
+    // 9. Price List
     if (/\b(price[\s-]?list|weekly\s+price|update\s+.*price|add\s+.*price|approve\s+.*price|price\s+override|override\s+.*price|presyo|price\s+history|price\s+trend)\b/i.test(q)) {
       if (roleName === ROLES.ADMIN) {
         return {
           topic: 'price-list',
           answer: tl
-            ? 'Narito kung paano mag-update ng Weekly Price List at mag-override ng order price:\n1. Buksan ang Dynamic Price List sa sidebar.\n2. I-click ang "+ Add Approved Price" (o "Update Price" sa tabi ng item), ilagay ang bagong 12% VAT-inclusive Unit Price at Effective Date, at i-save.\n3. I-click ang "History / Trend" upang makita ang weekly price movement ng produkto.\n4. Para sa Order Price Override (bago ma-invoice ang order), pumunta sa "Order Price Overrides" tab at piliin ang aprubadong presyo.'
-            : 'Here is how to update the Weekly Price List and apply Order Price Overrides:\n1. Open Dynamic Price List from the sidebar.\n2. Click "+ Add Approved Price" (or "Update Price" on a product), enter the new 12% VAT-inclusive Unit Price and Effective Date, and save.\n3. Click "History / Trend" on any item to inspect historical weekly pricing.\n4. To override a line price on an uninvoiced order, switch to the "Order Price Overrides" tab and apply an approved rate.',
-          navigationActions: filterNavActions(roleName, [{ screen: 'price-list', label: 'Open Dynamic Price List' }])
+            ? 'Narito kung paano mag-update ng Weekly Price List at mag-override ng order price:\n1. Buksan ang Price List sa sidebar.\n2. I-click ang "+ Add Approved Price" (o "Update Price" sa tabi ng item), ilagay ang bagong 12% VAT-inclusive Unit Price at Effective Date, at i-save.\n3. I-click ang "History / Trend" upang makita ang weekly price movement ng produkto.\n4. Para sa Order Price Override (bago ma-invoice ang order), pumunta sa "Order Price Overrides" tab at piliin ang aprubadong presyo.'
+            : 'Here is how to update the Weekly Price List and apply Order Price Overrides:\n1. Open Price List from the sidebar.\n2. Click "+ Add Approved Price" (or "Update Price" on a product), enter the new 12% VAT-inclusive Unit Price and Effective Date, and save.\n3. Click "History / Trend" on any item to inspect historical weekly pricing.\n4. To override a line price on an uninvoiced order, switch to the "Order Price Overrides" tab and apply an approved rate.',
+          navigationActions: filterNavActions(roleName, [{ screen: 'price-list', label: 'Open Price List' }])
         };
       }
       if (roleName === ROLES.BILLING) {
@@ -1134,26 +1134,26 @@
           topic: 'price-list',
           answer: asksEditPrice
             ? (tl
-              ? 'Ang pag-approve ng bagong weekly price at Order Price Override ay pinamamahalaan ng Admin / Management.\n\nBilang Billing Clerk, maaari mong tingnan ang lahat ng kasalukuyang aprubadong 12% VAT-inclusive unit prices at price history trends sa Dynamic Price List, at maglagay ng negotiated discount % sa Customer Orders.'
-              : 'Approving new weekly prices and applying Order Price Overrides are handled by Admin / Management.\n\nAs a Billing Clerk, you can view all active 12% VAT-inclusive unit prices and price trends in Dynamic Price List, and apply negotiated line discounts when creating Customer Orders.')
+              ? 'Ang pag-approve ng bagong weekly price at Order Price Override ay pinamamahalaan ng Admin / Management.\n\nBilang Billing Clerk, maaari mong tingnan ang lahat ng kasalukuyang aprubadong 12% VAT-inclusive unit prices at price history trends sa Price List, at maglagay ng negotiated discount % sa Customer Orders.'
+              : 'Approving new weekly prices and applying Order Price Overrides are handled by Admin / Management.\n\nAs a Billing Clerk, you can view all active 12% VAT-inclusive unit prices and price trends in Price List, and apply negotiated line discounts when creating Customer Orders.')
             : (tl
-              ? 'Makikita ang lahat ng kasalukuyang aprubadong weekly 12% VAT-inclusive unit prices (per Piece at per Kg) sa Dynamic Price List:\n1. Buksan ang Dynamic Price List sa sidebar.\n2. Mag-search ayon sa Item Code, pangalan ng tubo/scrap, o category.\n3. I-click ang "History / Trend" sa anumang produkto para makita ang nakaraang presyo.'
-              : 'You can view all active weekly 12% VAT-inclusive unit prices (per Piece and per Kg) in Dynamic Price List:\n1. Open Dynamic Price List from the sidebar.\n2. Filter by category or search by item code, pipe size, or schedule.\n3. Click "History / Trend" on any item to view previous weekly rates.'),
+              ? 'Makikita ang lahat ng kasalukuyang aprubadong weekly 12% VAT-inclusive unit prices (per Piece at per Kg) sa Price List:\n1. Buksan ang Price List sa sidebar.\n2. Mag-search ayon sa Item Code, pangalan ng tubo/scrap, o category.\n3. I-click ang "History / Trend" sa anumang produkto para makita ang nakaraang presyo.'
+              : 'You can view all active weekly 12% VAT-inclusive unit prices (per Piece and per Kg) in Price List:\n1. Open Price List from the sidebar.\n2. Filter by category or search by item code, pipe size, or schedule.\n3. Click "History / Trend" on any item to view previous weekly rates.'),
           navigationActions: filterNavActions(roleName, [
-            { screen: 'price-list', label: 'Open Dynamic Price List' },
-            { screen: 'orders', label: 'Open Customer Orders' }
+            { screen: 'price-list', label: 'Open Price List' },
+            { screen: 'orders', label: 'Open Orders' }
           ])
         };
       }
       return {
         topic: 'price-list',
         answer: tl
-          ? 'Ang Dynamic Price List ay pinamamahalaan ng Admin / Management at makikita ng Billing Clerk (ang role mo ay ' + roleName + ').'
-          : 'The Dynamic Price List is managed by Admin / Management and viewable by Billing Clerk (your current role is ' + roleName + ').',
+          ? 'Ang Price List ay pinamamahalaan ng Admin / Management at makikita ng Billing Clerk (ang role mo ay ' + roleName + ').'
+          : 'The Price List is managed by Admin / Management and viewable by Billing Clerk (your current role is ' + roleName + ').',
         navigationActions: filterNavActions(roleName, [
           { screen: 'dashboard', label: 'Open Dashboard' },
-          { screen: 'inventory', label: 'Open Inventory & FIFO' },
-          { screen: 'receivables', label: 'Open Receivables & Aging' }
+          { screen: 'inventory', label: 'Open Inventory' },
+          { screen: 'receivables', label: 'Open Receivables' }
         ])
       };
     }
@@ -1164,33 +1164,33 @@
         return {
           topic: 'invoices',
           answer: tl
-            ? 'Narito kung paano gumawa at mag-print ng BIR Sales Invoice:\n1. Siguraduhing na-verify muna ang Delivery Receipt (DR) sa Verify Releases.\n2. Buksan ang Issue & Print Invoices sa sidebar.\n3. Sa listahan ng "Ready to Invoice" (verified DRs), i-click ang "Prepare Sales Invoice".\n4. Suriin o i-edit ang Delivery Address (kung iba sa billing address), Salesman / Agent Name, optional charges, at 1% EWT (BIR Form 2307) — awtomatikong kinukuwenta ang 12% VAT-Inclusive breakdown at Due Date (DR Date + Credit Terms).\n5. I-click ang "Issue Sales Invoice" at pindutin ang "Print Sales Invoice" para sa BIR printout na may 4-column signature block.'
-            : 'Here is how to issue and print a BIR Sales Invoice:\n1. Make sure the Delivery Receipt (DR) is verified first in Verify Releases.\n2. Open Issue & Print Invoices from the sidebar.\n3. Under "Ready to Invoice", click "Prepare Sales Invoice" on the verified DR.\n4. Review or edit the Delivery Address (if separate from billing), Salesman / Agent Name, optional charges, and 1% EWT checkbox — the 12% VAT-Inclusive breakdown and Due Date (DR Date + Credit Terms) calculate automatically.\n5. Click "Issue Sales Invoice", then click "Print" for the formatted Sales Invoice with the 4-column signature block.',
+            ? 'Narito kung paano gumawa at mag-print ng BIR Sales Invoice:\n1. Siguraduhing na-verify muna ang Delivery Receipt (DR) sa Verify Releases.\n2. Buksan ang Sales Invoices sa sidebar.\n3. Sa listahan ng "Ready to Invoice" (verified DRs), i-click ang "Prepare Sales Invoice".\n4. Suriin o i-edit ang Delivery Address (kung iba sa billing address), Salesman / Agent Name, optional charges, at 1% EWT (BIR Form 2307) — awtomatikong kinukuwenta ang 12% VAT-Inclusive breakdown at Due Date (DR Date + Credit Terms).\n5. I-click ang "Issue Sales Invoice" at pindutin ang "Print Sales Invoice" para sa BIR printout na may 4-column signature block.'
+            : 'Here is how to issue and print a BIR Sales Invoice:\n1. Make sure the Delivery Receipt (DR) is verified first in Verify Releases.\n2. Open Sales Invoices from the sidebar.\n3. Under "Ready to Invoice", click "Prepare Sales Invoice" on the verified DR.\n4. Review or edit the Delivery Address (if separate from billing), Salesman / Agent Name, optional charges, and 1% EWT checkbox — the 12% VAT-Inclusive breakdown and Due Date (DR Date + Credit Terms) calculate automatically.\n5. Click "Issue Sales Invoice", then click "Print" for the formatted Sales Invoice with the 4-column signature block.',
           navigationActions: filterNavActions(roleName, [
-            { screen: 'invoices', label: 'Open Issue & Print Invoices' },
+            { screen: 'invoices', label: 'Open Sales Invoices' },
             { screen: 'verify-quantity', label: 'Open Verify Releases' }
           ])
         };
       }
       const extraTl = roleName === ROLES.ACCOUNTING
-        ? 'Bilang Accounting Staff, maaari mong tingnan ang mga issued Sales Invoices at mag-record ng bayad sa Receivables & Aging.'
+        ? 'Bilang Accounting Staff, maaari mong tingnan ang mga issued Sales Invoices at mag-record ng bayad sa Receivables.'
         : roleName === ROLES.ADMIN
-        ? 'Bilang Admin / Management, makikita mo ang buong sales ledger sa Executive Reports.'
-        : 'Bilang Warehouse Staff, mag-submit muna ng Warehouse Release sa Inventory & FIFO upang ma-invoice ito ng Billing Clerk.';
+        ? 'Bilang Admin / Management, makikita mo ang buong sales ledger sa Reports.'
+        : 'Bilang Warehouse Staff, mag-submit muna ng Warehouse Release sa Inventory upang ma-invoice ito ng Billing Clerk.';
       const extraEn = roleName === ROLES.ACCOUNTING
-        ? 'As Accounting Staff, you can inspect issued Sales Invoices and record payments in Receivables & Aging.'
+        ? 'As Accounting Staff, you can inspect issued Sales Invoices and record payments in Receivables.'
         : roleName === ROLES.ADMIN
-        ? 'As Admin / Management, you can review all issued Sales Invoices inside Executive Reports.'
-        : 'As Warehouse Staff, submit Warehouse Releases in Inventory & FIFO so Billing Clerk can verify and invoice them.';
+        ? 'As Admin / Management, you can review all issued Sales Invoices inside Reports.'
+        : 'As Warehouse Staff, submit Warehouse Releases in Inventory so Billing Clerk can verify and invoice them.';
       return {
         topic: 'invoices',
         answer: tl
           ? 'Ang paggawa at pag-print ng Sales Invoice ay gawain ng Billing Clerk (ang role mo ay ' + roleName + '). ' + extraTl
           : 'Issuing and printing Sales Invoices is handled by the Billing Clerk role (your current role is ' + roleName + '). ' + extraEn,
         navigationActions: filterNavActions(roleName, [
-          { screen: 'receivables', label: 'Open Receivables & Aging' },
-          { screen: 'reports', label: 'Open Executive Reports' },
-          { screen: 'inventory', label: 'Open Inventory & FIFO' }
+          { screen: 'receivables', label: 'Open Receivables' },
+          { screen: 'reports', label: 'Open Reports' },
+          { screen: 'inventory', label: 'Open Inventory' }
         ])
       };
     }
@@ -1202,32 +1202,32 @@
           topic: 'orders',
           answer: tl
             ? 'Narito kung paano gumawa at pamahalaan ang Customer Order:\n1. Buksan ang Customer Orders sa sidebar.\n2. I-click ang "+ New Customer Order".\n3. Piliin ang Customer, Fulfillment Type (Delivery o Pickup), optional Delivery Address (kung iba sa billing address), at Salesman / Agent Name.\n4. Magdagdag ng steel items (Piece o Kg) at optional Negotiated Discount % — awtomatikong gagamitin ang aprubadong weekly price.\n5. I-save upang maipadala sa Warehouse Staff para sa stock release.'
-            : 'Here is how to create and manage Customer Orders:\n1. Open Customer Orders from the sidebar.\n2. Click "+ New Customer Order".\n3. Select the Customer, Fulfillment Type (Delivery or Pickup), optional Delivery Address (if separate from billing), and Salesman / Agent Name.\n4. Add steel items (Piece or Kg) with optional Negotiated Discount % — approved weekly prices populate automatically.\n5. Save the order to queue it for Warehouse release (Pending orders can also be cancelled before release).',
+            : 'Here is how to create and manage Customer Orders:\n1. Open Orders from the sidebar.\n2. Click "+ New Customer Order".\n3. Select the Customer, Fulfillment Type (Delivery or Pickup), optional Delivery Address (if separate from billing), and Salesman / Agent Name.\n4. Add steel items (Piece or Kg) with optional Negotiated Discount % — approved weekly prices populate automatically.\n5. Save the order to queue it for Warehouse release (Pending orders can also be cancelled before release).',
           navigationActions: filterNavActions(roleName, [
-            { screen: 'orders', label: 'Open Customer Orders' },
+            { screen: 'orders', label: 'Open Orders' },
             { screen: 'customers', label: 'Open Customers' }
           ])
         };
       }
       const extraTl = roleName === ROLES.WAREHOUSE
-        ? 'Bilang Warehouse Staff, makikita at ma-re-release mo ang mga pending orders sa Inventory & FIFO (Warehouse Releases tab).'
+        ? 'Bilang Warehouse Staff, makikita at ma-re-release mo ang mga pending orders sa Inventory (Warehouse Releases tab).'
         : roleName === ROLES.ADMIN
-        ? 'Bilang Admin / Management, maaari kang mag-apply ng Order Price Override sa Dynamic Price List.'
-        : 'Bilang Accounting Staff, susubaybayan mo ang mga na-invoice na order sa Receivables & Aging.';
+        ? 'Bilang Admin / Management, maaari kang mag-apply ng Order Price Override sa Price List.'
+        : 'Bilang Accounting Staff, susubaybayan mo ang mga na-invoice na order sa Receivables.';
       const extraEn = roleName === ROLES.WAREHOUSE
-        ? 'As Warehouse Staff, you fulfill pending orders from the Warehouse Releases tab inside Inventory & FIFO.'
+        ? 'As Warehouse Staff, you fulfill pending orders from the Warehouse Releases tab inside Inventory.'
         : roleName === ROLES.ADMIN
-        ? 'As Admin / Management, you can override uninvoiced order item prices inside Dynamic Price List.'
-        : 'As Accounting Staff, you track invoiced orders inside Receivables & Aging.';
+        ? 'As Admin / Management, you can override uninvoiced order item prices inside Price List.'
+        : 'As Accounting Staff, you track invoiced orders inside Receivables.';
       return {
         topic: 'orders',
         answer: tl
           ? 'Ang paggawa ng Customer Orders ay pinamamahalaan ng Billing Clerk (ang role mo ay ' + roleName + '). ' + extraTl
           : 'Creating and managing Customer Orders is handled by Billing Clerk (your current role is ' + roleName + '). ' + extraEn,
         navigationActions: filterNavActions(roleName, [
-          { screen: 'inventory', label: 'Open Inventory & FIFO' },
-          { screen: 'price-list', label: 'Open Dynamic Price List' },
-          { screen: 'receivables', label: 'Open Receivables & Aging' }
+          { screen: 'inventory', label: 'Open Inventory' },
+          { screen: 'price-list', label: 'Open Price List' },
+          { screen: 'receivables', label: 'Open Receivables' }
         ])
       };
     }
@@ -1242,7 +1242,7 @@
             : 'Here is how to manage the Customers directory:\n1. Open Customers from the sidebar.\n2. Click "+ Add Customer" to add a client (Name, TIN, Billing Address, Credit Terms, optional Credit Limit — leave blank for No Fixed Limit, and VAT-Exempt flag for government projects).\n3. You can also bulk-upload accounts via "Import CSV" or inspect any customer profile and live balance.',
           navigationActions: filterNavActions(roleName, [
             { screen: 'customers', label: 'Open Customers' },
-            { screen: 'receivables', label: 'Open Receivables & Aging' }
+            { screen: 'receivables', label: 'Open Receivables' }
           ])
         };
       }
@@ -1252,8 +1252,8 @@
           ? 'Ang Customers Directory ay pinamamahalaan ng Billing Clerk at Accounting Staff (ang role mo ay ' + roleName + ').'
           : 'The Customers Directory is managed by Billing Clerk and Accounting Staff (your current role is ' + roleName + ').',
         navigationActions: filterNavActions(roleName, [
-          { screen: 'reports', label: 'Open Executive Reports' },
-          { screen: 'inventory', label: 'Open Inventory & FIFO' },
+          { screen: 'reports', label: 'Open Reports' },
+          { screen: 'inventory', label: 'Open Inventory' },
           { screen: 'dashboard', label: 'Open Dashboard' }
         ])
       };
@@ -1273,20 +1273,20 @@
     // 14. General Role Help
     const roleCapabilities = {
       [ROLES.BILLING]: {
-        tl: 'Narito ang mga pangunahing gawain mo bilang Billing Clerk sa KiloBill:\n• Customer Orders — Gumawa ng bagong order (may Delivery Address, Salesman, at Discount %).\n• Verify Releases — I-reconcile ang Warehouse Reported qty laban sa Delivery Receipt (DR).\n• Issue & Print Invoices — Mag-issue at mag-print ng 12% VAT-Inclusive BIR Sales Invoice (may 1% EWT at 4-signature block).\n• Point of Sale (POS) — Magproseso ng walk-in Counter Sales Invoice (SI-POS-...) para sa pipes at scrap.\n• Dynamic Price List & Customers — Tingnan ang weekly approved prices at pamahalaan ang customer directory.\n• Disputes & Receivables — Mag-file ng dispute at tingnan (read-only) ang customer aging/SOA.\n\nMaaari ka ring magtanong ng live data dito tulad ng: "Magkano ang 2 inch GI pipe?", "Magkano utang ng NorthLuzon?", o "INV-2026-0006".',
-        en: 'Here is what you can do as Billing Clerk in KiloBill:\n• Customer Orders — Create orders with optional Delivery Address, Salesman / Agent, and line Discount %.\n• Verify Releases — Reconcile Warehouse Reported quantities against Delivery Receipts (DR).\n• Issue & Print Invoices — Generate and print 12% VAT-Inclusive BIR Sales Invoices per DR with optional 1% EWT.\n• Point of Sale (POS) — Process walk-in Counter Sales Invoices (SI-POS-...) for pipes and scrap.\n• Dynamic Price List & Customers — Check weekly approved prices and manage customer accounts.\n• Disputes & Receivables — File billing disputes and view (read-only) customer balances/SOA.\n\nYou can also query live data here, e.g. "Price of Sch 20 fence tube", "Magkano utang ng NorthLuzon?", or "ORD-2026-0006".'
+        tl: 'Narito ang mga pangunahing gawain mo bilang Billing Clerk sa KiloBill:\n• Customer Orders — Gumawa ng bagong order (may Delivery Address, Salesman, at Discount %).\n• Verify Releases — I-reconcile ang Warehouse Reported qty laban sa Delivery Receipt (DR).\n• Sales Invoices — Mag-issue at mag-print ng 12% VAT-Inclusive BIR Sales Invoice (may 1% EWT at 4-signature block).\n• Point of Sale — Magproseso ng walk-in Counter Sales Invoice (SI-POS-...) para sa pipes at scrap.\n• Price List & Customers — Tingnan ang weekly approved prices at pamahalaan ang customer directory.\n• Disputes & Receivables — Mag-file ng dispute at tingnan (read-only) ang customer aging/SOA.\n\nMaaari ka ring magtanong ng live data dito tulad ng: "Magkano ang 2 inch GI pipe?", "Magkano utang ng NorthLuzon?", o "INV-2026-0006".',
+        en: 'Here is what you can do as Billing Clerk in KiloBill:\n• Customer Orders — Create orders with optional Delivery Address, Salesman / Agent, and line Discount %.\n• Verify Releases — Reconcile Warehouse Reported quantities against Delivery Receipts (DR).\n• Sales Invoices — Generate and print 12% VAT-Inclusive BIR Sales Invoices per DR with optional 1% EWT.\n• Point of Sale — Process walk-in Counter Sales Invoices (SI-POS-...) for pipes and scrap.\n• Price List & Customers — Check weekly approved prices and manage customer accounts.\n• Disputes & Receivables — File billing disputes and view (read-only) customer balances/SOA.\n\nYou can also query live data here, e.g. "Price of Sch 20 fence tube", "Magkano utang ng NorthLuzon?", or "ORD-2026-0006".'
       },
       [ROLES.ACCOUNTING]: {
-        tl: 'Narito ang mga pangunahing gawain mo bilang Accounting Staff sa KiloBill:\n• Receivables & Aging — Mag-record ng bayad (Cash, Dated Check, PDC, Bank Transfer, GCash/Maya, Other) at BIR Form 2307 EWT, tingnan ang Aging buckets, at mag-print ng Customer SOA.\n• Disputes & Memos — I-resolve ang billing disputes at mag-issue ng Credit o Debit Memos.\n• Customers — Pamahalaan ang customer directory, credit terms, at VAT-exempt flags.\n\nMaaari ka ring magtanong ng live data dito tulad ng: "Sino pa ang may utang na lampas 30 days?", "Magkano utang ng NorthLuzon?", o "Show open billing disputes".',
-        en: 'Here is what you can do as Accounting Staff in KiloBill:\n• Receivables & Aging — Record customer payments across all 6 methods + BIR Form 2307 EWT, monitor Aging buckets, and print Customer SOAs.\n• Disputes & Memos — Resolve billing disputes and approve/issue Credit or Debit Memos.\n• Customers — Manage customer accounts, credit terms, and VAT-exempt status.\n\nYou can also run live queries here, e.g. "Show receivables aging breakdown by bucket", "Invoices for DPWH", or "INV-2026-0006".'
+        tl: 'Narito ang mga pangunahing gawain mo bilang Accounting Staff sa KiloBill:\n• Receivables — Mag-record ng bayad (Cash, Dated Check, PDC, Bank Transfer, GCash/Maya, Other) at BIR Form 2307 EWT, tingnan ang Aging buckets, at mag-print ng Customer SOA.\n• Disputes — I-resolve ang billing disputes at mag-issue ng Credit o Debit Memos.\n• Customers — Pamahalaan ang customer directory, credit terms, at VAT-exempt flags.\n\nMaaari ka ring magtanong ng live data dito tulad ng: "Sino pa ang may utang na lampas 30 days?", "Magkano utang ng NorthLuzon?", o "Show open billing disputes".',
+        en: 'Here is what you can do as Accounting Staff in KiloBill:\n• Receivables — Record customer payments across all 6 methods + BIR Form 2307 EWT, monitor Aging buckets, and print Customer SOAs.\n• Disputes — Resolve billing disputes and approve/issue Credit or Debit Memos.\n• Customers — Manage customer accounts, credit terms, and VAT-exempt status.\n\nYou can also run live queries here, e.g. "Show receivables aging breakdown by bucket", "Invoices for DPWH", or "INV-2026-0006".'
       },
       [ROLES.WAREHOUSE]: {
-        tl: 'Narito ang mga pangunahing gawain mo bilang Warehouse Staff sa KiloBill:\n• Inventory & FIFO — Magdagdag ng steel items (Piece / Kg), mag-record ng Stock-In FIFO batches, mag-submit ng Warehouse Releases (full o partial DR), at mag-log ng stock adjustments.\n• Dashboard — Bantayan ang low-stock reorder alerts at pending orders.\n\nMaaari ka ring magtanong ng live stock data dito tulad ng: "Which steel items are low on stock?", "May stock pa ba ng 4 inch black iron?", o "Show active FIFO stock batches".',
-        en: 'Here is what you can do as Warehouse Staff in KiloBill:\n• Inventory & FIFO — Manage steel items (Piece / Kg), record Stock-In FIFO batches, submit Warehouse Releases (full or partial DRs), and log stock adjustments.\n• Dashboard — Track low-stock reorder alerts and pending orders waiting for release.\n\nYou can also query live inventory here, e.g. "Which steel items are low on stock?", "May stock pa ba ng scrap?", or "Show pending orders waiting for release".'
+        tl: 'Narito ang mga pangunahing gawain mo bilang Warehouse Staff sa KiloBill:\n• Inventory — Magdagdag ng steel items (Piece / Kg), mag-record ng Stock-In FIFO batches, mag-submit ng Warehouse Releases (full o partial DR), at mag-log ng stock adjustments.\n• Dashboard — Bantayan ang low-stock reorder alerts at pending orders.\n\nMaaari ka ring magtanong ng live stock data dito tulad ng: "Which steel items are low on stock?", "May stock pa ba ng 4 inch black iron?", o "Show active FIFO stock batches".',
+        en: 'Here is what you can do as Warehouse Staff in KiloBill:\n• Inventory — Manage steel items (Piece / Kg), record Stock-In FIFO batches, submit Warehouse Releases (full or partial DRs), and log stock adjustments.\n• Dashboard — Track low-stock reorder alerts and pending orders waiting for release.\n\nYou can also query live inventory here, e.g. "Which steel items are low on stock?", "May stock pa ba ng scrap?", or "Show pending orders waiting for release".'
       },
       [ROLES.ADMIN]: {
-        tl: 'Narito ang mga pangunahing gawain mo bilang Admin / Management sa KiloBill:\n• Dynamic Price List — Mag-approve ng weekly 12% VAT-inclusive unit prices at mag-apply ng Order Price Overrides.\n• Executive Reports — Suriin at i-export ang Daily Sales Report at Inventory Summary.\n• Inventory & FIFO — Pamahalaan ang catalog, stock batches, at adjustments.\n• Disputes & Memos — I-resolve ang disputes at mag-issue ng Credit / Debit Memos.\n• User Accounts & Audit Log — Gumawa ng staff accounts, mag-reset ng password, at suriin ang immutable Audit Log.\n\nMaaari ka ring magtanong ng kahit anong live analytics tulad ng: "Magkano ang 2 inch GI pipe?", "Show top overdue customers", o "Magkano ang benta sa POS?".',
-        en: 'Here is what you can do as Admin / Management in KiloBill:\n• Dynamic Price List — Approve weekly 12% VAT-inclusive unit prices and apply Order Price Overrides.\n• Executive Reports — Generate and export Daily Sales Reports and Inventory Summaries.\n• Inventory & FIFO — Oversee the Mayer Steel catalog, FIFO stock batches, and adjustments.\n• Disputes & Memos — Resolve disputes and approve Credit or Debit Memos.\n• User Accounts & Audit Log — Manage staff accounts, reset passwords, and inspect the Audit Log.\n\nYou can also run live analytics here, e.g. "Price of Sch 20 fence tube", "Show top overdue customers", or "INV-2026-0006".'
+        tl: 'Narito ang mga pangunahing gawain mo bilang Admin / Management sa KiloBill:\n• Price List — Mag-approve ng weekly 12% VAT-inclusive unit prices at mag-apply ng Order Price Overrides.\n• Reports — Suriin at i-export ang Daily Sales Report at Inventory Summary.\n• Inventory — Pamahalaan ang catalog, stock batches, at adjustments.\n• Disputes — I-resolve ang disputes at mag-issue ng Credit / Debit Memos.\n• User Accounts & Audit Log — Gumawa ng staff accounts, mag-reset ng password, at suriin ang immutable Audit Log.\n\nMaaari ka ring magtanong ng kahit anong live analytics tulad ng: "Magkano ang 2 inch GI pipe?", "Show top overdue customers", o "Magkano ang benta sa POS?".',
+        en: 'Here is what you can do as Admin / Management in KiloBill:\n• Price List — Approve weekly 12% VAT-inclusive unit prices and apply Order Price Overrides.\n• Reports — Generate and export Daily Sales Reports and Inventory Summaries.\n• Inventory — Oversee the Mayer Steel catalog, FIFO stock batches, and adjustments.\n• Disputes — Resolve disputes and approve Credit or Debit Memos.\n• User Accounts & Audit Log — Manage staff accounts, reset passwords, and inspect the Audit Log.\n\nYou can also run live analytics here, e.g. "Price of Sch 20 fence tube", "Show top overdue customers", or "INV-2026-0006".'
       }
     };
     const cap = roleCapabilities[roleName] || roleCapabilities[ROLES.ADMIN];
@@ -1536,8 +1536,8 @@
           ? 'Sales Invoice ' + r.InvoiceNo + ' (' + r.CustomerName + '): Total ' + fmtPhp(r.TotalAmount) + ', Natitirang Balanse ' + fmtPhp(r.RemainingBalance) + ' (' + r.PaymentStatus + ')' + (r.SalesmanName ? ' · Salesman: ' + r.SalesmanName : '') + '.'
           : 'Sales Invoice ' + r.InvoiceNo + ' for ' + r.CustomerName + ': Total ' + fmtPhp(r.TotalAmount) + ', Remaining Balance ' + fmtPhp(r.RemainingBalance) + ' (' + r.PaymentStatus + ')' + (r.SalesmanName ? ' · Salesman: ' + r.SalesmanName : '') + '.');
       return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
-        { screen: 'invoices', label: 'Open Issue & Print Invoices' },
-        { screen: 'receivables', label: 'Open Receivables & Aging' }
+        { screen: 'invoices', label: 'Open Sales Invoices' },
+        { screen: 'receivables', label: 'Open Receivables' }
       ]));
     }
 
@@ -1567,7 +1567,7 @@
           ? 'Order ' + r.OrderNo + ' (' + r.CustomerName + '): Status ' + r.OrderStatus + ', ' + r.LineCount + ' line item(s), ' + r.ReleaseCount + ' release(s), ' + r.InvoiceCount + ' invoice(s)' + (r.InvoiceNo ? ' (' + r.InvoiceNo + ')' : '') + (r.SalesmanName ? ' · Salesman: ' + r.SalesmanName : '') + '.'
           : 'Order ' + r.OrderNo + ' for ' + r.CustomerName + ': Status ' + r.OrderStatus + ', ' + r.LineCount + ' line item(s), ' + r.ReleaseCount + ' release(s), ' + r.InvoiceCount + ' invoice(s)' + (r.InvoiceNo ? ' (' + r.InvoiceNo + ')' : '') + (r.SalesmanName ? ' · Salesman: ' + r.SalesmanName : '') + '.');
       return respondData(sql, rows, summary, { type: 'order', idField: 'OrderID' }, filterNavActions(role, [
-        { screen: 'orders', label: 'Open Customer Orders' },
+        { screen: 'orders', label: 'Open Orders' },
         { screen: 'verify-quantity', label: 'Open Verify Releases' }
       ]));
     }
@@ -1598,8 +1598,8 @@
           ? 'POS Sales Invoice ' + r.ReceiptNo + ' (' + r.CustomerDisplayName + '): ' + fmtPhp(r.TotalAmount) + ' via ' + r.PaymentMethod + (r.SalesmanName ? ' · Salesman: ' + r.SalesmanName : '') + '.'
           : 'POS Sales Invoice ' + r.ReceiptNo + ' for ' + r.CustomerDisplayName + ': ' + fmtPhp(r.TotalAmount) + ' via ' + r.PaymentMethod + (r.SalesmanName ? ' · Salesman: ' + r.SalesmanName : '') + '.');
       return respondData(sql, rows, summary, { type: 'sale', idField: 'SaleID' }, filterNavActions(role, [
-        { screen: 'pos', label: 'Open Point of Sale (POS)' },
-        { screen: 'reports', label: 'Open Executive Reports' }
+        { screen: 'pos', label: 'Open Point of Sale' },
+        { screen: 'reports', label: 'Open Reports' }
       ]));
     }
 
@@ -1624,15 +1624,15 @@
       const r = rows[0];
       const summary = !rows.length
         ? (tl
-          ? 'Wala pang naka-issue na Sales Invoice para sa ' + ref + '. Maaaring naghihintay pa ito ng verification sa Verify Releases o invoicing sa Issue & Print Invoices.'
-          : 'No Sales Invoice has been issued yet for ' + ref + '. It may still be awaiting verification in Verify Releases or ready in Issue & Print Invoices.')
+          ? 'Wala pang naka-issue na Sales Invoice para sa ' + ref + '. Maaaring naghihintay pa ito ng verification sa Verify Releases o invoicing sa Sales Invoices.'
+          : 'No Sales Invoice has been issued yet for ' + ref + '. It may still be awaiting verification in Verify Releases or ready in Sales Invoices.')
         : (tl
           ? 'Ang ' + r.DeliveryReceiptNo + ' ay naka-link sa Sales Invoice ' + r.InvoiceNo + ' (' + r.CustomerName + ') — Total ' + fmtPhp(r.TotalAmount) + ', Balanse ' + fmtPhp(r.RemainingBalance) + ' (' + r.PaymentStatus + ').'
           : r.DeliveryReceiptNo + ' is billed under Sales Invoice ' + r.InvoiceNo + ' (' + r.CustomerName + ') — Total ' + fmtPhp(r.TotalAmount) + ', Balance ' + fmtPhp(r.RemainingBalance) + ' (' + r.PaymentStatus + ').');
       return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
-        { screen: 'invoices', label: 'Open Issue & Print Invoices' },
+        { screen: 'invoices', label: 'Open Sales Invoices' },
         { screen: 'verify-quantity', label: 'Open Verify Releases' },
-        { screen: 'receivables', label: 'Open Receivables & Aging' }
+        { screen: 'receivables', label: 'Open Receivables' }
       ]));
     }
 
@@ -1664,7 +1664,7 @@
           ? 'Batch ' + r.BatchNo + ' (' + r.ItemCode + ' — ' + r.ItemName + '): Natitirang stock ' + (r.BillingUnit === 'Piece' ? fmtPcs(r.RemainingKg) : fmtKg(r.RemainingKg)) + ' (' + r.BatchStatus + ').'
           : 'Batch ' + r.BatchNo + ' (' + r.ItemCode + ' — ' + r.ItemName + '): ' + (r.BillingUnit === 'Piece' ? fmtPcs(r.RemainingKg) : fmtKg(r.RemainingKg)) + ' remaining (' + r.BatchStatus + ').');
       return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
-        { screen: 'inventory', label: 'Open Inventory & FIFO' }
+        { screen: 'inventory', label: 'Open Inventory' }
       ]));
     }
 
@@ -1725,7 +1725,7 @@
         : (tl ? 'May ' + rows.length + ' order na may unverified release / flagged mismatch. I-click ang row o buksan ang Verify Releases.' : 'Found ' + rows.length + ' order(s) with unverified releases or flagged quantity mismatches. Click any row or open Verify Releases.');
       return respondData(sql, rows, summary, { type: 'order', idField: 'OrderID' }, filterNavActions(role, [
         { screen: 'verify-quantity', label: 'Open Verify Releases' },
-        { screen: 'orders', label: 'Open Customer Orders' }
+        { screen: 'orders', label: 'Open Orders' }
       ]));
     }
 
@@ -1758,8 +1758,8 @@
         ? (tl ? 'Magandang balita — lahat ng active na bakal at tubo ay nasa ibabaw ng reorder level.' : 'All active steel items are currently above their reorder levels.')
         : (tl ? 'May ' + rows.length + ' steel item na mababa na ang stock (' + fmtDualUnitSummary(rows, 'StockQty') + '). I-click ang row para tingnan sa Inventory.' : 'Found ' + rows.length + ' steel item(s) at or below reorder level (' + fmtDualUnitSummary(rows, 'StockQty') + '). Click any row to open Inventory.');
       return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
-        { screen: 'inventory', label: 'Open Inventory & FIFO' },
-        { screen: 'price-list', label: 'Open Dynamic Price List' }
+        { screen: 'inventory', label: 'Open Inventory' },
+        { screen: 'price-list', label: 'Open Price List' }
       ]));
     }
 
@@ -1789,7 +1789,7 @@
         ? 'May ' + rows.length + ' FIFO batch (pinakaluma muna) na may kabuuang ' + fmtDualUnitSummary(rows, 'RemainingKg') + ' remaining stock.'
         : 'Showing ' + rows.length + ' FIFO stock batch(es) ordered oldest-first with ' + fmtDualUnitSummary(rows, 'RemainingKg') + ' total remaining stock.';
       return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
-        { screen: 'inventory', label: 'Open Inventory & FIFO' }
+        { screen: 'inventory', label: 'Open Inventory' }
       ]));
     }
 
@@ -1898,8 +1898,8 @@
           ? (tl ? 'Walang nahanap na aktibong produkto para sa "' + descLabel + '" sa Price List.' : 'No active products matched "' + descLabel + '" in the current Price List.')
           : (tl ? 'May ' + rows.length + ' produktong tugma sa "' + descLabel + '" (12% VAT-inclusive): ' + highlights + '.' : 'Found ' + rows.length + ' matching product(s) for "' + descLabel + '" (12% VAT-inclusive): ' + highlights + '.');
         return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
-          { screen: 'price-list', label: 'Open Dynamic Price List' },
-          { screen: 'orders', label: 'Open Customer Orders' }
+          { screen: 'price-list', label: 'Open Price List' },
+          { screen: 'orders', label: 'Open Orders' }
         ]));
       }
       if (role === ROLES.WAREHOUSE) {
@@ -1917,7 +1917,7 @@
           ? (tl ? 'Walang nahanap na steel item para sa "' + descLabel + '" sa warehouse inventory.' : 'No active warehouse steel items matched "' + descLabel + '".')
           : (tl ? 'May ' + rows.length + ' item na tugma sa "' + descLabel + '" — kabuuang stock on hand: ' + fmtDualUnitSummary(rows, 'StockQty') + '.' : 'Found ' + rows.length + ' item(s) matching "' + descLabel + '" with ' + fmtDualUnitSummary(rows, 'StockQty') + ' total stock on hand.');
         return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
-          { screen: 'inventory', label: 'Open Inventory & FIFO' }
+          { screen: 'inventory', label: 'Open Inventory' }
         ]));
       }
       if (aiHasView(role, 'vw_AI_Inventory')) {
@@ -1935,8 +1935,8 @@
           ? (tl ? 'Walang nahanap na aktibong steel item para sa "' + descLabel + '".' : 'No active steel items matched "' + descLabel + '".')
           : (tl ? 'May ' + rows.length + ' item na tugma sa "' + descLabel + '" — kabuuang stock on hand: ' + fmtDualUnitSummary(rows, 'StockQty') + '.' : 'Found ' + rows.length + ' item(s) matching "' + descLabel + '" totaling ' + fmtDualUnitSummary(rows, 'StockQty') + ' on hand.');
         return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
-          { screen: 'inventory', label: 'Open Inventory & FIFO' },
-          { screen: 'price-list', label: 'Open Dynamic Price List' }
+          { screen: 'inventory', label: 'Open Inventory' },
+          { screen: 'price-list', label: 'Open Price List' }
         ]));
       }
       return respondBlocked(tl
@@ -1970,8 +1970,8 @@
           ? (tl ? 'Walang nahanap na POS Sales Invoice para kay "' + safeTerm + '".' : 'No POS Sales Invoices found for "' + safeTerm + '".')
           : (tl ? 'May ' + rows.length + ' POS Sales Invoice para kay "' + safeTerm + '" na may kabuuang halaga na ' + fmtPhp(total) + '.' : 'Found ' + rows.length + ' POS Sales Invoice(s) for "' + safeTerm + '" totaling ' + fmtPhp(total) + '.');
         return respondData(sql, rows, summary, { type: 'sale', idField: 'SaleID' }, filterNavActions(role, [
-          { screen: 'pos', label: 'Open Point of Sale (POS)' },
-          { screen: 'reports', label: 'Open Executive Reports' }
+          { screen: 'pos', label: 'Open Point of Sale' },
+          { screen: 'reports', label: 'Open Reports' }
         ]));
       }
       if (/\b(order|orders|delivery|deliveries)\b/i.test(ql) && !/\b(invoice|invoices|utang|balance|balanse|payment|bayad)\b/i.test(ql)) {
@@ -1995,7 +1995,7 @@
           ? (tl ? 'Walang nahanap na customer order para sa "' + safeTerm + '".' : 'No customer orders found matching "' + safeTerm + '".')
           : (tl ? 'May ' + rows.length + ' customer order para sa "' + safeTerm + '". I-click ang row para buksan ang detalye.' : 'Found ' + rows.length + ' customer order(s) for "' + safeTerm + '". Click any row to inspect details.');
         return respondData(sql, rows, summary, { type: 'order', idField: 'OrderID' }, filterNavActions(role, [
-          { screen: 'orders', label: 'Open Customer Orders' }
+          { screen: 'orders', label: 'Open Orders' }
         ]));
       }
       if (/\b(payment|payments|bayad|binayaran|nagbayad|collection)\b/i.test(ql) && !/\b(utang|balance|balanse|unpaid|overdue)\b/i.test(ql)) {
@@ -2024,7 +2024,7 @@
           ? (tl ? 'Walang nahanap na payment record para sa "' + safeTerm + '".' : 'No payment records found for "' + safeTerm + '".')
           : (tl ? 'May ' + rows.length + ' payment record para sa "' + safeTerm + '" — kabuuang natanggap: ' + fmtPhp(cashSum) + '.' : 'Found ' + rows.length + ' payment record(s) for "' + safeTerm + '" totaling ' + fmtPhp(cashSum) + '.');
         return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
-          { screen: 'receivables', label: 'Open Receivables & Aging' }
+          { screen: 'receivables', label: 'Open Receivables' }
         ]));
       }
       if (!aiHasView(role, 'vw_AI_Invoices') && !aiHasView(role, 'vw_AI_Accounting')) {
@@ -2075,8 +2075,8 @@
           ? (tl ? 'Ang "' + safeTerm + '" ay may ' + rows.length + ' open invoice na may kabuuang natitirang balanse (utang) na ' + fmtPhp(totalBal) + '. I-click ang row para buksan ang invoice.' : '"' + safeTerm + '" has ' + rows.length + ' open invoice(s) with a total remaining balance of ' + fmtPhp(totalBal) + '. Click any row to open.')
           : (tl ? 'May ' + rows.length + ' invoice para sa "' + safeTerm + '" (Total: ' + fmtPhp(totalInv) + ', Natitirang Balanse: ' + fmtPhp(totalBal) + ').' : 'Found ' + rows.length + ' invoice(s) for "' + safeTerm + '" (Total Invoiced: ' + fmtPhp(totalInv) + ', Remaining Balance: ' + fmtPhp(totalBal) + ').'));
       return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
-        { screen: 'receivables', label: 'Open Receivables & Aging' },
-        { screen: 'invoices', label: 'Open Issue & Print Invoices' },
+        { screen: 'receivables', label: 'Open Receivables' },
+        { screen: 'invoices', label: 'Open Sales Invoices' },
         { screen: 'customers', label: 'Open Customers' }
       ]));
     }
@@ -2102,7 +2102,7 @@
           }));
         const sql = "SELECT TOP (25) OrderID, OrderNo, OrderDate, CustomerName, FulfillmentType, OrderStatus, DeliveryAddress, SalesmanName, EstimatedSubtotal, InvoiceNo FROM dbo.vw_AI_Orders WHERE SalesmanName LIKE N'%" + salesmanTerm + "%' ORDER BY OrderDate DESC";
         const summary = tl ? 'May ' + rows.length + ' customer order na hawak ng salesman "' + salesmanTerm + '".' : 'Found ' + rows.length + ' customer order(s) handled by salesman "' + salesmanTerm + '".';
-        return respondData(sql, rows, summary, { type: 'order', idField: 'OrderID' }, filterNavActions(role, [{ screen: 'orders', label: 'Open Customer Orders' }]));
+        return respondData(sql, rows, summary, { type: 'order', idField: 'OrderID' }, filterNavActions(role, [{ screen: 'orders', label: 'Open Orders' }]));
       }
       if (aiHasView(role, 'vw_AI_Invoices')) {
         const rows = getAllInvoiceBalances(st)
@@ -2118,8 +2118,8 @@
         const total = round2(rows.reduce((s, r) => s + r.TotalAmount, 0));
         const summary = tl ? 'May ' + rows.length + ' Sales Invoice na naka-assign kay "' + salesmanTerm + '" (Total: ' + fmtPhp(total) + ').' : 'Found ' + rows.length + ' Sales Invoice(s) assigned to salesman "' + salesmanTerm + '" totaling ' + fmtPhp(total) + '.';
         return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
-          { screen: 'invoices', label: 'Open Issue & Print Invoices' },
-          { screen: 'receivables', label: 'Open Receivables & Aging' }
+          { screen: 'invoices', label: 'Open Sales Invoices' },
+          { screen: 'receivables', label: 'Open Receivables' }
         ]));
       }
       return respondBlocked(tl
@@ -2127,7 +2127,7 @@
         : 'Access restricted: Salesman order and invoice records are outside your ' + role + ' role scope.');
     }
 
-    // Step 5.7: Billing Disputes & Memos
+    // Step 5.7: Billing Disputes
     if (/\b(dispute|disputes|reklamo|complaint|credit\s+memo|debit\s+memo|adjustment\s+memo|memos?)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_AI_Disputes')) {
         return respondBlocked('Billing dispute and memo query views are restricted to Accounting Staff and Admin / Management (your role: ' + role + ').');
@@ -2156,7 +2156,7 @@
         ? (tl ? 'Walang nahanap na billing dispute.' : 'No matching billing disputes were found.')
         : (tl ? 'May ' + rows.length + ' billing dispute na nahanap. I-click ang row para buksan.' : 'Found ' + rows.length + ' billing dispute(s). Click any row to inspect details.');
       return respondData(sql, rows, summary, { type: 'dispute', idField: 'DisputeID' }, filterNavActions(role, [
-        { screen: 'disputes', label: 'Open Disputes & Memos' }
+        { screen: 'disputes', label: 'Open Disputes' }
       ]));
     }
 
@@ -2182,8 +2182,8 @@
           ? 'May ' + rows.length + ' Sales Invoice na may 1% EWT (BIR 2307) — kabuuang withholding tax: ' + fmtPhp(ewtSum) + '.'
           : 'Found ' + rows.length + ' Sales Invoice(s) with 1% EWT (BIR 2307) totaling ' + fmtPhp(ewtSum) + '.';
         return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
-          { screen: 'receivables', label: 'Open Receivables & Aging' },
-          { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+          { screen: 'receivables', label: 'Open Receivables' },
+          { screen: 'invoices', label: 'Open Sales Invoices' }
         ]));
       }
 
@@ -2226,7 +2226,7 @@
         ? 'May ' + rows.length + ' payment record — kabuuang natanggap: ' + fmtPhp(cashSum) + ', kabuuang EWT (BIR 2307): ' + fmtPhp(ewtSum) + '.'
         : 'Found ' + rows.length + ' payment record(s) totaling ' + fmtPhp(cashSum) + ' received plus ' + fmtPhp(ewtSum) + ' in BIR 2307 withholding tax.';
       return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
-        { screen: 'receivables', label: 'Open Receivables & Aging' }
+        { screen: 'receivables', label: 'Open Receivables' }
       ]));
     }
 
@@ -2250,7 +2250,7 @@
         ? 'Receivables aging summary sa ' + rows.length + ' bucket — kabuuang open balance: ' + fmtPhp(total) + '.'
         : 'Receivables aging breakdown across ' + rows.length + ' active bucket(s), totaling ' + fmtPhp(total) + ' in open receivables.';
       return respondData(sql, rows, summary, { type: null, idField: null }, filterNavActions(role, [
-        { screen: 'receivables', label: 'Open Receivables & Aging' }
+        { screen: 'receivables', label: 'Open Receivables' }
       ]));
     }
 
@@ -2291,8 +2291,8 @@
         ? (tl ? 'Walang invoice na lampas ' + minDays + ' araw na overdue.' : 'No invoices found overdue by more than ' + minDays + ' day(s).')
         : (tl ? 'May ' + rows.length + ' overdue invoice' + (minDays > 0 ? ' na lampas ' + minDays + ' araw' : '') + ' na may kabuuang balance na ' + fmtPhp(totalBal) + '. I-click ang row para buksan ang invoice.' : 'Found ' + rows.length + ' overdue invoice(s)' + (minDays > 0 ? ' past ' + minDays + ' days' : '') + ' with a combined remaining balance of ' + fmtPhp(totalBal) + '. Click any row to open the invoice.');
       return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
-        { screen: 'receivables', label: 'Open Receivables & Aging' },
-        { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+        { screen: 'receivables', label: 'Open Receivables' },
+        { screen: 'invoices', label: 'Open Sales Invoices' }
       ]));
     }
 
@@ -2317,8 +2317,8 @@
         ? 'May ' + rows.length + ' invoice na may natitirang balanse (utang) — kabuuang balance: ' + fmtPhp(totalBal) + '.'
         : 'Found ' + rows.length + ' open invoice(s) with a total unpaid balance of ' + fmtPhp(totalBal) + '. Click any row to open the invoice.';
       return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
-        { screen: 'receivables', label: 'Open Receivables & Aging' },
-        { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+        { screen: 'receivables', label: 'Open Receivables' },
+        { screen: 'invoices', label: 'Open Sales Invoices' }
       ]));
     }
 
@@ -2337,7 +2337,7 @@
         ? 'Narito ang kasalukuyang aprubadong 12% VAT-inclusive unit prices (per Piece / per Kg) para sa ' + rows.length + ' aktibong produkto ng Mayer Steel.'
         : 'Showing current approved 12% VAT-inclusive unit prices (per Piece / per Kg) for ' + rows.length + ' active Mayer Steel product(s).';
       return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
-        { screen: 'price-list', label: 'Open Dynamic Price List' }
+        { screen: 'price-list', label: 'Open Price List' }
       ]));
     }
 
@@ -2357,7 +2357,7 @@
           ? 'May ' + rows.length + ' steel item na may pending order — kabuuang irerelease: ' + fmtDualUnitSummary(rows, 'PendingOrderQty') + '.'
           : 'Found ' + rows.length + ' steel item(s) with pending customer orders totaling ' + fmtDualUnitSummary(rows, 'PendingOrderQty') + '.';
         return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
-          { screen: 'inventory', label: 'Open Inventory & FIFO' }
+          { screen: 'inventory', label: 'Open Inventory' }
         ]));
       }
       if (!aiHasView(role, 'vw_AI_Orders')) {
@@ -2386,7 +2386,7 @@
         ? 'May ' + rows.length + ' customer order na nahanap. I-click ang row para buksan ang order.'
         : 'Found ' + rows.length + ' matching customer order(s). Click any row to open the order details.';
       return respondData(sql, rows, summary, { type: 'order', idField: 'OrderID' }, filterNavActions(role, [
-        { screen: 'orders', label: 'Open Customer Orders' },
+        { screen: 'orders', label: 'Open Orders' },
         { screen: 'verify-quantity', label: 'Open Verify Releases' }
       ]));
     }
@@ -2414,8 +2414,8 @@
           ? 'Benta ngayong araw: ' + fmtPhp(todayTotal) + '. Kabuuang POS sales sa nakaraang 30 araw (' + rows.length + ' transaksyon): ' + fmtPhp(recentTotal) + '.'
           : "Today's POS sales: " + fmtPhp(todayTotal) + '. Recent 30-day POS sales across ' + rows.length + ' transaction(s): ' + fmtPhp(recentTotal) + '.';
         return respondData(sql, rows, summary, { type: 'sale', idField: 'SaleID' }, filterNavActions(role, [
-          { screen: 'pos', label: 'Open Point of Sale (POS)' },
-          { screen: 'reports', label: 'Open Executive Reports' }
+          { screen: 'pos', label: 'Open Point of Sale' },
+          { screen: 'reports', label: 'Open Reports' }
         ]));
       }
       const rows = allSales.map((s) => ({
@@ -2429,8 +2429,8 @@
         ? 'May ' + rows.length + ' POS Sales Invoice na may kabuuang benta na ' + fmtPhp(total) + ' (VAT-inclusive).'
         : 'Showing ' + rows.length + ' POS Sales Invoice(s) totaling ' + fmtPhp(total) + ' (VAT-inclusive).';
       return respondData(sql, rows, summary, { type: 'sale', idField: 'SaleID' }, filterNavActions(role, [
-        { screen: 'pos', label: 'Open Point of Sale (POS)' },
-        { screen: 'reports', label: 'Open Executive Reports' }
+        { screen: 'pos', label: 'Open Point of Sale' },
+        { screen: 'reports', label: 'Open Reports' }
       ]));
     }
 
@@ -2459,9 +2459,9 @@
           ? 'Found ' + rows.length + ' VAT-Exempt (Government / Exempt) invoice record(s). Click any row to inspect.'
           : 'Found ' + rows.length + ' VAT-Exempt (0% VAT) invoice record(s). Click any row to inspect.';
         return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
-          { screen: 'reports', label: 'Open Executive Reports' },
+          { screen: 'reports', label: 'Open Reports' },
           { screen: 'customers', label: 'Open Customers' },
-          { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+          { screen: 'invoices', label: 'Open Sales Invoices' }
         ]));
       }
       const custMap = new Map();
@@ -2486,7 +2486,7 @@
         : 'Showing ' + rows.length + ' customer(s) ranked by total invoiced volume (' + fmtPhp(total) + '). Click any row to open customer details.';
       return respondData(sql, rows, summary, { type: 'customer', idField: 'CustomerID' }, filterNavActions(role, [
         { screen: 'customers', label: 'Open Customers' },
-        { screen: 'receivables', label: 'Open Receivables & Aging' }
+        { screen: 'receivables', label: 'Open Receivables' }
       ]));
     }
 
@@ -2516,8 +2516,8 @@
         ? 'May ' + rows.length + ' aktibong steel item sa imbentaryo na may kabuuang stock na ' + fmtDualUnitSummary(rows, 'StockQty') + '.'
         : 'Showing ' + rows.length + ' active steel item(s) totaling ' + fmtDualUnitSummary(rows, 'StockQty') + ' on hand.';
       return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
-        { screen: 'inventory', label: 'Open Inventory & FIFO' },
-        { screen: 'price-list', label: 'Open Dynamic Price List' }
+        { screen: 'inventory', label: 'Open Inventory' },
+        { screen: 'price-list', label: 'Open Price List' }
       ]));
     }
 
@@ -2542,8 +2542,8 @@
         ? 'Narito ang ' + rows.length + ' Sales Invoice (kabuuang halaga: ' + fmtPhp(total) + '). I-click ang row para buksan.'
         : 'Showing ' + rows.length + ' Sales Invoice(s) totaling ' + fmtPhp(total) + '. Click any row to open.';
       return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
-        { screen: 'invoices', label: 'Open Issue & Print Invoices' },
-        { screen: 'receivables', label: 'Open Receivables & Aging' }
+        { screen: 'invoices', label: 'Open Sales Invoices' },
+        { screen: 'receivables', label: 'Open Receivables' }
       ]));
     }
 

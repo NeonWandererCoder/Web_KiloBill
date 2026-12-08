@@ -71,7 +71,7 @@
         },
         {
           id: 'orders',
-          label: 'Customer Orders',
+          label: 'Orders',
           subtitle: 'Dual-unit orders (Piece/Kg), negotiated discounts & partial deliveries',
           icon: ICONS.orders,
           roles: [ROLES.BILLING]
@@ -85,21 +85,21 @@
         },
         {
           id: 'invoices',
-          label: 'Issue & Print Invoices',
+          label: 'Sales Invoices',
           subtitle: 'BIR 12% VAT-inclusive invoicing per DR, Due Date & 1% EWT',
           icon: ICONS.invoices,
           roles: [ROLES.BILLING]
         },
         {
           id: 'pos',
-          label: 'Point of Sale (POS)',
+          label: 'Point of Sale',
           subtitle: 'Walk-in counter sales (pipes & scrap), scale & Sales Invoices',
           icon: ICONS.pos,
           roles: [ROLES.BILLING]
         },
         {
           id: 'price-list',
-          label: 'Dynamic Price List',
+          label: 'Price List',
           subtitle: 'Weekly 12% VAT-inclusive price list (per pc / kg), trends & overrides',
           icon: ICONS.prices,
           roles: [ROLES.ADMIN, ROLES.BILLING]
@@ -111,15 +111,15 @@
       items: [
         {
           id: 'receivables',
-          label: 'Receivables & Aging',
+          label: 'Receivables',
           subtitle: '6 payment methods, BIR Form 2307 EWT, aging report & SOA',
           icon: ICONS.receivables,
           roles: [ROLES.ACCOUNTING, ROLES.BILLING]
         },
         {
           id: 'disputes',
-          label: 'Disputes & Memos',
-          subtitle: 'Dispute intake & Accounting/Admin Credit or Debit Memos',
+          label: 'Disputes',
+          subtitle: 'Billing disputes & Accounting/Admin Credit or Debit Memos',
           icon: ICONS.disputes,
           roles: [ROLES.BILLING, ROLES.ACCOUNTING, ROLES.ADMIN]
         }
@@ -130,14 +130,14 @@
       items: [
         {
           id: 'inventory',
-          label: 'Inventory & FIFO',
+          label: 'Inventory',
           subtitle: 'Mayer Steel catalog (Piece/Kg), FIFO batches, partial releases & adjustments',
           icon: ICONS.inventory,
           roles: [ROLES.WAREHOUSE, ROLES.ADMIN]
         },
         {
           id: 'reports',
-          label: 'Executive Reports',
+          label: 'Reports',
           subtitle: 'Daily sales analytics, inventory summary & CSV exports',
           icon: ICONS.reports,
           roles: [ROLES.ADMIN]
@@ -149,7 +149,7 @@
       items: [
         {
           id: 'users',
-          label: 'User Accounts',
+          label: 'Users',
           subtitle: 'Staff accounts, 4-role access control & password resets',
           icon: ICONS.users,
           roles: [ROLES.ADMIN]
@@ -168,7 +168,7 @@
       items: [
         {
           id: 'ai-assistant',
-          label: 'AI Billing Assistant',
+          label: 'AI Assistant',
           subtitle: 'Bilingual English / Filipino / Taglish system guide & live data lookup',
           icon: ICONS.ai,
           roles: ALL_ROLES
@@ -713,31 +713,31 @@
     let quickButtons = [];
 
     if (role === ROLES.ADMIN) {
-      roleSummary = 'Executive oversight of weekly VAT-inclusive pricing, dual-unit FIFO inventory, Disputes & Memos approval, and immutable audit controls.';
+      roleSummary = 'Executive oversight of weekly VAT-inclusive pricing, dual-unit FIFO inventory, Disputes approval, and immutable audit controls.';
       quickButtons = [
-        { label: 'Dynamic Price List', screen: 'price-list', primary: true },
-        { label: 'Disputes & Memos', screen: 'disputes', primary: false },
-        { label: 'Executive Reports', screen: 'reports', primary: false }
+        { label: 'Price List', screen: 'price-list', primary: true },
+        { label: 'Disputes', screen: 'disputes', primary: false },
+        { label: 'Reports', screen: 'reports', primary: false }
       ];
     } else if (role === ROLES.BILLING) {
       roleSummary = 'Manage dual-unit customer orders (per-piece pipes & per-kg scrap), negotiated discounts, partial DR verification, 12% VAT-inclusive invoicing & POS.';
       quickButtons = [
-        { label: '+ New Customer Order', screen: 'orders', primary: true },
-        { label: 'Open POS Counter', screen: 'pos', primary: false },
-        { label: 'Issue BIR Invoice', screen: 'invoices', primary: false }
+        { label: '+ New Order', screen: 'orders', primary: true },
+        { label: 'Point of Sale', screen: 'pos', primary: false },
+        { label: 'Sales Invoices', screen: 'invoices', primary: false }
       ];
     } else if (role === ROLES.ACCOUNTING) {
       roleSummary = 'Track receivables aging, post payments across 6 channels with BIR Form 2307 1% EWT, resolve disputes & issue Credit/Debit Memos, and print SOAs.';
       quickButtons = [
         { label: 'Record Payment & EWT', screen: 'receivables', primary: true },
-        { label: 'Disputes & Memos', screen: 'disputes', primary: false },
-        { label: 'Ask AI Assistant', screen: 'ai-assistant', primary: false }
+        { label: 'Disputes', screen: 'disputes', primary: false },
+        { label: 'AI Assistant', screen: 'ai-assistant', primary: false }
       ];
     } else {
       roleSummary = 'Control Mayer Steel dual-unit catalog (Piece & Kg), receive/produce FIFO batches, dispatch partial DR releases, and monitor unit-aware reorder levels.';
       quickButtons = [
-        { label: 'Stock In / FIFO Batches', screen: 'inventory', primary: true },
-        { label: 'Ask Warehouse AI', screen: 'ai-assistant', primary: false }
+        { label: 'Inventory & Stock In', screen: 'inventory', primary: true },
+        { label: 'AI Assistant', screen: 'ai-assistant', primary: false }
       ];
     }
 
