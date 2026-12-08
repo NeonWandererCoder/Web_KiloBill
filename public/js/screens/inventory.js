@@ -71,7 +71,7 @@
           <div class="card-header">
             <div>
               <div class="card-title">Steel Inventory Levels vs. Reorder Threshold</div>
-              <div class="card-subtitle">Pipes in pcs &bull; Scrap/Bulk in kg &bull; Crimson bars indicate items at or below reorder threshold</div>
+              <div class="card-subtitle">Finished steel pipes in pcs &bull; Scrap &amp; reclassified off-spec steel in kg &bull; Crimson bars indicate items at or below reorder threshold</div>
             </div>
             <div class="toolbar-group">
               ${isWarehouse ? `
@@ -487,9 +487,9 @@
           </div>
           <div class="form-group">
             <label>Source Type <span class="req">*</span></label>
-            <select name="sourceType" class="form-control" required>
-              <option value="Received">Received (Supplier Delivery)</option>
-              <option value="Produced">Produced (Mill Production)</option>
+            <select id="si-source-sel" name="sourceType" class="form-control" required>
+              <option value="Produced" ${initIsPiece ? 'selected' : ''}>Produced (Finished Pipes / Mill Production)</option>
+              <option value="Received" ${!initIsPiece ? 'selected' : ''}>Received (Supplier / Yard Delivery)</option>
             </select>
           </div>
           <div class="form-group">
@@ -500,11 +500,14 @@
           </div>
           <div class="form-group">
             <label>Reference No. (PO / Mill Lot)</label>
-            <input type="text" name="referenceNo" class="form-control" maxlength="30" placeholder="e.g. PO-2026-0142" />
+            <input type="text" name="referenceNo" class="form-control" maxlength="30" placeholder="e.g. MILL-2026-0142" />
           </div>
           <div class="form-group">
             <label>Notes / Remarks</label>
-            <input type="text" name="reason" class="form-control" maxlength="255" placeholder="Optional receiving notes" />
+            <input type="text" name="reason" class="form-control" maxlength="255" placeholder="Optional mill production or receiving notes" />
+          </div>
+          <div class="form-hint" style="grid-column:span 2;">
+            Finished steel pipes are normally stocked via <strong>Produced</strong> (<code>pcs</code>). Weighed steel scrap &amp; offcuts are stocked in <code>kg</code> and sold per kilo in Orders or POS.
           </div>
         </form>
       `;
@@ -520,6 +523,7 @@
         onMount: (modalEl) => {
           const form = modalEl.querySelector('#stockin-form');
           const itemSel = modalEl.querySelector('#si-item-sel');
+          const sourceSel = modalEl.querySelector('#si-source-sel');
           const qtyLbl = modalEl.querySelector('#si-qty-lbl');
           const qtyInp = modalEl.querySelector('#si-qty-inp');
           const saveBtn = modalEl.querySelector('#btn-submit-stockin');
@@ -531,6 +535,7 @@
             qtyInp.step = isPc ? '1' : '0.001';
             qtyInp.min = isPc ? '1' : '0.001';
             qtyInp.placeholder = isPc ? 'e.g. 50' : 'e.g. 1500.000';
+            if (sourceSel) sourceSel.value = isPc ? 'Produced' : 'Received';
           }
           itemSel.addEventListener('change', syncUnit);
 
@@ -565,7 +570,25 @@
 
     function openAdjustModal(presetItemId = null) {
       const activeItems = state.items.filter((i) => Boolean(i.IsActive));
+      const scrapItems = activeItems.filter((i) => !kb.isPieceUnit(i));
       const defaultItemId = presetItemId || activeItems[0]?.ItemID || '';
+      const reasonPresets = [
+        'Rusted / Failed QA — Reclassified to Scrap',
+        'Transit damage / customer return rejected',
+        'Physical inventory cycle count variance'
+      ];
+
+      function suggestScrapItemId(pipeItem) {
+        if (!scrapItems.length) return '';
+        const code = String(pipeItem?.ItemCode || '').toUpperCase();
+        const name = String(pipeItem?.ItemName || '').toUpperCase();
+        const isGalv = code.startsWith('GFT') || code.startsWith('GI') || name.includes('GALVANIZED') || name.includes('G.I.');
+        const match = scrapItems.find((s) => {
+          const sc = String(s.ItemCode || '').toUpperCase();
+          return isGalv ? sc.includes('GI') : sc.includes('BLK');
+        });
+        return String((match || scrapItems[0]).ItemID);
+      }
 
       const bodyHtml = `
         <form id="adjust-form" class="form-grid-2">
@@ -582,7 +605,7 @@
           <div class="form-group">
             <label>Adjustment Direction <span class="req">*</span></label>
             <select id="adj-dir-sel" class="form-control">
-              <option value="-1">Deduct Stock (−) — Shrinkage / Scrap / Damage</option>
+              <option value="-1">Deduct Stock (−) — Rusted / Failed QA / Shrinkage</option>
               <option value="1">Add Stock (+) — Physical Count Surplus</option>
             </select>
           </div>
@@ -596,11 +619,46 @@
               <option value="">Auto-select active FIFO batch</option>
             </select>
           </div>
+
+          ${scrapItems.length ? `
+            <div id="adj-scrap-box" style="grid-column:span 2;border:1px solid var(--border-strong);border-radius:8px;padding:10px 12px;background:#F8FAFC;">
+              <label class="checkbox-row" style="margin-bottom:0;font-weight:600;color:#1B365D;">
+                <input type="checkbox" id="adj-reclassify-chk" />
+                <span>Downgrade &amp; Reclassify Rejected Pipes into Scrap Steel (Kg FIFO Batch)</span>
+              </label>
+              <div class="form-hint" style="margin-top:3px;">
+                Use when finished pipes rust, dent, or fail QA: deducts pieces from the pipe SKU and logs the weighed steel as a new sellable Scrap Steel (<code>kg</code>) batch in one audited step.
+              </div>
+              <div id="adj-scrap-fields" class="form-grid-2" style="margin-top:10px;display:none;">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="adj-scrap-item">Target Scrap Steel SKU (Kg) <span class="req">*</span></label>
+                  <select id="adj-scrap-item" class="form-control">
+                    ${scrapItems.map((s) => `
+                      <option value="${s.ItemID}">
+                        ${kb.esc(s.ItemCode)} — ${kb.esc(s.ItemName)} (Stock: ${kb.fmtQty(itemStock(s), s)})
+                      </option>
+                    `).join('')}
+                  </select>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="adj-scrap-kg">Weighed Scrap Weight (kg) <span class="req">*</span></label>
+                  <input type="number" id="adj-scrap-kg" class="form-control num" step="0.001" min="0.001" placeholder="e.g. 87.500" />
+                  <div id="adj-scrap-est-hint" class="form-hint"></div>
+                </div>
+              </div>
+            </div>
+          ` : ''}
+
           <div id="adj-preview" style="grid-column:span 2;"></div>
           <div class="form-group" style="grid-column:span 2;">
             <label>Mandatory Adjustment Reason <span class="req">*</span></label>
-            <textarea name="reason" class="form-control" rows="3" maxlength="255" required
-              placeholder="e.g. Monthly cycle count variance — damaged pipe ends rejected during QA inspection"></textarea>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+              ${reasonPresets.map((p) => `
+                <button type="button" class="btn btn-xs btn-outline adj-reason-preset" data-preset="${kb.esc(p)}">${kb.esc(p)}</button>
+              `).join('')}
+            </div>
+            <textarea id="adj-reason-inp" name="reason" class="form-control" rows="3" maxlength="255" required
+              placeholder="e.g. Rusted / Failed QA — Reclassified to Scrap"></textarea>
           </div>
         </form>
       `;
@@ -620,18 +678,75 @@
           const magLbl = modalEl.querySelector('#adj-mag-lbl');
           const magInp = modalEl.querySelector('#adj-mag-inp');
           const batchSel = modalEl.querySelector('#adj-batch-sel');
+          const scrapBox = modalEl.querySelector('#adj-scrap-box');
+          const reclassifyChk = modalEl.querySelector('#adj-reclassify-chk');
+          const scrapFields = modalEl.querySelector('#adj-scrap-fields');
+          const scrapItemSel = modalEl.querySelector('#adj-scrap-item');
+          const scrapKgInp = modalEl.querySelector('#adj-scrap-kg');
+          const scrapEstHint = modalEl.querySelector('#adj-scrap-est-hint');
+          const reasonInp = modalEl.querySelector('#adj-reason-inp');
           const previewEl = modalEl.querySelector('#adj-preview');
           const saveBtn = modalEl.querySelector('#btn-submit-adjust');
+          let scrapKgManuallyEdited = false;
 
-          function refreshBatchesAndPreview() {
+          modalEl.querySelectorAll('.adj-reason-preset').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const preset = btn.dataset.preset || '';
+              reasonInp.value = preset;
+              const item = state.items.find((i) => Number(i.ItemID) === Number(itemSel.value));
+              if (preset.toLowerCase().includes('reclassified to scrap') && reclassifyChk && kb.isPieceUnit(item) && Number(dirSel.value) < 0) {
+                reclassifyChk.checked = true;
+                scrapKgManuallyEdited = false;
+                refreshBatchesAndPreview();
+              }
+            });
+          });
+
+          if (scrapKgInp) {
+            scrapKgInp.addEventListener('input', () => {
+              scrapKgManuallyEdited = true;
+              refreshBatchesAndPreview();
+            });
+          }
+
+          if (reclassifyChk) {
+            reclassifyChk.addEventListener('change', () => {
+              if (reclassifyChk.checked && !reasonInp.value.trim()) {
+                reasonInp.value = 'Rusted / Failed QA — Reclassified to Scrap';
+              }
+              scrapKgManuallyEdited = false;
+              refreshBatchesAndPreview();
+            });
+          }
+
+          if (scrapItemSel) {
+            scrapItemSel.addEventListener('change', refreshBatchesAndPreview);
+          }
+
+          function refreshBatchesAndPreview(itemChanged = false) {
             const itemId = Number(itemSel.value);
             const item = state.items.find((i) => Number(i.ItemID) === itemId);
             const isPc = kb.isPieceUnit(item);
+            const dir = Number(dirSel.value);
             const uLabel = kb.unitShort(item);
             magLbl.innerHTML = `Magnitude (${uLabel}) <span class="req">*</span>`;
             magInp.step = isPc ? '1' : '0.001';
             magInp.min = isPc ? '1' : '0.001';
             magInp.placeholder = isPc ? 'e.g. 5' : '0.000';
+
+            const canReclassify = isPc && dir < 0 && Boolean(scrapBox);
+            if (scrapBox) {
+              scrapBox.style.display = canReclassify ? '' : 'none';
+              if (!canReclassify && reclassifyChk) reclassifyChk.checked = false;
+              if (canReclassify && itemChanged && scrapItemSel) {
+                scrapItemSel.value = suggestScrapItemId(item);
+                scrapKgManuallyEdited = false;
+              }
+            }
+
+            const isReclassifying = canReclassify && Boolean(reclassifyChk?.checked);
+            if (scrapFields) scrapFields.style.display = isReclassifying ? '' : 'none';
+            if (scrapKgInp) scrapKgInp.required = isReclassifying;
 
             const matchingBatches = state.batches.filter((b) => Number(b.ItemID) === itemId && Number(b.RemainingKg) > 0);
             const prevVal = batchSel.value;
@@ -642,16 +757,34 @@
             `).join('');
 
             const curStock = itemStock(item);
-            const dir = Number(dirSel.value);
             const mag = parseFloat(magInp.value) || 0;
             const delta = dir * mag;
             const nextStock = Number((curStock + delta).toFixed(3));
+
+            if (isReclassifying && scrapKgInp) {
+              const stdWt = Number(item?.StandardWeightKg || 0);
+              const estKg = stdWt > 0 && mag > 0 ? Number((mag * stdWt).toFixed(3)) : 0;
+              if (!scrapKgManuallyEdited && estKg > 0) {
+                scrapKgInp.value = estKg.toFixed(3);
+              }
+              if (scrapEstHint) {
+                scrapEstHint.textContent = stdWt > 0
+                  ? `Ref. standard weight: ${stdWt.toFixed(3)} kg/pc${estKg > 0 ? ` (est. ${estKg.toFixed(3)} kg — edit with actual scale reading)` : ''}`
+                  : 'Enter actual floor/truck scale weight in kg.';
+              }
+            }
 
             const selectedBatch = batchSel.value
               ? matchingBatches.find((b) => Number(b.BatchID) === Number(batchSel.value))
               : null;
             const batchShort = dir < 0 && selectedBatch && mag > Number(selectedBatch.RemainingKg || 0) + 0.0005;
-            const negErr = nextStock < 0 || batchShort;
+            const scrapWtVal = isReclassifying ? (parseFloat(scrapKgInp?.value) || 0) : 0;
+            const scrapErr = isReclassifying && scrapWtVal <= 0;
+            const negErr = nextStock < 0 || batchShort || scrapErr;
+
+            const targetScrap = isReclassifying
+              ? scrapItems.find((s) => Number(s.ItemID) === Number(scrapItemSel?.value))
+              : null;
 
             previewEl.innerHTML = `
               <div class="balance-preview-box">
@@ -666,28 +799,36 @@
                   <div class="balance-preview-sub">${selectedBatch ? kb.esc(selectedBatch.BatchNo) : 'FIFO Auto-Batch'}</div>
                 </div>
                 <div class="balance-preview-col is-highlight">
-                  <div class="balance-preview-label">Projected New Stock</div>
-                  <div class="balance-preview-value num ${negErr ? 'is-danger' : ''}">${kb.fmtQty(Math.max(0, nextStock), item)}</div>
-                  <div class="balance-preview-sub">
-                    ${batchShort
-                      ? `Exceeds batch rem (${kb.fmtQty(selectedBatch.RemainingKg, item)})`
-                      : nextStock < 0
-                        ? `Cannot drop below 0 ${uLabel}`
-                        : nextStock <= itemReorder(item)
-                          ? 'At/below reorder level'
-                          : 'Healthy stock'}
-                  </div>
+                  <div class="balance-preview-label">${isReclassifying && targetScrap ? `New ${targetScrap.ItemCode} Scrap` : 'Projected New Stock'}</div>
+                  ${isReclassifying && targetScrap ? `
+                    <div class="balance-preview-value num is-credit">+${kb.fmtQty(scrapWtVal, 'Kg')}</div>
+                    <div class="balance-preview-sub">${kb.esc(item?.ItemCode || '')} -> ${kb.fmtQty(Math.max(0, nextStock), item)} · Scrap -> ${kb.fmtQty(itemStock(targetScrap) + scrapWtVal, 'Kg')}</div>
+                  ` : `
+                    <div class="balance-preview-value num ${negErr ? 'is-danger' : ''}">${kb.fmtQty(Math.max(0, nextStock), item)}</div>
+                    <div class="balance-preview-sub">
+                      ${batchShort
+                        ? `Exceeds batch rem (${kb.fmtQty(selectedBatch.RemainingKg, item)})`
+                        : nextStock < 0
+                          ? `Cannot drop below 0 ${uLabel}`
+                          : nextStock <= itemReorder(item)
+                            ? 'At/below reorder level'
+                            : 'Healthy stock'}
+                    </div>
+                  `}
                 </div>
               </div>
             `;
             saveBtn.disabled = negErr;
           }
 
-          itemSel.addEventListener('change', refreshBatchesAndPreview);
-          dirSel.addEventListener('change', refreshBatchesAndPreview);
-          batchSel.addEventListener('change', refreshBatchesAndPreview);
-          magInp.addEventListener('input', refreshBatchesAndPreview);
-          refreshBatchesAndPreview();
+          itemSel.addEventListener('change', () => refreshBatchesAndPreview(true));
+          dirSel.addEventListener('change', () => refreshBatchesAndPreview(false));
+          batchSel.addEventListener('change', () => refreshBatchesAndPreview(false));
+          magInp.addEventListener('input', () => {
+            scrapKgManuallyEdited = false;
+            refreshBatchesAndPreview(false);
+          });
+          refreshBatchesAndPreview(true);
 
           saveBtn.addEventListener('click', async () => {
             if (!form.reportValidity()) return;
@@ -703,15 +844,35 @@
               return;
             }
             const item = state.items.find((i) => Number(i.ItemID) === Number(itemSel.value));
+            const isReclassifying = Boolean(reclassifyChk?.checked) && kb.isPieceUnit(item) && signedQty < 0;
+            const payload = {
+              itemId: Number(itemSel.value),
+              batchId: batchSel.value ? Number(batchSel.value) : null,
+              quantity: Number(signedQty.toFixed(3)),
+              reason
+            };
+            if (isReclassifying) {
+              const scrapWt = Number(parseFloat(scrapKgInp?.value || '0').toFixed(3));
+              if (!scrapWt || scrapWt <= 0) {
+                kb.toast('Enter the weighed scrap weight (kg) to create the Scrap Steel FIFO batch.', 'warning');
+                return;
+              }
+              payload.reclassifyToScrapItemId = Number(scrapItemSel.value);
+              payload.scrapWeightKg = scrapWt;
+            }
+
             saveBtn.disabled = true;
             try {
-              await kb.api('POST', '/inventory/adjust', {
-                itemId: Number(itemSel.value),
-                batchId: batchSel.value ? Number(batchSel.value) : null,
-                quantity: Number(signedQty.toFixed(3)),
-                reason
-              });
-              kb.toast(`Stock adjustment (${signedQty > 0 ? '+' : '-'}${kb.fmtQty(Math.abs(signedQty), item)}) recorded.`, 'success');
+              const res = await kb.api('POST', '/inventory/adjust', payload);
+              if (res?.scrapReclassification?.batch?.BatchNo) {
+                const sc = res.scrapReclassification;
+                kb.toast(
+                  `Deducted ${kb.fmtQty(Math.abs(signedQty), item)} from ${item.ItemCode} & created Scrap FIFO Batch ${sc.batch.BatchNo} (+${kb.fmtQty(sc.weightKg, 'Kg')} ${sc.itemCode}).`,
+                  'success'
+                );
+              } else {
+                kb.toast(`Stock adjustment (${signedQty > 0 ? '+' : '-'}${kb.fmtQty(Math.abs(signedQty), item)}) recorded.`, 'success');
+              }
               if (typeof kb.refreshNotifications === 'function') kb.refreshNotifications();
               kb.closeModal();
               state.tab = 'movements';

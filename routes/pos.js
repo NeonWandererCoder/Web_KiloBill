@@ -330,6 +330,31 @@ router.get(
       );
 
       const sale = saleRes.recordset[0];
+      if (!sale.CustomerID) {
+        const auditRes = await db.query(
+          `
+          SELECT TOP 1 NewValue
+          FROM dbo.AuditLog
+          WHERE TableName = N'Sale' AND RecordID = @SaleID AND ActionType = N'Insert'
+          ORDER BY AuditID DESC
+          `,
+          { SaleID: saleId }
+        );
+        if (auditRes.recordset.length && auditRes.recordset[0].NewValue) {
+          try {
+            const parsed = JSON.parse(auditRes.recordset[0].NewValue);
+            if (!sale.CustomerTIN && parsed.WalkInCustomerTIN) {
+              sale.CustomerTIN = parsed.WalkInCustomerTIN;
+              sale.TIN = parsed.WalkInCustomerTIN;
+            }
+            if (!sale.CustomerAddress && parsed.WalkInCustomerAddress) {
+              sale.CustomerAddress = parsed.WalkInCustomerAddress;
+            }
+          } catch (_) {
+            // ignore malformed JSON
+          }
+        }
+      }
       const linkedInvoice = sale.LinkedInvoiceID
         ? {
             InvoiceID: sale.LinkedInvoiceID,
@@ -367,6 +392,14 @@ router.post(
       const paymentMethod = cleanStr(pick(req.body, 'paymentMethod', 'PaymentMethod'), 25);
       const paymentReference = cleanStr(pick(req.body, 'paymentReference', 'PaymentReference'), 50);
       const walkInCustomerName = cleanStr(pick(req.body, 'walkInCustomerName', 'WalkInCustomerName'), 150);
+      const walkInCustomerTin = cleanStr(
+        pick(req.body, 'walkInCustomerTin', 'WalkInCustomerTIN', 'customerTin', 'TIN'),
+        30
+      );
+      const walkInCustomerAddress = cleanStr(
+        pick(req.body, 'walkInCustomerAddress', 'WalkInCustomerAddress', 'customerAddress', 'Address'),
+        255
+      );
       const salesmanName = cleanStr(pick(req.body, 'salesmanName', 'SalesmanName'), 100);
       const rawAmountTendered = pick(req.body, 'amountTendered', 'AmountTendered');
       const applyEwt = parseBool(pick(req.body, 'applyEwt', 'applyEWT', 'ApplyEWT'), false);
@@ -757,6 +790,8 @@ router.post(
               ReceiptNo: sale.ReceiptNo,
               CustomerID: sale.CustomerID,
               WalkInCustomerName: effectiveWalkInName,
+              WalkInCustomerTIN: customer ? null : walkInCustomerTin,
+              WalkInCustomerAddress: customer ? null : walkInCustomerAddress,
               SalesmanName: salesmanName,
               PaymentMethod: paymentMethod,
               TotalAmount: vat.totalAmount,
@@ -768,6 +803,9 @@ router.post(
           tx
         );
 
+        const resolvedCustomerAddress = customer ? customer.Address : walkInCustomerAddress;
+        const resolvedCustomerTin = customer ? customer.TIN : walkInCustomerTin;
+
         return {
           sale: {
             ...sale,
@@ -777,9 +815,9 @@ router.post(
             CustomerDisplayName: customerDisplayName,
             WalkInCustomerName: effectiveWalkInName,
             SalesmanName: salesmanName,
-            CustomerAddress: customer ? customer.Address : null,
-            CustomerTIN: customer ? customer.TIN : null,
-            TIN: customer ? customer.TIN : null,
+            CustomerAddress: resolvedCustomerAddress,
+            CustomerTIN: resolvedCustomerTin,
+            TIN: resolvedCustomerTin,
             IsVATExempt: Boolean(customer && customer.IsVATExempt),
             ProcessedByName: req.user.fullName,
             LinkedInvoiceID: createdInvoice?.InvoiceID || null,

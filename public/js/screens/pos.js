@@ -85,10 +85,10 @@
       || detail.linkedInvoice
       || (sale.LinkedInvoiceNo ? { InvoiceNo: sale.LinkedInvoiceNo, DueDate: sale.LinkedInvoiceDueDate } : null)
       || (sale.InvoiceNo ? { InvoiceNo: sale.InvoiceNo, DueDate: sale.DueDate } : null);
-    const custTin = sale.CustomerTIN || sale.TIN || '';
+    const custTin = (sale.CustomerTIN || sale.TIN || '').trim();
+    const custAddress = (sale.CustomerAddress || sale.Address || '').trim();
     const customerDisplay = sale.CustomerDisplayName || sale.CustomerName || sale.WalkInCustomerName || 'Walk-In Customer';
     const salesmanDisplay = sale.SalesmanName && String(sale.SalesmanName).trim() ? String(sale.SalesmanName).trim() : '';
-    const cashierName = sale.ProcessedByName || kb.getUser()?.fullName || 'Billing Clerk';
     const vatRate = Number(sale.VATRate ?? 12);
     const isExempt = vatRate === 0;
     const totalAmount = Number(sale.TotalAmount || 0);
@@ -109,9 +109,9 @@
         <div style="font-size:11.5px;margin-bottom:10px;line-height:1.55;">
           <div><strong>Date:</strong> ${kb.fmtDateTime(sale.SaleDate)}</div>
           <div><strong>Customer Name:</strong> <strong style="color:#1B365D;">${kb.esc(customerDisplay)}</strong></div>
-          ${sale.CustomerCode && sale.CustomerCode !== 'WALK-IN' ? `<div><strong>Code / TIN:</strong> ${kb.esc(sale.CustomerCode)}${custTin ? ' / ' + kb.esc(custTin) : ''}</div>` : ''}
+          <div><strong>TIN:</strong> ${custTin ? kb.esc(custTin) : '<span style="color:#94A3B8;">______________________</span>'}</div>
+          <div><strong>Address:</strong> ${custAddress ? kb.esc(custAddress) : '<span style="color:#94A3B8;">______________________</span>'}</div>
           ${salesmanDisplay ? `<div><strong>Salesman / Agent:</strong> ${kb.esc(salesmanDisplay)}</div>` : ''}
-          <div><strong>Cashier:</strong> ${kb.esc(cashierName)}</div>
           <div><strong>Payment Method:</strong> ${kb.esc(sale.PaymentMethod)}${sale.PaymentReference ? ' (' + kb.esc(sale.PaymentReference) + ')' : ''}</div>
           ${createdInv?.InvoiceNo ? `<div style="color:#1B365D;font-weight:700;"><strong>Credit Invoice:</strong> ${kb.esc(createdInv.InvoiceNo)}${createdInv.DueDate ? ' (Due ' + kb.fmtDate(createdInv.DueDate) + ')' : ''}</div>` : ''}
         </div>
@@ -176,14 +176,11 @@
           ` : ''}
         </div>
 
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px;padding-top:10px;border-top:1px dashed #334155;font-size:10px;text-align:center;color:#334155;font-family:var(--font-sans);">
-          <div>
-            <div style="border-bottom:1px solid #475569;height:22px;margin-bottom:3px;display:flex;align-items:flex-end;justify-content:center;font-weight:600;color:#0F172A;">${kb.esc(cashierName)}</div>
-            <div style="font-weight:700;color:#1B365D;">Prepared By</div>
-          </div>
-          <div>
-            <div style="border-bottom:1px solid #475569;height:22px;margin-bottom:3px;"></div>
-            <div style="font-weight:700;color:#1B365D;">Received By (Customer Name &amp; Signature)</div>
+        <div style="margin-top:18px;padding-top:10px;border-top:1px dashed #334155;font-size:10.5px;text-align:center;color:#334155;font-family:var(--font-sans);">
+          <div style="max-width:240px;margin:0 auto;">
+            <div style="border-bottom:1px solid #475569;height:26px;margin-bottom:4px;"></div>
+            <div style="font-weight:700;color:#1B365D;">Received By</div>
+            <div style="font-size:9.5px;color:#64748B;">(Customer Printed Name &amp; Signature)</div>
           </div>
         </div>
 
@@ -208,6 +205,8 @@
       qtyInput: '',
       customerId: '',
       walkInCustomerName: '',
+      walkInCustomerTin: '',
+      walkInCustomerAddress: '',
       salesmanName: '',
       paymentMethod: 'Cash',
       paymentReference: '',
@@ -550,8 +549,8 @@
                   </div>
                   <div class="scale-panel-help">
                     ${selIsPiece
-                      ? `<strong>Per-Piece pipe selected:</strong> enter piece count above or click <strong>Simulate Quick Qty</strong>. USB Web Serial digital scale capture is designed for <strong>Per-Kg scrap &amp; bulk steel</strong> items${selectedItem?.StandardWeightKg ? ` (standard weight: <strong>${kb.fmtNum(selectedItem.StandardWeightKg, 2)} kg/pc</strong>)` : ''}.`
-                      : `<strong>Per-Kg item selected:</strong> type weight manually in kg, connect a physical USB/RS-232 digital scale via Web Serial API, or click <strong>Simulate Scale Read</strong> for demo capture.`}
+                      ? `<strong>Per-Piece finished pipe selected:</strong> enter piece count above or click <strong>Simulate Quick Qty</strong>. USB Web Serial digital scale capture is designed for <strong>Per-Kg scrap &amp; reclassified off-spec steel</strong> items${selectedItem?.StandardWeightKg ? ` (standard weight: <strong>${kb.fmtNum(selectedItem.StandardWeightKg, 2)} kg/pc</strong>)` : ''}.`
+                      : `<strong>Per-Kg scrap steel selected:</strong> type weight manually in kg (includes offcuts &amp; rusted/QA-rejected pipes reclassified to scrap), connect a USB/RS-232 digital scale via Web Serial API, or click <strong>Simulate Scale Read</strong>.`}
                   </div>
                   <div class="scale-panel-actions">
                     <button type="button" class="btn btn-sm ${state.scaleReading ? 'btn-success' : 'btn-outline'}" id="btn-pos-serial">
@@ -658,13 +657,32 @@
               </div>
 
               ${!state.customerId ? `
-                <div class="form-group mb-3">
+                <div class="form-group mb-2">
                   <label for="pos-walkin-name">Customer Name (for Sales Invoice)</label>
                   <input type="text" id="pos-walkin-name" class="form-control" maxlength="150"
                     value="${kb.esc(state.walkInCustomerName)}"
                     placeholder="Enter customer name for printed Sales Invoice" />
                 </div>
-              ` : ''}
+                <div class="form-grid-2 mb-3">
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="pos-walkin-tin">TIN Number <span class="text-muted text-xs">(Optional)</span></label>
+                    <input type="text" id="pos-walkin-tin" class="form-control num" maxlength="30"
+                      value="${kb.esc(state.walkInCustomerTin)}"
+                      placeholder="e.g. 123-456-789-000" />
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="pos-walkin-address">Address <span class="text-muted text-xs">(Optional)</span></label>
+                    <input type="text" id="pos-walkin-address" class="form-control" maxlength="255"
+                      value="${kb.esc(state.walkInCustomerAddress)}"
+                      placeholder="Customer address" />
+                  </div>
+                </div>
+              ` : `
+                <div class="mb-3" style="padding:8px 11px;background:var(--surface-alt);border:1px solid var(--border);border-radius:8px;font-size:12px;line-height:1.5;">
+                  <div><span class="text-muted">TIN:</span> <strong class="num">${kb.esc(cust?.TIN || '—')}</strong></div>
+                  <div><span class="text-muted">Address:</span> <strong>${kb.esc(cust?.Address || '—')}</strong></div>
+                </div>
+              `}
 
               <div class="form-group mb-3">
                 <label for="pos-salesman-name">Salesman / Agent <span class="text-muted text-xs">(Optional)</span></label>
@@ -1157,6 +1175,20 @@
         });
       }
 
+      const walkInTinInp = bodyEl.querySelector('#pos-walkin-tin');
+      if (walkInTinInp) {
+        walkInTinInp.addEventListener('input', () => {
+          state.walkInCustomerTin = walkInTinInp.value;
+        });
+      }
+
+      const walkInAddrInp = bodyEl.querySelector('#pos-walkin-address');
+      if (walkInAddrInp) {
+        walkInAddrInp.addEventListener('input', () => {
+          state.walkInCustomerAddress = walkInAddrInp.value;
+        });
+      }
+
       const salesmanNameInp = bodyEl.querySelector('#pos-salesman-name');
       if (salesmanNameInp) {
         salesmanNameInp.addEventListener('input', () => {
@@ -1268,6 +1300,8 @@
           const payload = {
             customerId: state.customerId ? Number(state.customerId) : null,
             walkInCustomerName: !state.customerId ? (state.walkInCustomerName.trim() || null) : null,
+            walkInCustomerTin: !state.customerId ? (state.walkInCustomerTin.trim() || null) : null,
+            walkInCustomerAddress: !state.customerId ? (state.walkInCustomerAddress.trim() || null) : null,
             salesmanName: state.salesmanName.trim() || null,
             paymentMethod: state.paymentMethod,
             paymentReference: state.paymentReference.trim() || null,
@@ -1288,6 +1322,8 @@
           // Reset cart & reload catalog/sales
           state.cart = [];
           state.walkInCustomerName = '';
+          state.walkInCustomerTin = '';
+          state.walkInCustomerAddress = '';
           state.salesmanName = '';
           state.amountTendered = '';
           state.paymentReference = '';

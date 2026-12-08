@@ -111,6 +111,25 @@ async function generateBatchNo(tx) {
   }
 }
 
+async function generateAdjustRefNo(tx) {
+  const year = todayIsoDate().slice(0, 4);
+  const prefix = `ADJ-${year}-`;
+  const res = await tx.query(
+    `
+    SELECT ISNULL(MAX(
+      CASE
+        WHEN ReferenceNo LIKE @Prefix + N'%' THEN TRY_CAST(SUBSTRING(ReferenceNo, LEN(@Prefix) + 1, 10) AS INT)
+        ELSE NULL
+      END
+    ), 0) AS MaxSeq
+    FROM dbo.InventoryMovement WITH (UPDLOCK, HOLDLOCK)
+    `,
+    { Prefix: prefix }
+  );
+  const seq = Number(res.recordset[0]?.MaxSeq || 0) + 1;
+  return `${prefix}${String(seq).padStart(4, '0')}`;
+}
+
 // ============================================================================
 // CATEGORIES
 // ============================================================================
@@ -798,6 +817,26 @@ router.post(
       );
       const reason = cleanStr(pick(req.body, 'reason', 'Reason'), 255);
       const referenceNo = cleanStr(pick(req.body, 'referenceNo', 'ReferenceNo'), 30);
+      const rawScrapItemId = pick(
+        req.body,
+        'reclassifyToScrapItemId',
+        'scrapItemId',
+        'ScrapItemID'
+      );
+      const reclassifyToScrapItemId =
+        rawScrapItemId === undefined || rawScrapItemId === null || String(rawScrapItemId).trim() === ''
+          ? null
+          : Number(rawScrapItemId);
+      const rawScrapWeightKg = pick(
+        req.body,
+        'scrapWeightKg',
+        'reclassifyScrapWeightKg',
+        'ScrapWeightKg'
+      );
+      const scrapWeightKg =
+        rawScrapWeightKg === undefined || rawScrapWeightKg === null || String(rawScrapWeightKg).trim() === ''
+          ? null
+          : round3(Number(rawScrapWeightKg));
 
       if (!Number.isInteger(itemId) || itemId <= 0) {
         return res.status(400).json({ error: 'Valid itemId is required.' });
@@ -811,10 +850,21 @@ router.post(
       if (!reason) {
         return res.status(400).json({ error: 'A mandatory Reason is required for stock adjustments (REQ060).' });
       }
+      if (reclassifyToScrapItemId !== null) {
+        if (!Number.isInteger(reclassifyToScrapItemId) || reclassifyToScrapItemId <= 0) {
+          return res.status(400).json({ error: 'Valid scrap steel item is required for reclassification.' });
+        }
+        if (quantity >= 0) {
+          return res.status(400).json({ error: 'Scrap reclassification applies only to negative (stock-out) pipe adjustments.' });
+        }
+        if (!Number.isFinite(scrapWeightKg) || scrapWeightKg <= 0) {
+          return res.status(400).json({ error: 'Weighed scrap weight (kg) must be greater than 0.' });
+        }
+      }
 
       const result = await db.withTransaction(async (tx) => {
         const itemRes = await tx.query(
-          `SELECT ItemID, ItemCode, ItemName, BillingUnit, StockQty, ReorderLevel FROM dbo.SteelItem WITH (UPDLOCK, ROWLOCK) WHERE ItemID = @ItemID`,
+          `SELECT ItemID, ItemCode, ItemName, BillingUnit, StandardWeightKg, StockQty, ReorderLevel FROM dbo.SteelItem WITH (UPDLOCK, ROWLOCK) WHERE ItemID = @ItemID`,
           { ItemID: itemId }
         );
         if (!itemRes.recordset.length) {
@@ -825,6 +875,39 @@ router.post(
         const item = itemRes.recordset[0];
         const unit = unitLabel(item.BillingUnit);
         const movements = [];
+
+        let scrapTargetItem = null;
+        if (reclassifyToScrapItemId !== null) {
+          if (item.BillingUnit !== 'Piece') {
+            const err = new Error('Only Piece-billed finished steel pipes can be reclassified into Scrap Steel (Kg).');
+            err.statusCode = 400;
+            throw err;
+          }
+          const scrapRes = await tx.query(
+            `SELECT ItemID, ItemCode, ItemName, BillingUnit, StockQty, ReorderLevel, IsActive FROM dbo.SteelItem WITH (UPDLOCK, ROWLOCK) WHERE ItemID = @ScrapItemID`,
+            { ScrapItemID: reclassifyToScrapItemId }
+          );
+          if (!scrapRes.recordset.length) {
+            const err = new Error('Target Scrap Steel item not found.');
+            err.statusCode = 404;
+            throw err;
+          }
+          scrapTargetItem = scrapRes.recordset[0];
+          if (!scrapTargetItem.IsActive || scrapTargetItem.BillingUnit !== 'Kg') {
+            const err = new Error('Target Scrap Steel item must be an active Kg-billed scrap SKU.');
+            err.statusCode = 400;
+            throw err;
+          }
+        }
+
+        const effectiveRefNo =
+          referenceNo || (scrapTargetItem ? await generateAdjustRefNo(tx) : null);
+        const pipeReason = scrapTargetItem
+          ? cleanStr(
+              `${reason} (${round3(-quantity)} pcs -> ${scrapWeightKg.toFixed(3)} kg ${scrapTargetItem.ItemCode})`,
+              255
+            )
+          : reason;
 
         if (quantity < 0) {
           const absQty = round3(-quantity);
@@ -872,8 +955,8 @@ router.post(
                 ItemID: itemId,
                 BatchID: batchId,
                 Qty: -absQty,
-                Reason: reason,
-                ReferenceNo: referenceNo || b.BatchNo,
+                Reason: pipeReason,
+                ReferenceNo: effectiveRefNo || b.BatchNo,
                 MovedBy: req.user.userId,
               }
             );
@@ -924,8 +1007,8 @@ router.post(
                   ItemID: itemId,
                   BatchID: b.BatchID,
                   Qty: -deduct,
-                  Reason: reason,
-                  ReferenceNo: referenceNo || b.BatchNo,
+                  Reason: pipeReason,
+                  ReferenceNo: effectiveRefNo || b.BatchNo,
                   MovedBy: req.user.userId,
                 }
               );
@@ -1017,6 +1100,115 @@ router.post(
           movements.push(mRes.recordset[0]);
         }
 
+        let scrapReclassification = null;
+        if (scrapTargetItem && scrapWeightKg > 0) {
+          const scrapBatchNo = await generateBatchNo(tx);
+          const scrapBatchIns = await tx.query(
+            `
+            INSERT INTO dbo.StockBatch (ItemID, BatchNo, SourceType, QuantityKg, RemainingKg)
+            OUTPUT INSERTED.*
+            VALUES (
+              @ScrapItemID, @BatchNo, N'Produced',
+              CAST(@ScrapWeightKg AS DECIMAL(12,3)),
+              CAST(@ScrapWeightKg AS DECIMAL(12,3))
+            )
+            `,
+            {
+              ScrapItemID: scrapTargetItem.ItemID,
+              BatchNo: scrapBatchNo,
+              ScrapWeightKg: scrapWeightKg,
+            }
+          );
+          const scrapBatch = scrapBatchIns.recordset[0];
+          const scrapReason = cleanStr(
+            `Reclassified from ${item.ItemCode} (${round3(-quantity)} pcs) — ${reason}`,
+            255
+          );
+          const scrapMovRes = await tx.query(
+            `
+            INSERT INTO dbo.InventoryMovement (
+              ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy
+            )
+            VALUES (
+              @ScrapItemID, @BatchID, N'Adjust', CAST(@Qty AS DECIMAL(12,3)), @Reason, @ReferenceNo, @MovedBy
+            );
+            SELECT * FROM dbo.InventoryMovement WHERE MovementID = SCOPE_IDENTITY();
+            `,
+            {
+              ScrapItemID: scrapTargetItem.ItemID,
+              BatchID: scrapBatch.BatchID,
+              Qty: scrapWeightKg,
+              Reason: scrapReason,
+              ReferenceNo: effectiveRefNo || scrapBatchNo,
+              MovedBy: req.user.userId,
+            }
+          );
+          const scrapMovement = scrapMovRes.recordset[0];
+
+          const scrapUpdRes = await tx.query(
+            `SELECT StockQty, ReorderLevel FROM dbo.SteelItem WHERE ItemID = @ScrapItemID`,
+            { ScrapItemID: scrapTargetItem.ItemID }
+          );
+          const scrapUpdatedStockQty = Number(scrapUpdRes.recordset[0]?.StockQty || 0);
+          if (scrapUpdatedStockQty > Number(scrapTargetItem.ReorderLevel)) {
+            await tx.query(
+              `
+              UPDATE dbo.[Notification]
+              SET IsRead = 1
+              WHERE NotificationType = N'LowStock'
+                AND ItemID = @ScrapItemID
+                AND IsRead = 0
+              `,
+              { ScrapItemID: scrapTargetItem.ItemID }
+            );
+          }
+
+          await db.logAudit(
+            {
+              userId: req.user.userId,
+              tableName: 'StockBatch',
+              recordId: scrapBatch.BatchID,
+              actionType: 'Insert',
+              oldValue: {
+                ItemCode: scrapTargetItem.ItemCode,
+                BillingUnit: scrapTargetItem.BillingUnit,
+                StockQty: Number(scrapTargetItem.StockQty),
+              },
+              newValue: {
+                BatchID: scrapBatch.BatchID,
+                BatchNo: scrapBatch.BatchNo,
+                ItemCode: scrapTargetItem.ItemCode,
+                BillingUnit: 'Kg',
+                SourceType: 'Produced',
+                MovementType: 'Adjust',
+                QuantityKg: scrapWeightKg,
+                ReclassifiedFromItem: item.ItemCode,
+                ReclassifiedPieces: round3(-quantity),
+                ReferenceNo: effectiveRefNo || scrapBatchNo,
+                Reason: scrapReason,
+                NewStockQty: scrapUpdatedStockQty,
+              },
+            },
+            tx
+          );
+
+          scrapReclassification = {
+            batch: {
+              ...scrapBatch,
+              ItemCode: scrapTargetItem.ItemCode,
+              ItemName: scrapTargetItem.ItemName,
+              BillingUnit: 'Kg',
+            },
+            movement: scrapMovement,
+            itemId: scrapTargetItem.ItemID,
+            itemCode: scrapTargetItem.ItemCode,
+            itemName: scrapTargetItem.ItemName,
+            weightKg: scrapWeightKg,
+            updatedStockQty: scrapUpdatedStockQty,
+            referenceNo: effectiveRefNo || scrapBatchNo,
+          };
+        }
+
         const updatedItemRes = await tx.query(
           `SELECT StockQty, ReorderLevel FROM dbo.SteelItem WHERE ItemID = @ItemID`,
           { ItemID: itemId }
@@ -1045,12 +1237,20 @@ router.post(
             oldValue: { ItemCode: item.ItemCode, BillingUnit: item.BillingUnit, StockQty: Number(item.StockQty) },
             newValue: {
               MovementType: 'Adjust',
+              ReferenceNo: effectiveRefNo || movements[0].ReferenceNo,
               ItemCode: item.ItemCode,
               BillingUnit: item.BillingUnit,
               Quantity: quantity,
-              Reason: reason,
+              Reason: pipeReason,
               NewStockQty: updatedStockQty,
               MovementIDs: movements.map((m) => m.MovementID),
+              ...(scrapReclassification
+                ? {
+                    ReclassifiedToScrap: scrapReclassification.itemCode,
+                    ScrapBatchNo: scrapReclassification.batch.BatchNo,
+                    ScrapWeightKg: scrapReclassification.weightKg,
+                  }
+                : {}),
             },
           },
           tx
@@ -1062,6 +1262,7 @@ router.post(
           updatedStockQty,
           updatedStockKg: updatedStockQty,
           itemCode: item.ItemCode,
+          scrapReclassification,
         };
       });
 

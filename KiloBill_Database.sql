@@ -1936,8 +1936,8 @@ VALUES
     (@CatBI40, N'BI-LG-020-S40', N'2" (50mm) B.I. Pipe Light Gauge Sch. 40',       N'Piece', N'2" (50 mm)',     N'Light Gauge Sch. 40', N'w/o Coupling',   6.00, 25.500, 0.000,  65.000, 1),
     (@CatBI40, N'BI-HG-020-S40', N'2" (50mm) B.I. Pipe Heavy Gauge Sch. 40',       N'Piece', N'2" (50 mm)',     N'Heavy Gauge Sch. 40', N'w/o Coupling',   6.00, 32.600, 0.000,  55.000, 1),
     (@CatBI40, N'BI-HG-040-S40', N'4" (100mm) B.I. Pipe Heavy Gauge Sch. 40',      N'Piece', N'4" (100 mm)',    N'Heavy Gauge Sch. 40', N'w/o Coupling',   6.00, 93.800, 0.000,  30.000, 1),
-    (@CatSCR,  N'SCR-BLK-001',   N'Assorted Black Iron Pipe Offcuts & Scrap',      N'Kg',    N'Assorted',       N'Bulk / Scrap',        N'N/A',            NULL, NULL,   0.000, 500.000, 1),
-    (@CatSCR,  N'SCR-GI-002',    N'Galvanized Steel Coil Trim & Bulk Scrap',       N'Kg',    N'Assorted',       N'Bulk / Coils',        N'N/A',            NULL, NULL,   0.000, 400.000, 1);
+    (@CatSCR,  N'SCR-BLK-001',   N'Black Iron Pipe Offcuts & Rusted Scrap',        N'Kg',    N'Assorted',       N'Bulk / Scrap',        N'N/A',            NULL, NULL,   0.000, 500.000, 1),
+    (@CatSCR,  N'SCR-GI-002',    N'Galvanized Pipe Off-Spec & Coil Scrap',         N'Kg',    N'Assorted',       N'Bulk / Scrap',        N'N/A',            NULL, NULL,   0.000, 400.000, 1);
 
 DECLARE @Item1  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'GFT-020-S20');
 DECLARE @Item2  INT = (SELECT ItemID FROM dbo.SteelItem WHERE ItemCode = N'GFT-040-S20');
@@ -2086,6 +2086,24 @@ WHERE BatchID = @Batch14;
 INSERT INTO dbo.InventoryMovement (ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy, MovedAt)
 VALUES (@Item11, @Batch14, N'Adjust', -45.500, N'Physical cycle count reconciliation - scrap yard weighbridge variance', N'ADJ-2026-0001', @UserWarehouse, DATEADD(DAY, -20, @Now));
 DECLARE @AdjMov1 INT = SCOPE_IDENTITY();
+
+-- Rusted / Failed QA pipe downgrade reclassified into sellable Scrap Steel (Kg) FIFO batch
+-- 5 pcs of BST-020-S20 (17.500 kg/pc = 87.500 kg) deducted from B-2026-0005 & stocked into B-2026-0018 (SCR-BLK-001)
+DECLARE @Batch5 INT = (SELECT BatchID FROM dbo.StockBatch WHERE BatchNo = N'B-2026-0005');
+UPDATE dbo.StockBatch
+SET RemainingKg = RemainingKg - 5.000
+WHERE BatchID = @Batch5;
+
+INSERT INTO dbo.InventoryMovement (ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy, MovedAt)
+VALUES (@Item3, @Batch5, N'Adjust', -5.000, N'Rusted / Failed QA — Reclassified to Scrap (5 pcs -> 87.500 kg SCR-BLK-001)', N'ADJ-2026-0002', @UserWarehouse, DATEADD(DAY, -12, @Now));
+DECLARE @AdjMov2 INT = SCOPE_IDENTITY();
+
+INSERT INTO dbo.StockBatch (ItemID, BatchNo, SourceType, QuantityKg, RemainingKg, DateRecorded)
+VALUES (@Item11, N'B-2026-0018', N'Produced', 87.500, 87.500, DATEADD(DAY, -12, @Now));
+DECLARE @Batch18 INT = SCOPE_IDENTITY();
+
+INSERT INTO dbo.InventoryMovement (ItemID, BatchID, MovementType, QuantityKg, Reason, ReferenceNo, MovedBy, MovedAt)
+VALUES (@Item11, @Batch18, N'Adjust', 87.500, N'Reclassified from rusted / QA-rejected BST-020-S20 (5 pcs @ 17.500 kg/pc)', N'ADJ-2026-0002', @UserWarehouse, DATEADD(DAY, -12, @Now));
 
 -- ----------------------------------------------------------------------------
 -- 7.8 Seed CustomerOrders, OrderItems, WarehouseReleases & ReleaseItems
@@ -2523,6 +2541,7 @@ INSERT INTO dbo.AuditLog (UserID, TableName, RecordID, ActionType, OldValue, New
 VALUES
     (@UserAdmin,      N'PriceList',         @Price1Cur, N'Insert', NULL, N'{"ItemCode":"GFT-020-S20","UnitPrice":1630.00,"BillingUnit":"Piece","VATInclusive":true}', DATEADD(DAY, -7, @Now)),
     (@UserWarehouse,  N'InventoryMovement', @AdjMov1,   N'Insert', NULL, N'{"MovementType":"Adjust","BatchNo":"B-2026-0014","QuantityKg":-45.500,"BillingUnit":"Kg","Reason":"Physical cycle count reconciliation - scrap yard weighbridge variance"}', DATEADD(DAY, -20, @Now)),
+    (@UserWarehouse,  N'InventoryMovement', @AdjMov2,   N'Insert', N'{"ItemCode":"BST-020-S20","StockQty":250.000}', N'{"MovementType":"Adjust","ReferenceNo":"ADJ-2026-0002","ItemCode":"BST-020-S20","Quantity":-5.000,"ReclassifiedToScrap":"SCR-BLK-001","ScrapBatchNo":"B-2026-0018","ScrapWeightKg":87.500,"Reason":"Rusted / Failed QA — Reclassified to Scrap"}', DATEADD(DAY, -12, @Now)),
     (@UserBilling,    N'CustomerOrder',     @Ord6,      N'Update', N'{"Status":"Verified"}', N'{"Status":"Confirmed","PartialDRs":["DR-2026-0006A","DR-2026-0006B"]}', DATEADD(DAY, -15, @Now)),
     (@UserAccounting, N'AdjustmentMemo',    @Memo1,     N'Insert', NULL, N'{"MemoNo":"CM-2026-0001","MemoType":"Credit","Amount":12100.00,"ApprovedByRole":"Accounting Staff"}', DATEADD(DAY, -115, @Now));
 

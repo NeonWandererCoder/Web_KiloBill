@@ -551,7 +551,7 @@
           <div id="no-credit-warning" style="margin-bottom:14px;"></div>
 
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-            <h4 style="margin:0;color:#1B365D;font-size:14px;">Order Line Items (12% VAT-Inclusive Weekly List · Negotiated Discount %)</h4>
+            <h4 style="margin:0;color:#1B365D;font-size:14px;">Order Line Items (Finished Pipes in pcs · Scrap / Reclassified Off-Spec in kg · 12% VAT-Inclusive)</h4>
             <button type="button" class="btn btn-sm btn-secondary" id="btn-add-order-line">+ Add Steel Item</button>
           </div>
 
