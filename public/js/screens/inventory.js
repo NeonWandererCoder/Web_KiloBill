@@ -64,17 +64,6 @@
 
     container.innerHTML = `
       <div class="screen-section" id="inventory-screen">
-        <div class="screen-guide-bar guide-copper">
-          <div class="screen-guide-text">
-            <strong>Mayer Steel Dual-Unit Catalog &amp; FIFO Warehouse Control:</strong>
-            Track per-piece steel pipes (<code>pcs</code>) and per-kg scrap/bulk steel (<code>kg</code>) with chronological <code>StockBatch</code> FIFO lots. <code>sp_DeductStockFIFO</code> deducts the oldest batch first while <code>trg_InventoryMovement_UpdateStock</code> syncs <code>StockQty</code> and raises unit-aware <code>LowStock</code> alerts automatically.
-          </div>
-          <div class="screen-guide-badges">
-            <span class="req-pill">V1–V3 · Dual-Unit</span>
-            <span class="req-pill copper">FIFO Automated</span>
-          </div>
-        </div>
-
         <div class="kpi-grid" id="invt-kpis"></div>
         <div id="invt-lowstock-banner"></div>
 
@@ -300,14 +289,11 @@
                 <input type="checkbox" id="chk-item-active" ${existing.IsActive ? 'checked' : ''} />
                 <span>Item is Active in Catalog</span>
               </label>
-              <div class="form-hint">Current Stock (${kb.fmtQty(itemStock(existing), existing)}) is trigger-maintained and only changes via Stock In, Releases, Sales, or Reasoned Adjustments.</div>
+              <div class="form-hint">Current Stock (${kb.fmtQty(itemStock(existing), existing)}) updates automatically via Stock In, Releases, Sales, or Stock Adjustments.</div>
             </div>
           ` : `
-            <div class="info-callout" style="grid-column:span 2;margin:0;">
-              <div class="info-callout-icon">&#8505;</div>
-              <div class="info-callout-body">
-                New steel items start at <strong>0</strong> stock. Use <strong>Stock In (Receive / Produce)</strong> to record the initial FIFO batch in its assigned Billing Unit.
-              </div>
+            <div class="form-hint" style="grid-column:span 2;">
+              New steel items start at <strong>0</strong> stock. Use <strong>Stock In (Receive / Produce)</strong> to record the initial FIFO batch in its assigned Billing Unit.
             </div>
           `}
         </form>
@@ -488,13 +474,6 @@
       const initIsPiece = kb.isPieceUnit(initItem);
 
       const bodyHtml = `
-        <div class="info-callout callout-success" style="margin-bottom:14px;">
-          <div class="info-callout-icon">&#9881;</div>
-          <div class="info-callout-body">
-            <div class="info-callout-title">Automatic FIFO Batch Creation (REQ053–REQ055)</div>
-            Stock-In generates a sequential <code>StockBatch</code> (<code>B-YYYY-NNNN</code>) and logs a positive <code>InventoryMovement</code>, automatically updating <code>SteelItem.StockQty</code> via SQL trigger.
-          </div>
-        </div>
         <form id="stockin-form" class="form-grid-2">
           <div class="form-group" style="grid-column:span 2;">
             <label>Steel Item <span class="req">*</span></label>
@@ -531,7 +510,7 @@
       `;
 
       kb.openModal({
-        title: 'Stock In — Auto-Generate FIFO Batch (REQ053–REQ055)',
+        title: 'Stock In — Receive / Produce FIFO Batch',
         size: 'md',
         bodyHtml,
         footerHtml: `
@@ -589,13 +568,6 @@
       const defaultItemId = presetItemId || activeItems[0]?.ItemID || '';
 
       const bodyHtml = `
-        <div class="info-callout callout-amber" style="margin-bottom:14px;">
-          <div class="info-callout-icon">&#9888;</div>
-          <div class="info-callout-body">
-            <div class="info-callout-title">Audit Compliance (REQ060)</div>
-            Stock adjustments require a mandatory non-empty reason (enforced by SQL CHECK constraint) and are permanently logged in <code>InventoryMovement</code> and <code>AuditLog</code>.
-          </div>
-        </div>
         <form id="adjust-form" class="form-grid-2">
           <div class="form-group" style="grid-column:span 2;">
             <label>Steel Item <span class="req">*</span></label>
@@ -634,7 +606,7 @@
       `;
 
       kb.openModal({
-        title: 'Record Reasoned Stock Adjustment (REQ060)',
+        title: 'Record Stock Adjustment',
         size: 'md',
         bodyHtml,
         footerHtml: `
@@ -778,14 +750,6 @@
       }
 
       const bodyHtml = `
-        <div class="info-callout" style="margin-bottom:14px;">
-          <div class="info-callout-icon">&#9881;</div>
-          <div class="info-callout-body">
-            <div class="info-callout-title">FIFO Warehouse Release &amp; Partial Delivery Support (REQ014 · V15)</div>
-            Submitting this Delivery Receipt calls <code>dbo.sp_DeductStockFIFO</code> atomically for the released quantities below. You may dispatch a <strong>partial delivery</strong> (enter less than remaining or set 0 to omit a line from this DR) — additional follow-up DRs can be submitted later.
-          </div>
-        </div>
-
         <div class="form-grid-3 mb-3">
           <div class="form-group">
             <label>Order &amp; Customer</label>
@@ -796,7 +760,7 @@
             <input type="text" id="rel-dr-no" class="form-control num" maxlength="20" placeholder="e.g. DR-2026-0010" />
           </div>
           <div class="form-group">
-            <label for="rel-dr-date">DR Date (Sets Due Date · V16)</label>
+            <label for="rel-dr-date">DR Date</label>
             <input type="date" id="rel-dr-date" class="form-control num" value="${kb.todayISO()}" />
           </div>
         </div>
@@ -1005,9 +969,9 @@
               if (fbEl) {
                 fbEl.style.display = 'block';
                 fbEl.innerHTML = `
-                  <div class="info-callout callout-amber" style="margin:0;align-items:center;justify-content:space-between;flex-wrap:wrap;">
-                    <div class="info-callout-body" style="flex:1;min-width:240px;">
-                      <div class="info-callout-title">Web Serial Unavailable in This Browser / Connection</div>
+                  <div class="alert alert-warning" style="margin:0;align-items:center;justify-content:space-between;flex-wrap:wrap;">
+                    <div style="flex:1;min-width:240px;">
+                      <strong>Web Serial Unavailable in This Browser / Connection</strong><br />
                       Physical USB scales require Chrome or Edge over <code>localhost</code> or <code>HTTPS</code>. Enter qty manually or use demo mode:
                     </div>
                     <button type="button" class="btn btn-sm btn-primary" id="btn-rel-fallback-sim">Use Simulate Read</button>
@@ -1176,11 +1140,10 @@
                     title: `FIFO Deduction Trace — ${order.OrderNo}`,
                     size: 'md',
                     bodyHtml: `
-                      <div class="info-callout callout-success" style="margin-bottom:14px;">
-                        <div class="info-callout-icon">&#10003;</div>
-                        <div class="info-callout-body">
-                          <div class="info-callout-title">sp_DeductStockFIFO Completed</div>
-                          Oldest active batches were deducted in strict FIFO order. DR <strong>${kb.esc(res.release?.DeliveryReceiptNo || order.OrderNo)}</strong> is now ready for Billing Quantity Verification.
+                      <div class="alert alert-success" style="margin-bottom:14px;">
+                        <div>
+                          <strong>FIFO Stock Deduction Completed</strong><br />
+                          Oldest active batches were deducted in FIFO order. DR <strong>${kb.esc(res.release?.DeliveryReceiptNo || order.OrderNo)}</strong> is now ready for Billing Quantity Verification.
                         </div>
                       </div>
                       <div class="table-wrap">

@@ -1,16 +1,16 @@
 /* ============================================================================
-   KiloBill — Screen 10: Point of Sale (POS) & Official Receipt Printing
+   KiloBill — Screen 10: Point of Sale (POS) & Counter Sales Invoice Printing
    File: public/js/screens/pos.js
    Registers: 'pos'
-   Client-Validated v2 (Mayer Steel Pipe Corp.):
+   Mayer Steel Pipe Corporation:
    - Dual-unit POS counter: Per-Piece Steel Pipes (pcs) & Per-Kg Scrap/Bulk (kg)
-   - USB Web Serial Digital Scale + Simulate Scale/Qty helper (REQ045 / REQ075)
-   - 12% VAT-Inclusive pricing (V8) with 0% VAT-Exempt Gov't auto-switch (V10)
-   - Optional 1% EWT (Goods — BIR Form 2307) deduction (V11)
+   - USB Web Serial Digital Scale + Simulate Scale/Qty helper
+   - 12% VAT-Inclusive pricing with 0% VAT-Exempt Gov't auto-switch
+   - Optional 1% EWT (Goods — BIR Form 2307) deduction
    - All 7 POS payment methods: Cash, Dated Check, PDC, Bank Transfer,
-     GCash/Maya, Credit (Auto-Invoice), Other (V17 / S4)
-   - Nullable Credit Limit ("No Fixed Limit" per V18)
-   - Printable Thermal & A4 Official Receipt
+     GCash/Maya, Credit (Auto-Invoice), Other
+   - Walk-In Customer Name & Salesman / Agent capture on Counter Sales Invoice
+   - Printable Thermal & A4 BIR Sales Invoice
    ============================================================================ */
 (function () {
   'use strict';
@@ -77,7 +77,7 @@
     }, 1250);
   }
 
-  function buildOfficialReceiptHtml(detail) {
+  function buildPosSalesInvoiceHtml(detail) {
     const kb = KB();
     const sale = detail.sale || detail;
     const items = detail.items || sale.items || [];
@@ -86,6 +86,9 @@
       || (sale.LinkedInvoiceNo ? { InvoiceNo: sale.LinkedInvoiceNo, DueDate: sale.LinkedInvoiceDueDate } : null)
       || (sale.InvoiceNo ? { InvoiceNo: sale.InvoiceNo, DueDate: sale.DueDate } : null);
     const custTin = sale.CustomerTIN || sale.TIN || '';
+    const customerDisplay = sale.CustomerDisplayName || sale.CustomerName || sale.WalkInCustomerName || 'Walk-In Customer';
+    const salesmanDisplay = sale.SalesmanName && String(sale.SalesmanName).trim() ? String(sale.SalesmanName).trim() : '';
+    const cashierName = sale.ProcessedByName || kb.getUser()?.fullName || 'Billing Clerk';
     const vatRate = Number(sale.VATRate ?? 12);
     const isExempt = vatRate === 0;
     const totalAmount = Number(sale.TotalAmount || 0);
@@ -94,21 +97,22 @@
     const qtySummary = formatDualQtySummary(items, 'Quantity');
 
     return `
-      <div class="pos-receipt-doc" style="font-family:'Cascadia Code','Consolas',monospace,sans-serif;color:#0F172A;max-width:380px;margin:0 auto;padding:16px;background:#FFF;">
+      <div class="pos-receipt-doc" style="font-family:'Cascadia Code','Consolas',monospace,sans-serif;color:#0F172A;max-width:400px;margin:0 auto;padding:16px;background:#FFF;">
         <div style="text-align:center;border-bottom:2px dashed #334155;padding-bottom:10px;margin-bottom:10px;">
-          <div style="font-size:15px;font-weight:800;color:#1B365D;font-family:var(--font-sans);">MAYER STEEL PIPE CORP.</div>
-          <div style="font-size:11px;color:#475569;">Valenzuela City, Metro Manila, PH</div>
+          <div style="font-size:15px;font-weight:800;color:#1B365D;font-family:var(--font-sans);">MAYER STEEL PIPE CORPORATION</div>
+          <div style="font-size:10.5px;color:#475569;margin-top:2px;">333 T. Santiago St., Bo. Lingunan, Valenzuela City</div>
           <div style="font-size:10.5px;color:#64748B;">VAT Reg. TIN: 000-418-290-000</div>
-          <div style="margin-top:6px;font-size:13px;font-weight:800;letter-spacing:1px;">OFFICIAL RECEIPT</div>
-          <div style="font-size:14px;font-weight:700;color:#C86D1F;">${kb.esc(sale.ReceiptNo)}</div>
+          <div style="margin-top:7px;display:inline-block;background:#1B365D;color:#FFF;padding:3px 12px;border-radius:4px;font-size:12.5px;font-weight:800;letter-spacing:1.2px;font-family:var(--font-sans);">SALES INVOICE</div>
+          <div style="font-size:14px;font-weight:700;color:#C86D1F;margin-top:4px;">${kb.esc(sale.ReceiptNo)}</div>
         </div>
 
-        <div style="font-size:11.5px;margin-bottom:10px;line-height:1.5;">
+        <div style="font-size:11.5px;margin-bottom:10px;line-height:1.55;">
           <div><strong>Date:</strong> ${kb.fmtDateTime(sale.SaleDate)}</div>
-          <div><strong>Cashier:</strong> ${kb.esc(sale.ProcessedByName || kb.getUser()?.fullName || 'Billing Clerk')}</div>
-          <div><strong>Customer:</strong> ${kb.esc(sale.CustomerName || 'Walk-in Cash Customer')}</div>
+          <div><strong>Customer Name:</strong> <strong style="color:#1B365D;">${kb.esc(customerDisplay)}</strong></div>
           ${sale.CustomerCode && sale.CustomerCode !== 'WALK-IN' ? `<div><strong>Code / TIN:</strong> ${kb.esc(sale.CustomerCode)}${custTin ? ' / ' + kb.esc(custTin) : ''}</div>` : ''}
-          <div><strong>Payment:</strong> ${kb.esc(sale.PaymentMethod)}${sale.PaymentReference ? ' (' + kb.esc(sale.PaymentReference) + ')' : ''}</div>
+          ${salesmanDisplay ? `<div><strong>Salesman / Agent:</strong> ${kb.esc(salesmanDisplay)}</div>` : ''}
+          <div><strong>Cashier:</strong> ${kb.esc(cashierName)}</div>
+          <div><strong>Payment Method:</strong> ${kb.esc(sale.PaymentMethod)}${sale.PaymentReference ? ' (' + kb.esc(sale.PaymentReference) + ')' : ''}</div>
           ${createdInv?.InvoiceNo ? `<div style="color:#1B365D;font-weight:700;"><strong>Credit Invoice:</strong> ${kb.esc(createdInv.InvoiceNo)}${createdInv.DueDate ? ' (Due ' + kb.fmtDate(createdInv.DueDate) + ')' : ''}</div>` : ''}
         </div>
 
@@ -172,9 +176,19 @@
           ` : ''}
         </div>
 
-        <div style="text-align:center;margin-top:14px;padding-top:10px;border-top:1px dashed #334155;font-size:10px;color:#64748B;">
-          <div>FIFO Stock Deducted Automatically &middot; KiloBill POS v2</div>
-          <div>Thank you for your business with Mayer Steel Pipe Corp.!</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px;padding-top:10px;border-top:1px dashed #334155;font-size:10px;text-align:center;color:#334155;font-family:var(--font-sans);">
+          <div>
+            <div style="border-bottom:1px solid #475569;height:22px;margin-bottom:3px;display:flex;align-items:flex-end;justify-content:center;font-weight:600;color:#0F172A;">${kb.esc(cashierName)}</div>
+            <div style="font-weight:700;color:#1B365D;">Prepared By</div>
+          </div>
+          <div>
+            <div style="border-bottom:1px solid #475569;height:22px;margin-bottom:3px;"></div>
+            <div style="font-weight:700;color:#1B365D;">Received By (Customer Name &amp; Signature)</div>
+          </div>
+        </div>
+
+        <div style="text-align:center;margin-top:10px;font-size:10px;color:#64748B;font-family:var(--font-sans);">
+          <div>Thank you for your business with Mayer Steel Pipe Corporation!</div>
         </div>
       </div>
     `;
@@ -193,6 +207,8 @@
       selectedItemId: null,
       qtyInput: '',
       customerId: '',
+      walkInCustomerName: '',
+      salesmanName: '',
       paymentMethod: 'Cash',
       paymentReference: '',
       amountTendered: '',
@@ -209,20 +225,9 @@
 
     container.innerHTML = `
       <div class="screen-section" id="pos-screen">
-        <div class="screen-guide-bar guide-copper">
-          <div class="screen-guide-text">
-            <strong>Point of Sale (Dual-Unit Pipes &amp; Scrap):</strong>
-            Bill steel pipes <strong>per piece (pcs)</strong> or scrap/bulk steel <strong>per kilogram (kg)</strong> using manual entry, USB Web Serial scale, or simulator — with 12% VAT-inclusive pricing (0% for Gov't VAT-Exempt), optional 1% EWT (BIR Form 2307), all 7 payment methods, FIFO stock deduction, and thermal/A4 receipts.
-          </div>
-          <div class="screen-guide-badges">
-            <span class="req-pill">V1–V17 POS v2</span>
-            <span class="req-pill copper">Piece + Kg Scale</span>
-          </div>
-        </div>
-
         <div class="tabs" id="pos-tabs">
           ${isBilling ? `<button class="tab-btn ${state.tab === 'counter' ? 'active' : ''}" data-tab="counter">POS Counter (Pipes &amp; Scale)</button>` : ''}
-          <button class="tab-btn ${state.tab === 'history' ? 'active' : ''}" data-tab="history">Recent POS Sales &amp; Reprint Receipt</button>
+          <button class="tab-btn ${state.tab === 'history' ? 'active' : ''}" data-tab="history">Recent POS Sales &amp; Reprint Sales Invoice</button>
         </div>
         <div id="pos-body">
           <div class="loading-box"><div class="spinner"></div><span>Loading Point of Sale...</span></div>
@@ -282,13 +287,13 @@
       }
     }
 
-    async function openReceiptModal(saleId, preloadedDetail = null) {
+    async function openSalesInvoiceModal(saleId, preloadedDetail = null) {
       let detail = preloadedDetail;
       if (!detail) {
         kb.openModal({
-          title: 'POS Official Receipt',
+          title: 'Counter Sales Invoice',
           size: 'md',
-          bodyHtml: '<div class="loading-box"><div class="spinner"></div><span>Loading receipt...</span></div>'
+          bodyHtml: '<div class="loading-box"><div class="spinner"></div><span>Loading Sales Invoice...</span></div>'
         });
         try {
           detail = await kb.api('GET', `/pos/sales/${saleId}`);
@@ -304,26 +309,26 @@
         || detail.linkedInvoice
         || (sale.LinkedInvoiceNo ? { InvoiceID: sale.LinkedInvoiceID, InvoiceNo: sale.LinkedInvoiceNo, DueDate: sale.LinkedInvoiceDueDate } : null)
         || (sale.InvoiceID ? { InvoiceID: sale.InvoiceID, InvoiceNo: sale.InvoiceNo, DueDate: sale.DueDate } : null);
-      const receiptHtml = buildOfficialReceiptHtml(detail);
+      const salesInvoiceHtml = buildPosSalesInvoiceHtml(detail);
 
       kb.openModal({
-        title: `Official Receipt — ${sale.ReceiptNo}`,
+        title: `Counter Sales Invoice — ${sale.ReceiptNo}`,
         size: 'md',
         bodyHtml: `
           ${createdInv?.InvoiceNo ? `
             <div class="alert alert-info" style="font-size:12.5px;">
-              <strong>Credit POS Auto-Invoice Created (REQ049):</strong>
+              <strong>Credit POS Auto-Invoice Created:</strong>
               Immutable invoice <strong class="num">${kb.esc(createdInv.InvoiceNo)}</strong> has been automatically linked to this Credit sale.
             </div>
           ` : ''}
           <div style="border:1px solid var(--border-strong);border-radius:10px;padding:12px;background:#F8FAFC;">
-            ${receiptHtml}
+            ${salesInvoiceHtml}
           </div>
         `,
         footerHtml: `
           ${createdInv?.InvoiceID ? `<button class="btn btn-outline" id="btn-pos-open-inv">View Linked Invoice</button>` : ''}
-          <button class="btn btn-primary" id="btn-print-pos-receipt">Print Thermal Receipt</button>
-          <button class="btn btn-secondary" id="btn-print-pos-a4">Print A4 Copy</button>
+          <button class="btn btn-primary" id="btn-print-pos-receipt">Print Thermal Sales Invoice</button>
+          <button class="btn btn-secondary" id="btn-print-pos-a4">Print A4 Sales Invoice</button>
           <button class="btn btn-outline" onclick="window.KiloBill.closeModal()">Close</button>
         `,
         onMount: (modalEl) => {
@@ -335,10 +340,10 @@
             });
           }
           modalEl.querySelector('#btn-print-pos-receipt').addEventListener('click', () => {
-            kb.printHtml(`Receipt ${sale.ReceiptNo}`, receiptHtml, 'receipt');
+            kb.printHtml(`Sales Invoice ${sale.ReceiptNo}`, salesInvoiceHtml, 'receipt');
           });
           modalEl.querySelector('#btn-print-pos-a4').addEventListener('click', () => {
-            kb.printHtml(`Receipt ${sale.ReceiptNo}`, receiptHtml, 'a4');
+            kb.printHtml(`Sales Invoice ${sale.ReceiptNo}`, salesInvoiceHtml, 'a4');
           });
         }
       });
@@ -385,10 +390,9 @@
         title: 'USB Digital Scale (Web Serial API)',
         size: 'md',
         bodyHtml: `
-          <div class="info-callout callout-amber" style="margin-bottom:14px;">
-            <div class="info-callout-icon">&#9888;</div>
-            <div class="info-callout-body">
-              <div class="info-callout-title">Browser Compatibility Notice (REQ045 / REQ075)</div>
+          <div class="alert alert-warning" style="margin-bottom:14px;">
+            <div>
+              <strong>Browser Compatibility Notice</strong><br />
               Direct USB / RS-232 digital weighing scale connections use the browser's <strong>Web Serial API</strong>, which is only available in <strong>Google Chrome or Microsoft Edge</strong> over <code>localhost</code> or <code>HTTPS</code>.
             </div>
           </div>
@@ -396,7 +400,7 @@
             You are currently running in an environment where <code>navigator.serial</code> is unavailable (for example, Firefox or a plain HTTP LAN IP).
           </p>
           <ul class="text-sm" style="color:var(--text-secondary);padding-left:20px;margin:0;line-height:1.6;">
-            <li><strong>Primary Entry (Always Active):</strong> Type piece count (for pipes) or weighed kilograms (for Kg scrap/bulk) directly in the input box (REQ075).</li>
+            <li><strong>Primary Entry (Always Active):</strong> Type piece count (for pipes) or weighed kilograms (for Kg scrap/bulk) directly in the input box.</li>
             <li><strong>Demo Mode:</strong> Click <strong>Use Simulate Scale Read</strong> below to test instant scale capture without physical hardware.</li>
           </ul>
         `,
@@ -444,7 +448,7 @@
       const hasTender = !Number.isNaN(cashTendered) && state.amountTendered !== '';
       const changeAmt = hasTender ? Math.round((cashTendered - netDue) * 100) / 100 : 0;
 
-      // V18: Nullable CreditLimit — only enforce/warn when a positive fixed limit is set
+      // Nullable CreditLimit — only enforce/warn when a positive fixed limit is set
       const hasFixedLimit = cust && cust.CreditLimit != null && cust.CreditLimit !== '' && Number(cust.CreditLimit) > 0;
       const creditLimitVal = hasFixedLimit ? Number(cust.CreditLimit) : null;
       const currentUnpaidVal = Number(cust?.CurrentUnpaidBalance || 0);
@@ -547,7 +551,7 @@
                   <div class="scale-panel-help">
                     ${selIsPiece
                       ? `<strong>Per-Piece pipe selected:</strong> enter piece count above or click <strong>Simulate Quick Qty</strong>. USB Web Serial digital scale capture is designed for <strong>Per-Kg scrap &amp; bulk steel</strong> items${selectedItem?.StandardWeightKg ? ` (standard weight: <strong>${kb.fmtNum(selectedItem.StandardWeightKg, 2)} kg/pc</strong>)` : ''}.`
-                      : `<strong>Per-Kg item selected:</strong> type weight manually in kg (REQ075), connect a physical USB/RS-232 digital scale via Web Serial API, or click <strong>Simulate Scale Read</strong> for demo capture.`}
+                      : `<strong>Per-Kg item selected:</strong> type weight manually in kg, connect a physical USB/RS-232 digital scale via Web Serial API, or click <strong>Simulate Scale Read</strong> for demo capture.`}
                   </div>
                   <div class="scale-panel-actions">
                     <button type="button" class="btn btn-sm ${state.scaleReading ? 'btn-success' : 'btn-outline'}" id="btn-pos-serial">
@@ -635,9 +639,9 @@
             </div>
             <div class="card-body">
               <div class="form-group mb-3">
-                <label for="pos-cust-sel">Customer ${state.paymentMethod === 'Credit' ? '<span class="req">* (Required for Credit)</span>' : '(Optional — blank = Walk-in)'}</label>
+                <label for="pos-cust-sel">Customer ${state.paymentMethod === 'Credit' ? '<span class="req">* (Required for Credit)</span>' : '(Optional — blank = Walk-In)'}</label>
                 <select id="pos-cust-sel" class="form-control">
-                  <option value="">Walk-in Cash Customer (12% VAT-Inclusive)</option>
+                  <option value="">Walk-In Customer (12% VAT-Inclusive)</option>
                   ${state.customers.map((c) => `
                     <option value="${c.CustomerID}" ${String(c.CustomerID) === String(state.customerId) ? 'selected' : ''}>
                       ${kb.esc(c.CustomerCode)} — ${kb.esc(c.CustomerName)}${c.IsVATExempt ? ' [VAT-Exempt]' : ''}
@@ -653,8 +657,24 @@
                 ` : ''}
               </div>
 
+              ${!state.customerId ? `
+                <div class="form-group mb-3">
+                  <label for="pos-walkin-name">Customer Name (for Sales Invoice)</label>
+                  <input type="text" id="pos-walkin-name" class="form-control" maxlength="150"
+                    value="${kb.esc(state.walkInCustomerName)}"
+                    placeholder="Enter customer name for printed Sales Invoice" />
+                </div>
+              ` : ''}
+
               <div class="form-group mb-3">
-                <label>Payment Method (V17 / S4)</label>
+                <label for="pos-salesman-name">Salesman / Agent <span class="text-muted text-xs">(Optional)</span></label>
+                <input type="text" id="pos-salesman-name" class="form-control" maxlength="100"
+                  value="${kb.esc(state.salesmanName)}"
+                  placeholder="e.g. Carlo M. Dela Cruz" />
+              </div>
+
+              <div class="form-group mb-3">
+                <label>Payment Method</label>
                 <div class="filter-pills" id="pos-method-pills">
                   ${POS_PAYMENT_METHODS.map((m) => `
                     <button type="button" class="pill-btn ${state.paymentMethod === m ? 'active' : ''}" data-method="${m}">${m}</button>
@@ -678,7 +698,7 @@
                     Computed at 1% of ${isExempt ? 'VAT-Exempt Sales' : 'Vatable Sales (Net of 12% VAT)'}: <strong class="num">${kb.fmtPeso(autoEwt)}</strong>
                   </div>
                 ` : `
-                  <div class="text-xs text-muted mt-1">Optional for BIR Top Withholding Agents providing Form 2307 (V11).</div>
+                  <div class="text-xs text-muted mt-1">Optional for BIR Top Withholding Agents providing Form 2307.</div>
                 `}
               </div>
 
@@ -713,14 +733,14 @@
 
               ${state.paymentMethod === 'Credit' ? `
                 <div class="alert alert-info" style="font-size:12.5px;">
-                  <strong>Auto-Invoice on Credit Sale (REQ049):</strong>
+                  <strong>Auto-Invoice on Credit Sale:</strong>
                   ${cust
-                    ? `Automatically creates an immutable unpaid Invoice linked via <code>SaleID</code>, due in <strong>${Number(cust.CreditTermDays || 0)} days</strong>.`
+                    ? `Automatically creates an immutable unpaid Sales Invoice due in <strong>${Number(cust.CreditTermDays || 0)} days</strong>.`
                     : `Please select a registered customer above to process a Credit sale.`}
                 </div>
                 ${creditExceeds ? `
                   <div class="alert alert-danger" style="font-size:12.5px;">
-                    <strong>Credit Limit Warning (V18):</strong>
+                    <strong>Credit Limit Warning:</strong>
                     Projected balance <strong class="num">${kb.fmtPeso(projectedCreditVal)}</strong>
                     exceeds fixed limit <strong class="num">${kb.fmtPeso(creditLimitVal)}</strong>!
                   </div>
@@ -763,7 +783,7 @@
 
               <button type="button" class="btn btn-primary btn-lg btn-block" id="btn-pos-checkout"
                 ${!state.cart.length ? 'disabled' : ''}>
-                Complete Sale &amp; Print Official Receipt
+                Complete Sale &amp; Print Sales Invoice
               </button>
             </div>
           </div>
@@ -1130,6 +1150,20 @@
         renderCounterTab();
       });
 
+      const walkInNameInp = bodyEl.querySelector('#pos-walkin-name');
+      if (walkInNameInp) {
+        walkInNameInp.addEventListener('input', () => {
+          state.walkInCustomerName = walkInNameInp.value;
+        });
+      }
+
+      const salesmanNameInp = bodyEl.querySelector('#pos-salesman-name');
+      if (salesmanNameInp) {
+        salesmanNameInp.addEventListener('input', () => {
+          state.salesmanName = salesmanNameInp.value;
+        });
+      }
+
       bodyEl.querySelector('#pos-method-pills').addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-method]');
         if (!btn) return;
@@ -1233,6 +1267,8 @@
         try {
           const payload = {
             customerId: state.customerId ? Number(state.customerId) : null,
+            walkInCustomerName: !state.customerId ? (state.walkInCustomerName.trim() || null) : null,
+            salesmanName: state.salesmanName.trim() || null,
             paymentMethod: state.paymentMethod,
             paymentReference: state.paymentReference.trim() || null,
             amountTendered: state.paymentMethod === 'Cash' ? Number(state.amountTendered) : null,
@@ -1245,12 +1281,14 @@
           if (res.creditWarning?.exceeded) {
             kb.toast(`${recNo} completed — NOTE: Customer fixed credit limit exceeded!`, 'warning');
           } else {
-            kb.toast(`Sale ${recNo} completed & FIFO stock deducted!`, 'success');
+            kb.toast(`Sales Invoice ${recNo} issued & FIFO stock deducted!`, 'success');
           }
           if (typeof kb.refreshNotifications === 'function') kb.refreshNotifications();
 
           // Reset cart & reload catalog/sales
           state.cart = [];
+          state.walkInCustomerName = '';
+          state.salesmanName = '';
           state.amountTendered = '';
           state.paymentReference = '';
           state.qtyInput = '';
@@ -1258,7 +1296,7 @@
           state.ewtManual = null;
           await loadData();
           renderCounterTab();
-          openReceiptModal(res.sale?.SaleID || res.SaleID, res);
+          openSalesInvoiceModal(res.sale?.SaleID || res.SaleID, res);
         } catch (err) {
           kb.toast(err.message, 'error');
           checkoutBtn.disabled = false;
@@ -1272,7 +1310,7 @@
         <div class="card">
           <div class="card-header">
             <div class="toolbar-group">
-              <input type="text" id="pos-hist-search" class="search-input" value="${kb.esc(state.historySearch)}" placeholder="Search receipt no, customer, invoice..." />
+              <input type="text" id="pos-hist-search" class="search-input" value="${kb.esc(state.historySearch)}" placeholder="Search sales invoice no, customer, salesman..." />
               <div class="filter-pills" id="pos-hist-methods">
                 ${methods.map((m) => `
                   <button type="button" class="pill-btn ${state.historyMethod === m ? 'active' : ''}" data-method="${m}">${m}</button>
@@ -1286,7 +1324,7 @@
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Receipt No</th>
+                    <th>Sales Invoice No</th>
                     <th>Sale Date &amp; Time</th>
                     <th>Customer</th>
                     <th>Payment Method</th>
@@ -1311,7 +1349,7 @@
         const q = state.historySearch.trim().toLowerCase();
         const filtered = state.sales.filter((s) => {
           if (state.historyMethod !== 'All' && s.PaymentMethod !== state.historyMethod) return false;
-          if (q && !`${s.ReceiptNo || ''} ${s.CustomerName || ''} ${s.LinkedInvoiceNo || s.InvoiceNo || ''}`.toLowerCase().includes(q)) return false;
+          if (q && !`${s.ReceiptNo || ''} ${s.CustomerDisplayName || ''} ${s.CustomerName || ''} ${s.WalkInCustomerName || ''} ${s.SalesmanName || ''} ${s.LinkedInvoiceNo || s.InvoiceNo || ''}`.toLowerCase().includes(q)) return false;
           return true;
         });
         countEl.textContent = `${filtered.length} of ${state.sales.length} transaction(s)`;
@@ -1319,13 +1357,14 @@
         tbody.innerHTML = filtered.length ? filtered.map((s) => {
           const ewt = Number(s.WithholdingTax || 0);
           const net = Math.max(0, Number(s.TotalAmount || 0) - ewt);
+          const custDisp = s.CustomerDisplayName || s.CustomerName || s.WalkInCustomerName || 'Walk-In Customer';
           return `
             <tr>
               <td class="num font-bold text-navy">${kb.esc(s.ReceiptNo)}</td>
               <td class="num">${kb.fmtDateTime(s.SaleDate)}</td>
               <td>
-                <div class="font-semibold">${kb.esc(s.CustomerName || 'Walk-in Cash Customer')}</div>
-                <div class="text-xs text-muted">Cashier: ${kb.esc(s.ProcessedByName || '—')}</div>
+                <div class="font-semibold">${kb.esc(custDisp)}</div>
+                <div class="text-xs text-muted">Cashier: ${kb.esc(s.ProcessedByName || '—')}${s.SalesmanName ? ` &bull; Salesman: ${kb.esc(s.SalesmanName)}` : ''}</div>
               </td>
               <td>
                 ${kb.statusBadge(s.PaymentMethod)}
@@ -1342,7 +1381,7 @@
               </td>
               <td class="text-right">
                 <div class="action-btns">
-                  <button type="button" class="btn btn-sm btn-secondary btn-reprint-pos" data-id="${s.SaleID}">View / Reprint</button>
+                  <button type="button" class="btn btn-sm btn-secondary btn-reprint-pos" data-id="${s.SaleID}">Reprint Sales Invoice</button>
                 </div>
               </td>
             </tr>
@@ -1366,7 +1405,7 @@
       tbody.addEventListener('click', (e) => {
         const btn = e.target.closest('.btn-reprint-pos');
         if (btn) {
-          openReceiptModal(Number(btn.dataset.id));
+          openSalesInvoiceModal(Number(btn.dataset.id));
           return;
         }
         const invBtn = e.target.closest('.btn-jump-pos-inv');
@@ -1397,7 +1436,7 @@
     loadData().then(() => {
       renderActiveTab();
       const targetId = Number(params?.openId || params?.highlightId);
-      if (targetId) openReceiptModal(targetId);
+      if (targetId) openSalesInvoiceModal(targetId);
     }).catch((err) => {
       bodyEl.innerHTML = `<div class="alert alert-danger">${kb.esc(err.message)}</div>`;
       kb.toast(err.message, 'error');

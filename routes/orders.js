@@ -152,6 +152,8 @@ router.get(
           o.OrderDate,
           o.FulfillmentType,
           o.[Status],
+          o.DeliveryAddress,
+          o.SalesmanName,
           o.CreatedBy,
           u.FullName AS CreatedByName,
           o.ConfirmedAt,
@@ -197,6 +199,8 @@ router.get(
             OR c.CustomerName LIKE N'%' + @Query + N'%'
             OR c.CustomerCode LIKE N'%' + @Query + N'%'
             OR ia.InvoiceNos LIKE N'%' + @Query + N'%'
+            OR o.DeliveryAddress LIKE N'%' + @Query + N'%'
+            OR o.SalesmanName LIKE N'%' + @Query + N'%'
           )
         ORDER BY o.OrderDate DESC, o.OrderID DESC
         `,
@@ -263,6 +267,8 @@ router.get(
           o.OrderDate,
           o.FulfillmentType,
           o.[Status],
+          o.DeliveryAddress,
+          o.SalesmanName,
           o.CreatedBy,
           u.FullName AS CreatedByName,
           o.ConfirmedAt
@@ -408,6 +414,8 @@ router.get(
             DRDate,
             InvoiceDate,
             DueDate,
+            DeliveryAddress,
+            SalesmanName,
             Subtotal,
             ChargesTotal,
             VATRate,
@@ -492,6 +500,8 @@ router.post(
       const customerId = Number(pick(req.body, 'customerId', 'CustomerID'));
       const fulfillmentType = cleanStr(pick(req.body, 'fulfillmentType', 'FulfillmentType'), 10);
       const orderDate = cleanStr(pick(req.body, 'orderDate', 'OrderDate'), 10) || todayIsoDate();
+      const deliveryAddress = cleanStr(pick(req.body, 'deliveryAddress', 'DeliveryAddress'), 255);
+      const salesmanName = cleanStr(pick(req.body, 'salesmanName', 'SalesmanName'), 100);
       const rawItems = pick(req.body, 'items', 'Items');
 
       if (!Number.isInteger(customerId) || customerId <= 0) {
@@ -651,15 +661,23 @@ router.post(
 
         const orderInsert = await tx.query(
           `
-          INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
+          INSERT INTO dbo.CustomerOrder (
+            OrderNo, CustomerID, OrderDate, FulfillmentType, [Status],
+            DeliveryAddress, SalesmanName, CreatedBy, ConfirmedAt
+          )
           OUTPUT INSERTED.*
-          VALUES (@OrderNo, @CustomerID, CAST(@OrderDate AS DATE), @FulfillmentType, N'Pending', @CreatedBy, NULL)
+          VALUES (
+            @OrderNo, @CustomerID, CAST(@OrderDate AS DATE), @FulfillmentType, N'Pending',
+            @DeliveryAddress, @SalesmanName, @CreatedBy, NULL
+          )
           `,
           {
             OrderNo: orderNo,
             CustomerID: customerId,
             OrderDate: orderDate,
             FulfillmentType: fulfillmentType,
+            DeliveryAddress: deliveryAddress,
+            SalesmanName: salesmanName,
             CreatedBy: req.user.userId,
           }
         );
@@ -730,6 +748,8 @@ router.post(
               OrderNo: order.OrderNo,
               CustomerID: order.CustomerID,
               FulfillmentType: order.FulfillmentType,
+              DeliveryAddress: order.DeliveryAddress,
+              SalesmanName: order.SalesmanName,
               OrderDate: orderDate,
               ItemCount: insertedItems.length,
               OrderEstimate: orderEstimate,

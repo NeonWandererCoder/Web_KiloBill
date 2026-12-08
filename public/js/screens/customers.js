@@ -142,7 +142,7 @@
             <span class="num font-semibold text-navy">${kb.fmtPeso(bal)}</span>
             <span class="badge badge-info" style="font-size:10px;padding:1px 6px;">No Fixed Limit</span>
           </div>
-          <div class="text-muted text-xs mt-1">Open account (limit optional · V18)</div>
+          <div class="text-muted text-xs mt-1">Open account (credit limit optional)</div>
         </div>`;
     }
     const lim = Math.max(0, Number(limit) || 0);
@@ -192,17 +192,6 @@
 
     container.innerHTML = `
       <div class="screen-section" id="customers-screen">
-        <div class="screen-guide-bar">
-          <div class="screen-guide-text">
-            <strong>Customer Master &amp; Credit Exposure:</strong>
-            Maintain Mayer Steel buyers (hardware, contractors, government &amp; walk-in individuals), credit terms (Cash / 15 / 30 / 60 days), optional credit limits (<em>blank = No Fixed Limit</em> per V18), BIR VAT-Exempt classification (V10), and bulk Excel/CSV import.
-          </div>
-          <div class="screen-guide-badges">
-            <span class="req-pill">V10 · V18 · S3</span>
-            <span class="req-pill copper">REQ076 CSV Import</span>
-          </div>
-        </div>
-
         <div class="kpi-grid" id="cust-kpis"></div>
 
         <div class="card">
@@ -292,7 +281,7 @@
         <div class="kpi-card accent-copper">
           <div class="kpi-label">Total Unpaid Exposure</div>
           <div class="kpi-value num">${kb.fmtPeso(totalUnpaid)}</div>
-          <div class="kpi-sub">Live from vw_InvoiceBalance</div>
+          <div class="kpi-sub">Live open invoice balances</div>
         </div>
         <div class="kpi-card ${nearLimitCount > 0 ? 'accent-danger' : 'accent-success'}">
           <div class="kpi-label">Near / Over Credit Limit</div>
@@ -555,13 +544,13 @@
             <input type="number" name="CreditLimit" class="form-control num" step="0.01" min="0"
               placeholder="Leave blank for No Fixed Limit"
               value="${existing && existing.CreditLimit !== null && existing.CreditLimit !== undefined && existing.CreditLimit !== '' ? Number(existing.CreditLimit).toFixed(2) : ''}" />
-            <div class="form-hint">Leave blank for No Fixed Limit (V18).</div>
+            <div class="form-hint">Leave blank for No Fixed Limit.</div>
           </div>
           <div class="form-group" style="grid-column:span 2;display:flex;align-items:center;gap:10px;padding:10px 12px;background:#FFF4EB;border:1px solid #F3D1B0;border-radius:8px;flex-direction:row;">
             <input type="checkbox" id="chk-vat-exempt" name="IsVATExempt" ${existing?.IsVATExempt ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--copper);" />
             <label for="chk-vat-exempt" style="margin:0;cursor:pointer;">
               <strong>VAT-Exempt (Government Project / Exempt)</strong>
-              <span class="text-muted text-xs" style="display:block;">Check for Government projects or BIR VAT-exempt clients (0% VAT per V10). Unchecked uses 12% VAT-inclusive pricing (V8).</span>
+              <span class="text-muted text-xs" style="display:block;">Check for Government projects or BIR VAT-exempt clients (0% VAT). Unchecked uses standard 12% VAT-inclusive pricing.</span>
             </label>
           </div>
         </form>
@@ -633,13 +622,9 @@
 
       const bodyHtml = `
         <div style="display:flex;flex-direction:column;gap:14px;">
-          <div class="info-callout" style="margin:0;">
-            <div class="info-callout-icon">&#8505;</div>
-            <div class="info-callout-body">
-              <div class="info-callout-title">Bulk Customer Import (REQ076)</div>
-              Upload an Excel-exported <code>.csv</code> file or paste CSV rows below. Allowed <strong>CreditTermDays</strong>: <code>0</code>, <code>15</code>, <code>30</code>, or <code>60</code>. Leave <strong>CustomerCode</strong> blank to auto-generate sequentially.
-            </div>
-          </div>
+          <p class="text-sm text-muted" style="margin:0;">
+            Upload an Excel-exported <code>.csv</code> file or paste CSV rows below. Allowed <strong>CreditTermDays</strong>: <code>0</code>, <code>15</code>, <code>30</code>, or <code>60</code>. Leave <strong>CustomerCode</strong> blank to auto-generate sequentially.
+          </p>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
             <input type="file" id="csv-file-input" accept=".csv,text/csv" class="form-control" style="max-width:300px;" />
             <div class="action-btns">
@@ -657,7 +642,7 @@
       `;
 
       kb.openModal({
-        title: 'Import Customers from CSV (REQ076)',
+        title: 'Import Customers from CSV',
         size: 'lg',
         bodyHtml,
         footerHtml: `

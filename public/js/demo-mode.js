@@ -1,20 +1,21 @@
 /* ==========================================================================
-   KILOBILL STATIC PREVIEW ENGINE v2 (window.KiloDemoAPI)
+   KILOBILL STATIC PREVIEW ENGINE v2.1 (window.KiloDemoAPI)
    Activates ONLY when hosted statically (e.g., Netlify) without a reachable
    Node.js + SQL Server backend. Stays 100% dormant when running server.js!
-   Mirrors Mayer Steel Pipe Corporation's Client-Validated v2 KiloBillDB:
+   Mirrors Mayer Steel Pipe Corporation's Client-Validated v2.1 KiloBillDB:
    - 23 tables, 12 real Mayer Steel items (10 Piece pipes + 2 Kg scrap)
    - Dual-unit billing (Piece/Kg), weekly VAT-inclusive PriceList.UnitPrice
    - OrderItem.OrderedQty + DiscountPct, Partial-Delivery DR Invoicing (V15)
+   - DeliveryAddress & SalesmanName on Orders/Invoices; WalkInCustomerName & SI-POS- on POS
    - DueDate = DRDate + CreditTermDays (V16), 12% VAT-Inclusive (V8) & 1% EWT (V11)
    - 6 PaymentMethods + Credit POS, Nullable CreditLimit (V18), V14 RBAC
-   - FIFO batch deduction, live vw_InvoiceBalance / Aging, & Read-Only Bilingual AI
+   - FIFO batch deduction, live vw_InvoiceBalance / Aging, & Role-Aware Bilingual AI Assistant
    ========================================================================== */
 (function (global) {
   'use strict';
 
-  const STATE_KEY = 'kilobill_static_preview_v2';
-  const SESSION_KEY = 'kilobill_static_sessions_v2';
+  const STATE_KEY = 'kilobill_static_preview_v21';
+  const SESSION_KEY = 'kilobill_static_sessions_v21';
   const IDLE_MS = 15 * 60 * 1000;
 
   const ROLES = {
@@ -56,7 +57,7 @@
     warehouse: 'Warehouse@2026'
   };
 
-  const SEED_DATA = {"Role":[{"RoleID":3,"RoleName":"Accounting Staff"},{"RoleID":1,"RoleName":"Admin / Management"},{"RoleID":2,"RoleName":"Billing Clerk"},{"RoleID":4,"RoleName":"Warehouse Staff"}],"UserAccount":[{"UserID":1,"RoleID":1,"FullName":"Roberto M. Mendoza","Username":"admin","IsActive":true,"MustChangePassword":false,"CreatedAt":"2026-05-21T19:49:48.959Z","LastLoginAt":"2026-12-07T17:49:48.959Z"},{"UserID":2,"RoleID":2,"FullName":"Clarissa D. Santos","Username":"billing","IsActive":true,"MustChangePassword":false,"CreatedAt":"2026-05-26T19:49:48.959Z","LastLoginAt":"2026-12-07T18:49:48.959Z"},{"UserID":3,"RoleID":3,"FullName":"Marisol V. Reyes","Username":"accounting","IsActive":true,"MustChangePassword":false,"CreatedAt":"2026-05-26T19:49:48.959Z","LastLoginAt":"2026-12-07T16:49:48.959Z"},{"UserID":4,"RoleID":4,"FullName":"Danilo R. Villanueva","Username":"warehouse","IsActive":true,"MustChangePassword":false,"CreatedAt":"2026-05-31T19:49:48.959Z","LastLoginAt":"2026-12-07T18:49:48.959Z"}],"ItemCategory":[{"CategoryID":2,"CategoryName":"B.I. Structural Tube (Sch. 20)"},{"CategoryID":4,"CategoryName":"Black Iron (B.I.) Pipes (Sch. 40)"},{"CategoryID":1,"CategoryName":"Galvanized Fence Tube (Sch. 20)"},{"CategoryID":3,"CategoryName":"Galvanized Iron (G.I.) Tubes (Sch. 40)"},{"CategoryID":5,"CategoryName":"Steel Scrap & Bulk Steel"}],"SteelItem":[{"ItemID":1,"CategoryID":1,"ItemCode":"GFT-020-S20","ItemName":"2\" (50mm) Galvanized Fence Tube Sch. 20","BillingUnit":"Piece","NominalSize":"2\" (50 mm)","ScheduleGauge":"Sch. 20","EndType":"Plain End Only","LengthM":6,"StandardWeightKg":18.2,"StockQty":220,"ReorderLevel":60,"IsActive":true},{"ItemID":2,"CategoryID":1,"ItemCode":"GFT-040-S20","ItemName":"4\" (100mm) Galvanized Fence Tube Sch. 20","BillingUnit":"Piece","NominalSize":"4\" (100 mm)","ScheduleGauge":"Sch. 20","EndType":"Plain End Only","LengthM":6,"StandardWeightKg":45.6,"StockQty":170,"ReorderLevel":40,"IsActive":true},{"ItemID":3,"CategoryID":2,"ItemCode":"BST-020-S20","ItemName":"2\" (50mm) B.I. Structural Tube Sch. 20","BillingUnit":"Piece","NominalSize":"2\" (50 mm)","ScheduleGauge":"Sch. 20","EndType":"Plain End Only","LengthM":6,"StandardWeightKg":17.5,"StockQty":200,"ReorderLevel":70,"IsActive":true},{"ItemID":4,"CategoryID":2,"ItemCode":"BST-040-S20","ItemName":"4\" (100mm) B.I. Structural Tube Sch. 20","BillingUnit":"Piece","NominalSize":"4\" (100 mm)","ScheduleGauge":"Sch. 20","EndType":"Plain End Only","LengthM":6,"StandardWeightKg":44,"StockQty":125,"ReorderLevel":45,"IsActive":true},{"ItemID":5,"CategoryID":3,"ItemCode":"GI-LG-015-S40","ItemName":"1-1/2\" (40mm) G.I. Tube Light Gauge Sch. 40","BillingUnit":"Piece","NominalSize":"1-1/2\" (40 mm)","ScheduleGauge":"Light Gauge Sch. 40","EndType":"w/o Coupling","LengthM":6,"StandardWeightKg":20.1,"StockQty":55,"ReorderLevel":80,"IsActive":true},{"ItemID":6,"CategoryID":3,"ItemCode":"GI-LG-020-S40","ItemName":"2\" (50mm) G.I. Tube Light Gauge Sch. 40","BillingUnit":"Piece","NominalSize":"2\" (50 mm)","ScheduleGauge":"Light Gauge Sch. 40","EndType":"w/o Coupling","LengthM":6,"StandardWeightKg":26.8,"StockQty":198,"ReorderLevel":60,"IsActive":true},{"ItemID":7,"CategoryID":3,"ItemCode":"GI-HG-040-S40","ItemName":"4\" (100mm) G.I. Tube Heavy Gauge Sch. 40","BillingUnit":"Piece","NominalSize":"4\" (100 mm)","ScheduleGauge":"Heavy Gauge Sch. 40","EndType":"w/o Coupling","LengthM":6,"StandardWeightKg":96.4,"StockQty":80,"ReorderLevel":35,"IsActive":true},{"ItemID":8,"CategoryID":4,"ItemCode":"BI-LG-020-S40","ItemName":"2\" (50mm) B.I. Pipe Light Gauge Sch. 40","BillingUnit":"Piece","NominalSize":"2\" (50 mm)","ScheduleGauge":"Light Gauge Sch. 40","EndType":"w/o Coupling","LengthM":6,"StandardWeightKg":25.5,"StockQty":140,"ReorderLevel":65,"IsActive":true},{"ItemID":9,"CategoryID":4,"ItemCode":"BI-HG-020-S40","ItemName":"2\" (50mm) B.I. Pipe Heavy Gauge Sch. 40","BillingUnit":"Piece","NominalSize":"2\" (50 mm)","ScheduleGauge":"Heavy Gauge Sch. 40","EndType":"w/o Coupling","LengthM":6,"StandardWeightKg":32.6,"StockQty":170,"ReorderLevel":55,"IsActive":true},{"ItemID":10,"CategoryID":4,"ItemCode":"BI-HG-040-S40","ItemName":"4\" (100mm) B.I. Pipe Heavy Gauge Sch. 40","BillingUnit":"Piece","NominalSize":"4\" (100 mm)","ScheduleGauge":"Heavy Gauge Sch. 40","EndType":"w/o Coupling","LengthM":6,"StandardWeightKg":93.8,"StockQty":70,"ReorderLevel":30,"IsActive":true},{"ItemID":11,"CategoryID":5,"ItemCode":"SCR-BLK-001","ItemName":"Assorted Black Iron Pipe Offcuts & Scrap","BillingUnit":"Kg","NominalSize":"Assorted","ScheduleGauge":"Bulk / Scrap","EndType":"N/A","LengthM":null,"StandardWeightKg":null,"StockQty":2304.5,"ReorderLevel":500,"IsActive":true},{"ItemID":12,"CategoryID":5,"ItemCode":"SCR-GI-002","ItemName":"Galvanized Steel Coil Trim & Bulk Scrap","BillingUnit":"Kg","NominalSize":"Assorted","ScheduleGauge":"Bulk / Coils","EndType":"N/A","LengthM":null,"StandardWeightKg":null,"StockQty":330,"ReorderLevel":400,"IsActive":true}],"PriceList":[{"PriceID":23,"ItemID":1,"UnitPrice":1630,"EffectiveDate":"2026-11-30T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-30T19:49:48.959Z"},{"PriceID":14,"ItemID":1,"UnitPrice":1615,"EffectiveDate":"2026-11-23T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-23T19:49:48.959Z"},{"PriceID":13,"ItemID":1,"UnitPrice":1595,"EffectiveDate":"2026-11-16T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-16T19:49:48.959Z"},{"PriceID":1,"ItemID":1,"UnitPrice":1560,"EffectiveDate":"2026-07-10T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-09T19:49:48.959Z"},{"PriceID":24,"ItemID":2,"UnitPrice":4320,"EffectiveDate":"2026-11-30T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-30T19:49:48.959Z"},{"PriceID":15,"ItemID":2,"UnitPrice":4250,"EffectiveDate":"2026-11-23T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-23T19:49:48.959Z"},{"PriceID":2,"ItemID":2,"UnitPrice":4180,"EffectiveDate":"2026-07-10T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-09T19:49:48.959Z"},{"PriceID":25,"ItemID":3,"UnitPrice":1198,"EffectiveDate":"2026-11-30T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-30T19:49:48.959Z"},{"PriceID":16,"ItemID":3,"UnitPrice":1175,"EffectiveDate":"2026-11-23T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-23T19:49:48.959Z"},{"PriceID":3,"ItemID":3,"UnitPrice":1140,"EffectiveDate":"2026-07-10T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-09T19:49:48.959Z"},{"PriceID":26,"ItemID":4,"UnitPrice":3250,"EffectiveDate":"2026-11-30T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-30T19:49:48.959Z"},{"PriceID":4,"ItemID":4,"UnitPrice":3150,"EffectiveDate":"2026-07-10T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-09T19:49:48.959Z"},{"PriceID":27,"ItemID":5,"UnitPrice":1540,"EffectiveDate":"2026-11-30T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-30T19:49:48.959Z"},{"PriceID":17,"ItemID":5,"UnitPrice":1510,"EffectiveDate":"2026-11-23T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-23T19:49:48.959Z"},{"PriceID":5,"ItemID":5,"UnitPrice":1480,"EffectiveDate":"2026-07-10T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-09T19:49:48.959Z"},{"PriceID":28,"ItemID":6,"UnitPrice":2095,"EffectiveDate":"2026-11-30T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-30T19:49:48.959Z"},{"PriceID":18,"ItemID":6,"UnitPrice":2045,"EffectiveDate":"2026-11-23T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-23T19:49:48.959Z"},{"PriceID":6,"ItemID":6,"UnitPrice":1995,"EffectiveDate":"2026-07-10T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-09T19:49:48.959Z"},{"PriceID":29,"ItemID":7,"UnitPrice":6249,"EffectiveDate":"2026-11-30T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-30T19:49:48.959Z"},{"PriceID":19,"ItemID":7,"UnitPrice":6150,"EffectiveDate":"2026-11-23T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-23T19:49:48.959Z"},{"PriceID":7,"ItemID":7,"UnitPrice":6050,"EffectiveDate":"2026-07-10T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-09T19:49:48.959Z"},{"PriceID":30,"ItemID":8,"UnitPrice":1550,"EffectiveDate":"2026-11-30T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-30T19:49:48.959Z"},{"PriceID":8,"ItemID":8,"UnitPrice":1490,"EffectiveDate":"2026-07-10T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-09T19:49:48.959Z"},{"PriceID":31,"ItemID":9,"UnitPrice":1570,"EffectiveDate":"2026-11-30T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-30T19:49:48.959Z"},{"PriceID":9,"ItemID":9,"UnitPrice":1510,"EffectiveDate":"2026-07-10T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-09T19:49:48.959Z"},{"PriceID":32,"ItemID":10,"UnitPrice":4999,"EffectiveDate":"2026-11-30T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-30T19:49:48.959Z"},{"PriceID":20,"ItemID":10,"UnitPrice":4910,"EffectiveDate":"2026-11-23T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-23T19:49:48.959Z"},{"PriceID":10,"ItemID":10,"UnitPrice":4820,"EffectiveDate":"2026-07-10T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-09T19:49:48.959Z"},{"PriceID":33,"ItemID":11,"UnitPrice":48,"EffectiveDate":"2026-11-30T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-30T19:49:48.959Z"},{"PriceID":21,"ItemID":11,"UnitPrice":46,"EffectiveDate":"2026-11-23T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-23T19:49:48.959Z"},{"PriceID":11,"ItemID":11,"UnitPrice":44,"EffectiveDate":"2026-07-10T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-09T19:49:48.959Z"},{"PriceID":34,"ItemID":12,"UnitPrice":54,"EffectiveDate":"2026-11-30T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-30T19:49:48.959Z"},{"PriceID":22,"ItemID":12,"UnitPrice":52,"EffectiveDate":"2026-11-23T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-23T19:49:48.959Z"},{"PriceID":12,"ItemID":12,"UnitPrice":50,"EffectiveDate":"2026-07-10T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-09T19:49:48.959Z"}],"Customer":[{"CustomerID":1,"CustomerCode":"CUST-0001","CustomerName":"Valenzuela Metro Hardware & Steel Trading","ContactPerson":"Arnel P. Bautista","ContactNumber":"+63 917 512 4081","Email":"purchasing@valenzuelametro.ph","Address":"88 MacArthur Hwy, Karuhatan, Valenzuela City","TIN":"214-882-310-000","CreditTermDays":0,"CreditLimit":null,"IsVATExempt":false,"IsActive":true},{"CustomerID":2,"CustomerCode":"CUST-0002","CustomerName":"NorthLuzon Builders & Industrial Corp.","ContactPerson":"Engr. Ramon T. Aquino","ContactNumber":"+63 917 624 8819","Email":"procurement@northluzonbuild.ph","Address":"Lot 14 Sterling Industrial Park, Meycauayan, Bulacan","TIN":"402-119-745-000","CreditTermDays":15,"CreditLimit":1000000,"IsVATExempt":false,"IsActive":true},{"CustomerID":3,"CustomerCode":"CUST-0003","CustomerName":"Sta. Maria Steel & Hardware Supply Inc.","ContactPerson":"Teresita L. Navarro","ContactNumber":"+63 918 335 7920","Email":"ap@stamariasteelsupply.ph","Address":"Brgy. Pulong Buhangin, Sta. Maria, Bulacan","TIN":"319-554-608-000","CreditTermDays":30,"CreditLimit":null,"IsVATExempt":false,"IsActive":true},{"CustomerID":4,"CustomerCode":"CUST-0004","CustomerName":"Caloocan Infrastructure & Piping Corp.","ContactPerson":"Victorino G. Delos Reyes","ContactNumber":"+63 917 801 4456","Email":"finance@caloocanpiping.ph","Address":"421 Rizal Ave Ext, Grace Park, Caloocan City","TIN":"198-741-223-000","CreditTermDays":30,"CreditLimit":2500000,"IsVATExempt":false,"IsActive":true},{"CustomerID":5,"CustomerCode":"CUST-0005","CustomerName":"DPWH Region III — Bulacan Flood Control Project","ContactPerson":"Engr. Lourdes M. Pascual","ContactNumber":"+63 917 944 1205","Email":"procurement@dpwh-r3bulacan.gov.ph","Address":"Tikay, Malolos City, Bulacan (Gov. VAT-Exempt)","TIN":"000-708-412-000","CreditTermDays":60,"CreditLimit":null,"IsVATExempt":true,"IsActive":true},{"CustomerID":6,"CustomerCode":"CUST-0006","CustomerName":"Quezon City Prime Contractors Inc.","ContactPerson":"Engr. Eduardo S. Tan","ContactNumber":"+63 917 770 3314","Email":"billing@qcprimecontractors.ph","Address":"115 Mindanao Ave, Project 6, Quezon City","TIN":"275-409-512-000","CreditTermDays":60,"CreditLimit":3000000,"IsVATExempt":false,"IsActive":true},{"CustomerID":7,"CustomerCode":"CUST-0007","CustomerName":"Engr. Mateo C. Soriano (Individual Buyer)","ContactPerson":"Mateo C. Soriano","ContactNumber":"+63 917 402 8891","Email":"mateo.soriano@gmail.com","Address":"24 Maysan Rd, Brgy. Maysan, Valenzuela City","TIN":"451-320-118-000","CreditTermDays":0,"CreditLimit":null,"IsVATExempt":false,"IsActive":true}],"CustomerOrder":[{"OrderID":1,"OrderNo":"ORD-2026-0001","CustomerID":3,"OrderDate":"2026-10-06T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Invoiced","CreatedBy":2,"ConfirmedAt":"2026-10-08T19:49:48.959Z"},{"OrderID":2,"OrderNo":"ORD-2026-0002","CustomerID":4,"OrderDate":"2026-07-20T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Invoiced","CreatedBy":2,"ConfirmedAt":"2026-07-22T19:49:48.959Z"},{"OrderID":3,"OrderNo":"ORD-2026-0003","CustomerID":5,"OrderDate":"2026-07-25T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Invoiced","CreatedBy":2,"ConfirmedAt":"2026-07-27T19:49:48.959Z"},{"OrderID":4,"OrderNo":"ORD-2026-0004","CustomerID":3,"OrderDate":"2026-09-22T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Invoiced","CreatedBy":2,"ConfirmedAt":"2026-09-24T19:49:48.959Z"},{"OrderID":5,"OrderNo":"ORD-2026-0005","CustomerID":2,"OrderDate":"2026-11-08T00:00:00.000Z","FulfillmentType":"Pickup","Status":"Invoiced","CreatedBy":2,"ConfirmedAt":"2026-11-10T19:49:48.959Z"},{"OrderID":6,"OrderNo":"ORD-2026-0006","CustomerID":6,"OrderDate":"2026-11-20T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Confirmed","CreatedBy":2,"ConfirmedAt":"2026-11-22T19:49:48.959Z"},{"OrderID":7,"OrderNo":"ORD-2026-0007","CustomerID":4,"OrderDate":"2026-12-03T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Confirmed","CreatedBy":2,"ConfirmedAt":"2026-12-05T19:49:48.959Z"},{"OrderID":8,"OrderNo":"ORD-2026-0008","CustomerID":6,"OrderDate":"2026-12-04T00:00:00.000Z","FulfillmentType":"Pickup","Status":"Verified","CreatedBy":2,"ConfirmedAt":null},{"OrderID":9,"OrderNo":"ORD-2026-0009","CustomerID":2,"OrderDate":"2026-12-05T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Released","CreatedBy":2,"ConfirmedAt":null},{"OrderID":10,"OrderNo":"ORD-2026-0010","CustomerID":3,"OrderDate":"2026-12-07T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Pending","CreatedBy":2,"ConfirmedAt":null}],"OrderItem":[{"OrderItemID":1,"OrderID":1,"ItemID":1,"OrderedQty":100,"DiscountPct":0,"PriceID":1,"PriceSelectedBy":2},{"OrderItemID":2,"OrderID":2,"ItemID":1,"OrderedQty":60,"DiscountPct":5,"PriceID":1,"PriceSelectedBy":2},{"OrderItemID":3,"OrderID":2,"ItemID":2,"OrderedQty":30,"DiscountPct":0,"PriceID":2,"PriceSelectedBy":2},{"OrderItemID":4,"OrderID":3,"ItemID":7,"OrderedQty":40,"DiscountPct":0,"PriceID":7,"PriceSelectedBy":2},{"OrderItemID":5,"OrderID":4,"ItemID":6,"OrderedQty":60,"DiscountPct":2,"PriceID":6,"PriceSelectedBy":2},{"OrderItemID":6,"OrderID":4,"ItemID":3,"OrderedQty":50,"DiscountPct":0,"PriceID":3,"PriceSelectedBy":2},{"OrderItemID":7,"OrderID":5,"ItemID":5,"OrderedQty":65,"DiscountPct":0,"PriceID":27,"PriceSelectedBy":2},{"OrderItemID":8,"OrderID":6,"ItemID":8,"OrderedQty":80,"DiscountPct":3,"PriceID":30,"PriceSelectedBy":2},{"OrderItemID":9,"OrderID":6,"ItemID":10,"OrderedQty":40,"DiscountPct":3,"PriceID":32,"PriceSelectedBy":2},{"OrderItemID":10,"OrderID":7,"ItemID":4,"OrderedQty":35,"DiscountPct":2.5,"PriceID":26,"PriceSelectedBy":2},{"OrderItemID":11,"OrderID":8,"ItemID":11,"OrderedQty":450,"DiscountPct":0,"PriceID":33,"PriceSelectedBy":2},{"OrderItemID":12,"OrderID":9,"ItemID":6,"OrderedQty":40,"DiscountPct":0,"PriceID":28,"PriceSelectedBy":2},{"OrderItemID":13,"OrderID":10,"ItemID":1,"OrderedQty":50,"DiscountPct":3,"PriceID":23,"PriceSelectedBy":2},{"OrderItemID":14,"OrderID":10,"ItemID":9,"OrderedQty":40,"DiscountPct":0,"PriceID":31,"PriceSelectedBy":2}],"StockBatch":[{"BatchID":1,"ItemID":1,"BatchNo":"B-2026-0001","SourceType":"Produced","QuantityKg":120,"RemainingKg":0,"DateRecorded":"2026-07-10T19:49:48.959Z"},{"BatchID":2,"ItemID":1,"BatchNo":"B-2026-0002","SourceType":"Produced","QuantityKg":180,"RemainingKg":120,"DateRecorded":"2026-10-23T19:49:48.959Z"},{"BatchID":3,"ItemID":2,"BatchNo":"B-2026-0003","SourceType":"Produced","QuantityKg":80,"RemainingKg":50,"DateRecorded":"2026-07-15T19:49:48.959Z"},{"BatchID":4,"ItemID":2,"BatchNo":"B-2026-0004","SourceType":"Produced","QuantityKg":120,"RemainingKg":120,"DateRecorded":"2026-10-28T19:49:48.959Z"},{"BatchID":5,"ItemID":3,"BatchNo":"B-2026-0005","SourceType":"Produced","QuantityKg":250,"RemainingKg":200,"DateRecorded":"2026-07-20T19:49:48.959Z"},{"BatchID":6,"ItemID":4,"BatchNo":"B-2026-0006","SourceType":"Produced","QuantityKg":160,"RemainingKg":125,"DateRecorded":"2026-08-19T19:49:48.959Z"},{"BatchID":7,"ItemID":5,"BatchNo":"B-2026-0007","SourceType":"Produced","QuantityKg":120,"RemainingKg":55,"DateRecorded":"2026-08-24T19:49:48.959Z"},{"BatchID":8,"ItemID":6,"BatchNo":"B-2026-0008","SourceType":"Produced","QuantityKg":150,"RemainingKg":48,"DateRecorded":"2026-08-29T19:49:48.959Z"},{"BatchID":9,"ItemID":6,"BatchNo":"B-2026-0009","SourceType":"Produced","QuantityKg":150,"RemainingKg":150,"DateRecorded":"2026-11-07T19:49:48.959Z"},{"BatchID":10,"ItemID":7,"BatchNo":"B-2026-0010","SourceType":"Produced","QuantityKg":120,"RemainingKg":80,"DateRecorded":"2026-09-03T19:49:48.959Z"},{"BatchID":11,"ItemID":8,"BatchNo":"B-2026-0011","SourceType":"Produced","QuantityKg":220,"RemainingKg":140,"DateRecorded":"2026-09-08T19:49:48.959Z"},{"BatchID":12,"ItemID":9,"BatchNo":"B-2026-0012","SourceType":"Produced","QuantityKg":180,"RemainingKg":170,"DateRecorded":"2026-09-13T19:49:48.959Z"},{"BatchID":13,"ItemID":10,"BatchNo":"B-2026-0013","SourceType":"Produced","QuantityKg":110,"RemainingKg":70,"DateRecorded":"2026-09-18T19:49:48.959Z"},{"BatchID":14,"ItemID":11,"BatchNo":"B-2026-0014","SourceType":"Received","QuantityKg":1800,"RemainingKg":1104.5,"DateRecorded":"2026-09-23T19:49:48.959Z"},{"BatchID":15,"ItemID":1,"BatchNo":"B-2026-0015","SourceType":"Produced","QuantityKg":100,"RemainingKg":100,"DateRecorded":"2026-11-27T19:49:48.959Z"},{"BatchID":16,"ItemID":11,"BatchNo":"B-2026-0016","SourceType":"Produced","QuantityKg":1200,"RemainingKg":1200,"DateRecorded":"2026-11-12T19:49:48.959Z"},{"BatchID":17,"ItemID":12,"BatchNo":"B-2026-0017","SourceType":"Produced","QuantityKg":680,"RemainingKg":330,"DateRecorded":"2026-10-08T19:49:48.959Z"}],"InventoryMovement":[{"MovementID":1,"ItemID":1,"BatchID":1,"MovementType":"Produce","QuantityKg":120,"Reason":null,"ReferenceNo":"B-2026-0001","MovedBy":4,"MovedAt":"2026-07-10T19:49:48.959Z"},{"MovementID":2,"ItemID":1,"BatchID":2,"MovementType":"Produce","QuantityKg":180,"Reason":null,"ReferenceNo":"B-2026-0002","MovedBy":4,"MovedAt":"2026-10-23T19:49:48.959Z"},{"MovementID":3,"ItemID":2,"BatchID":3,"MovementType":"Produce","QuantityKg":80,"Reason":null,"ReferenceNo":"B-2026-0003","MovedBy":4,"MovedAt":"2026-07-15T19:49:48.959Z"},{"MovementID":4,"ItemID":2,"BatchID":4,"MovementType":"Produce","QuantityKg":120,"Reason":null,"ReferenceNo":"B-2026-0004","MovedBy":4,"MovedAt":"2026-10-28T19:49:48.959Z"},{"MovementID":5,"ItemID":3,"BatchID":5,"MovementType":"Produce","QuantityKg":250,"Reason":null,"ReferenceNo":"B-2026-0005","MovedBy":4,"MovedAt":"2026-07-20T19:49:48.959Z"},{"MovementID":6,"ItemID":4,"BatchID":6,"MovementType":"Produce","QuantityKg":160,"Reason":null,"ReferenceNo":"B-2026-0006","MovedBy":4,"MovedAt":"2026-08-19T19:49:48.959Z"},{"MovementID":7,"ItemID":5,"BatchID":7,"MovementType":"Produce","QuantityKg":120,"Reason":null,"ReferenceNo":"B-2026-0007","MovedBy":4,"MovedAt":"2026-08-24T19:49:48.959Z"},{"MovementID":8,"ItemID":6,"BatchID":8,"MovementType":"Produce","QuantityKg":150,"Reason":null,"ReferenceNo":"B-2026-0008","MovedBy":4,"MovedAt":"2026-08-29T19:49:48.959Z"},{"MovementID":9,"ItemID":6,"BatchID":9,"MovementType":"Produce","QuantityKg":150,"Reason":null,"ReferenceNo":"B-2026-0009","MovedBy":4,"MovedAt":"2026-11-07T19:49:48.959Z"},{"MovementID":10,"ItemID":7,"BatchID":10,"MovementType":"Produce","QuantityKg":120,"Reason":null,"ReferenceNo":"B-2026-0010","MovedBy":4,"MovedAt":"2026-09-03T19:49:48.959Z"},{"MovementID":11,"ItemID":8,"BatchID":11,"MovementType":"Produce","QuantityKg":220,"Reason":null,"ReferenceNo":"B-2026-0011","MovedBy":4,"MovedAt":"2026-09-08T19:49:48.959Z"},{"MovementID":12,"ItemID":9,"BatchID":12,"MovementType":"Produce","QuantityKg":180,"Reason":null,"ReferenceNo":"B-2026-0012","MovedBy":4,"MovedAt":"2026-09-13T19:49:48.959Z"},{"MovementID":13,"ItemID":10,"BatchID":13,"MovementType":"Produce","QuantityKg":110,"Reason":null,"ReferenceNo":"B-2026-0013","MovedBy":4,"MovedAt":"2026-09-18T19:49:48.959Z"},{"MovementID":14,"ItemID":11,"BatchID":14,"MovementType":"Receive","QuantityKg":1800,"Reason":null,"ReferenceNo":"B-2026-0014","MovedBy":4,"MovedAt":"2026-09-23T19:49:48.959Z"},{"MovementID":15,"ItemID":1,"BatchID":15,"MovementType":"Produce","QuantityKg":100,"Reason":null,"ReferenceNo":"B-2026-0015","MovedBy":4,"MovedAt":"2026-11-27T19:49:48.959Z"},{"MovementID":16,"ItemID":11,"BatchID":16,"MovementType":"Produce","QuantityKg":1200,"Reason":null,"ReferenceNo":"B-2026-0016","MovedBy":4,"MovedAt":"2026-11-12T19:49:48.959Z"},{"MovementID":17,"ItemID":12,"BatchID":17,"MovementType":"Produce","QuantityKg":680,"Reason":null,"ReferenceNo":"B-2026-0017","MovedBy":4,"MovedAt":"2026-10-08T19:49:48.959Z"},{"MovementID":18,"ItemID":11,"BatchID":14,"MovementType":"Adjust","QuantityKg":-45.5,"Reason":"Physical cycle count reconciliation - scrap yard weighbridge variance","ReferenceNo":"ADJ-2026-0001","MovedBy":4,"MovedAt":"2026-11-17T19:49:48.959Z"},{"MovementID":19,"ItemID":1,"BatchID":1,"MovementType":"Release","QuantityKg":-100,"Reason":null,"ReferenceNo":"DR-2026-0001","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.069Z"},{"MovementID":20,"ItemID":1,"BatchID":1,"MovementType":"Release","QuantityKg":-20,"Reason":null,"ReferenceNo":"DR-2026-0002","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.074Z"},{"MovementID":21,"ItemID":1,"BatchID":2,"MovementType":"Release","QuantityKg":-40,"Reason":null,"ReferenceNo":"DR-2026-0002","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.074Z"},{"MovementID":22,"ItemID":2,"BatchID":3,"MovementType":"Release","QuantityKg":-30,"Reason":null,"ReferenceNo":"DR-2026-0002","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.075Z"},{"MovementID":23,"ItemID":7,"BatchID":10,"MovementType":"Release","QuantityKg":-40,"Reason":null,"ReferenceNo":"DR-2026-0003","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.077Z"},{"MovementID":24,"ItemID":6,"BatchID":8,"MovementType":"Release","QuantityKg":-60,"Reason":null,"ReferenceNo":"DR-2026-0004","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.079Z"},{"MovementID":25,"ItemID":3,"BatchID":5,"MovementType":"Release","QuantityKg":-50,"Reason":null,"ReferenceNo":"DR-2026-0004","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.081Z"},{"MovementID":26,"ItemID":5,"BatchID":7,"MovementType":"Release","QuantityKg":-65,"Reason":null,"ReferenceNo":"DR-2026-0005","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.083Z"},{"MovementID":27,"ItemID":8,"BatchID":11,"MovementType":"Release","QuantityKg":-50,"Reason":null,"ReferenceNo":"DR-2026-0006A","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.086Z"},{"MovementID":28,"ItemID":10,"BatchID":13,"MovementType":"Release","QuantityKg":-20,"Reason":null,"ReferenceNo":"DR-2026-0006A","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.104Z"},{"MovementID":29,"ItemID":8,"BatchID":11,"MovementType":"Release","QuantityKg":-30,"Reason":null,"ReferenceNo":"DR-2026-0006B","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.105Z"},{"MovementID":30,"ItemID":10,"BatchID":13,"MovementType":"Release","QuantityKg":-20,"Reason":null,"ReferenceNo":"DR-2026-0006B","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.107Z"},{"MovementID":31,"ItemID":4,"BatchID":6,"MovementType":"Release","QuantityKg":-35,"Reason":null,"ReferenceNo":"DR-2026-0007","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.109Z"},{"MovementID":32,"ItemID":11,"BatchID":14,"MovementType":"Release","QuantityKg":-450,"Reason":null,"ReferenceNo":"DR-2026-0008","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.111Z"},{"MovementID":33,"ItemID":6,"BatchID":8,"MovementType":"Release","QuantityKg":-42,"Reason":null,"ReferenceNo":"DR-2026-0009","MovedBy":4,"MovedAt":"2026-12-07T19:49:49.113Z"},{"MovementID":34,"ItemID":9,"BatchID":12,"MovementType":"Sale","QuantityKg":-10,"Reason":null,"ReferenceNo":"POS-2026-0001","MovedBy":2,"MovedAt":"2026-12-07T19:49:49.117Z"},{"MovementID":35,"ItemID":12,"BatchID":17,"MovementType":"Sale","QuantityKg":-350,"Reason":null,"ReferenceNo":"POS-2026-0002","MovedBy":2,"MovedAt":"2026-12-07T19:49:49.119Z"},{"MovementID":36,"ItemID":1,"BatchID":2,"MovementType":"Sale","QuantityKg":-20,"Reason":null,"ReferenceNo":"POS-2026-0003","MovedBy":2,"MovedAt":"2026-12-07T19:49:49.164Z"},{"MovementID":37,"ItemID":11,"BatchID":14,"MovementType":"Sale","QuantityKg":-200,"Reason":null,"ReferenceNo":"POS-2026-0003","MovedBy":2,"MovedAt":"2026-12-07T19:49:49.167Z"}],"WarehouseRelease":[{"ReleaseID":1,"OrderID":1,"ReleaseDate":"2026-10-07T19:49:48.959Z","DeliveryReceiptNo":"DR-2026-0001","ReleasedBy":4},{"ReleaseID":2,"OrderID":2,"ReleaseDate":"2026-07-21T19:49:48.959Z","DeliveryReceiptNo":"DR-2026-0002","ReleasedBy":4},{"ReleaseID":3,"OrderID":3,"ReleaseDate":"2026-07-26T19:49:48.959Z","DeliveryReceiptNo":"DR-2026-0003","ReleasedBy":4},{"ReleaseID":4,"OrderID":4,"ReleaseDate":"2026-09-23T19:49:48.959Z","DeliveryReceiptNo":"DR-2026-0004","ReleasedBy":4},{"ReleaseID":5,"OrderID":5,"ReleaseDate":"2026-11-09T19:49:48.959Z","DeliveryReceiptNo":"DR-2026-0005","ReleasedBy":4},{"ReleaseID":6,"OrderID":6,"ReleaseDate":"2026-11-21T19:49:48.959Z","DeliveryReceiptNo":"DR-2026-0006A","ReleasedBy":4},{"ReleaseID":7,"OrderID":6,"ReleaseDate":"2026-12-04T19:49:48.959Z","DeliveryReceiptNo":"DR-2026-0006B","ReleasedBy":4},{"ReleaseID":8,"OrderID":7,"ReleaseDate":"2026-12-04T19:49:48.959Z","DeliveryReceiptNo":"DR-2026-0007","ReleasedBy":4},{"ReleaseID":9,"OrderID":8,"ReleaseDate":"2026-12-05T19:49:48.959Z","DeliveryReceiptNo":"DR-2026-0008","ReleasedBy":4},{"ReleaseID":10,"OrderID":9,"ReleaseDate":"2026-12-06T19:49:48.959Z","DeliveryReceiptNo":"DR-2026-0009","ReleasedBy":4}],"ReleaseItem":[{"ReleaseItemID":1,"ReleaseID":1,"OrderItemID":1,"BatchID":1,"ReportedKg":100,"DeliveryReceiptKg":100,"VerifiedKg":100,"IsFlagged":false},{"ReleaseItemID":2,"ReleaseID":2,"OrderItemID":2,"BatchID":1,"ReportedKg":60,"DeliveryReceiptKg":60,"VerifiedKg":60,"IsFlagged":false},{"ReleaseItemID":3,"ReleaseID":2,"OrderItemID":3,"BatchID":3,"ReportedKg":30,"DeliveryReceiptKg":30,"VerifiedKg":30,"IsFlagged":false},{"ReleaseItemID":4,"ReleaseID":3,"OrderItemID":4,"BatchID":10,"ReportedKg":40,"DeliveryReceiptKg":40,"VerifiedKg":40,"IsFlagged":false},{"ReleaseItemID":5,"ReleaseID":4,"OrderItemID":5,"BatchID":8,"ReportedKg":60,"DeliveryReceiptKg":60,"VerifiedKg":60,"IsFlagged":false},{"ReleaseItemID":6,"ReleaseID":4,"OrderItemID":6,"BatchID":5,"ReportedKg":50,"DeliveryReceiptKg":50,"VerifiedKg":50,"IsFlagged":false},{"ReleaseItemID":7,"ReleaseID":5,"OrderItemID":7,"BatchID":7,"ReportedKg":65,"DeliveryReceiptKg":65,"VerifiedKg":65,"IsFlagged":false},{"ReleaseItemID":8,"ReleaseID":6,"OrderItemID":8,"BatchID":11,"ReportedKg":50,"DeliveryReceiptKg":50,"VerifiedKg":50,"IsFlagged":false},{"ReleaseItemID":9,"ReleaseID":6,"OrderItemID":9,"BatchID":13,"ReportedKg":20,"DeliveryReceiptKg":20,"VerifiedKg":20,"IsFlagged":false},{"ReleaseItemID":10,"ReleaseID":7,"OrderItemID":8,"BatchID":11,"ReportedKg":30,"DeliveryReceiptKg":30,"VerifiedKg":30,"IsFlagged":false},{"ReleaseItemID":11,"ReleaseID":7,"OrderItemID":9,"BatchID":13,"ReportedKg":20,"DeliveryReceiptKg":20,"VerifiedKg":20,"IsFlagged":false},{"ReleaseItemID":12,"ReleaseID":8,"OrderItemID":10,"BatchID":6,"ReportedKg":35,"DeliveryReceiptKg":35,"VerifiedKg":35,"IsFlagged":false},{"ReleaseItemID":13,"ReleaseID":9,"OrderItemID":11,"BatchID":14,"ReportedKg":450,"DeliveryReceiptKg":450,"VerifiedKg":450,"IsFlagged":false},{"ReleaseItemID":14,"ReleaseID":10,"OrderItemID":12,"BatchID":8,"ReportedKg":42,"DeliveryReceiptKg":40,"VerifiedKg":null,"IsFlagged":true}],"Sale":[{"SaleID":1,"ReceiptNo":"POS-2026-0001","CustomerID":7,"SaleDate":"2026-11-29T19:49:48.959Z","PaymentMethod":"Cash","PaymentReference":null,"Subtotal":14017.86,"VATRate":12,"VATAmount":1682.14,"TotalAmount":15700,"WithholdingTax":0,"AmountTendered":16000,"ChangeAmount":300,"ProcessedBy":2},{"SaleID":2,"ReceiptNo":"POS-2026-0002","CustomerID":1,"SaleDate":"2026-12-01T19:49:48.959Z","PaymentMethod":"GCash/Maya","PaymentReference":"GCASH-2026-883412","Subtotal":16875,"VATRate":12,"VATAmount":2025,"TotalAmount":18900,"WithholdingTax":0,"AmountTendered":18900,"ChangeAmount":0,"ProcessedBy":2},{"SaleID":3,"ReceiptNo":"POS-2026-0003","CustomerID":2,"SaleDate":"2026-12-02T19:49:48.959Z","PaymentMethod":"Credit","PaymentReference":"CR-AUTH-2026-03","Subtotal":37678.57,"VATRate":12,"VATAmount":4521.43,"TotalAmount":42200,"WithholdingTax":376.79,"AmountTendered":null,"ChangeAmount":null,"ProcessedBy":2}],"SaleItem":[{"SaleItemID":1,"SaleID":1,"ItemID":9,"BatchID":12,"PriceID":31,"WeightKg":10,"UnitPrice":1570,"LineTotal":15700},{"SaleItemID":2,"SaleID":2,"ItemID":12,"BatchID":17,"PriceID":34,"WeightKg":350,"UnitPrice":54,"LineTotal":18900},{"SaleItemID":3,"SaleID":3,"ItemID":1,"BatchID":2,"PriceID":23,"WeightKg":20,"UnitPrice":1630,"LineTotal":32600},{"SaleItemID":4,"SaleID":3,"ItemID":11,"BatchID":14,"PriceID":33,"WeightKg":200,"UnitPrice":48,"LineTotal":9600}],"Invoice":[{"InvoiceID":1,"InvoiceNo":"INV-2026-0001","CustomerID":3,"OrderID":1,"ReleaseID":1,"SaleID":null,"DRDate":"2026-10-07T00:00:00.000Z","InvoiceDate":"2026-10-08T00:00:00.000Z","DueDate":"2026-11-06T00:00:00.000Z","Subtotal":139285.71,"ChargesTotal":0,"VATRate":12,"VATAmount":16714.29,"TotalAmount":156000,"WithholdingTax":1392.86,"IssuedBy":2},{"InvoiceID":2,"InvoiceNo":"INV-2026-0002","CustomerID":4,"OrderID":2,"ReleaseID":2,"SaleID":null,"DRDate":"2026-07-21T00:00:00.000Z","InvoiceDate":"2026-07-22T00:00:00.000Z","DueDate":"2026-08-20T00:00:00.000Z","Subtotal":193589.29,"ChargesTotal":2500,"VATRate":12,"VATAmount":23230.71,"TotalAmount":216820,"WithholdingTax":0,"IssuedBy":2},{"InvoiceID":3,"InvoiceNo":"INV-2026-0003","CustomerID":5,"OrderID":3,"ReleaseID":3,"SaleID":null,"DRDate":"2026-07-26T00:00:00.000Z","InvoiceDate":"2026-07-27T00:00:00.000Z","DueDate":"2026-09-24T00:00:00.000Z","Subtotal":242000,"ChargesTotal":0,"VATRate":0,"VATAmount":0,"TotalAmount":242000,"WithholdingTax":2420,"IssuedBy":2},{"InvoiceID":4,"InvoiceNo":"INV-2026-0004","CustomerID":3,"OrderID":4,"ReleaseID":4,"SaleID":null,"DRDate":"2026-09-23T00:00:00.000Z","InvoiceDate":"2026-09-24T00:00:00.000Z","DueDate":"2026-10-23T00:00:00.000Z","Subtotal":155630.36,"ChargesTotal":0,"VATRate":12,"VATAmount":18675.64,"TotalAmount":174306,"WithholdingTax":0,"IssuedBy":2},{"InvoiceID":5,"InvoiceNo":"INV-2026-0005","CustomerID":2,"OrderID":5,"ReleaseID":5,"SaleID":null,"DRDate":"2026-11-09T00:00:00.000Z","InvoiceDate":"2026-11-10T00:00:00.000Z","DueDate":"2026-11-24T00:00:00.000Z","Subtotal":90982.14,"ChargesTotal":1800,"VATRate":12,"VATAmount":10917.86,"TotalAmount":101900,"WithholdingTax":0,"IssuedBy":2},{"InvoiceID":6,"InvoiceNo":"INV-2026-0006","CustomerID":6,"OrderID":6,"ReleaseID":6,"SaleID":null,"DRDate":"2026-11-21T00:00:00.000Z","InvoiceDate":"2026-11-22T00:00:00.000Z","DueDate":"2027-01-20T00:00:00.000Z","Subtotal":153710.36,"ChargesTotal":0,"VATRate":12,"VATAmount":18445.24,"TotalAmount":172155.6,"WithholdingTax":1537.1,"IssuedBy":2},{"InvoiceID":7,"InvoiceNo":"INV-2026-0007","CustomerID":2,"OrderID":null,"ReleaseID":null,"SaleID":3,"DRDate":null,"InvoiceDate":"2026-12-02T00:00:00.000Z","DueDate":"2026-12-17T00:00:00.000Z","Subtotal":37678.57,"ChargesTotal":0,"VATRate":12,"VATAmount":4521.43,"TotalAmount":42200,"WithholdingTax":376.79,"IssuedBy":2}],"InvoiceLine":[{"InvoiceLineID":1,"InvoiceID":1,"ItemID":1,"ReleaseItemID":1,"PriceID":1,"Quantity":100,"UnitPrice":1560,"LineTotal":156000},{"InvoiceLineID":2,"InvoiceID":2,"ItemID":1,"ReleaseItemID":2,"PriceID":1,"Quantity":60,"UnitPrice":1482,"LineTotal":88920},{"InvoiceLineID":3,"InvoiceID":2,"ItemID":2,"ReleaseItemID":3,"PriceID":2,"Quantity":30,"UnitPrice":4180,"LineTotal":125400},{"InvoiceLineID":4,"InvoiceID":3,"ItemID":7,"ReleaseItemID":4,"PriceID":7,"Quantity":40,"UnitPrice":6050,"LineTotal":242000},{"InvoiceLineID":5,"InvoiceID":4,"ItemID":6,"ReleaseItemID":5,"PriceID":6,"Quantity":60,"UnitPrice":1955.1,"LineTotal":117306},{"InvoiceLineID":6,"InvoiceID":4,"ItemID":3,"ReleaseItemID":6,"PriceID":3,"Quantity":50,"UnitPrice":1140,"LineTotal":57000},{"InvoiceLineID":7,"InvoiceID":5,"ItemID":5,"ReleaseItemID":7,"PriceID":27,"Quantity":65,"UnitPrice":1540,"LineTotal":100100},{"InvoiceLineID":8,"InvoiceID":6,"ItemID":8,"ReleaseItemID":8,"PriceID":30,"Quantity":50,"UnitPrice":1503.5,"LineTotal":75175},{"InvoiceLineID":9,"InvoiceID":6,"ItemID":10,"ReleaseItemID":9,"PriceID":32,"Quantity":20,"UnitPrice":4849.03,"LineTotal":96980.6},{"InvoiceLineID":10,"InvoiceID":7,"ItemID":1,"ReleaseItemID":null,"PriceID":23,"Quantity":20,"UnitPrice":1630,"LineTotal":32600},{"InvoiceLineID":11,"InvoiceID":7,"ItemID":11,"ReleaseItemID":null,"PriceID":33,"Quantity":200,"UnitPrice":48,"LineTotal":9600}],"InvoiceCharge":[{"ChargeID":1,"InvoiceID":2,"ChargeType":"Handling","Description":"Overhead crane loading and steel bundle strapping","Amount":2500},{"ChargeID":2,"InvoiceID":5,"ChargeType":"Service","Description":"Custom pipe end threading and beveling","Amount":1800}],"Payment":[{"PaymentID":1,"InvoiceID":1,"PaymentDate":"2026-11-02T00:00:00.000Z","AmountReceived":154607.14,"WithholdingTax":0,"PaymentMethod":"Bank Transfer","ReferenceNo":"BDO-TR-88412 / BIR2307-0411","RecordedBy":3},{"PaymentID":2,"InvoiceID":2,"PaymentDate":"2026-08-29T00:00:00.000Z","AmountReceived":65000,"WithholdingTax":0,"PaymentMethod":"Dated Check","ReferenceNo":"MBTC-DCHK-44102","RecordedBy":3},{"PaymentID":3,"InvoiceID":3,"PaymentDate":"2026-09-18T00:00:00.000Z","AmountReceived":100000,"WithholdingTax":0,"PaymentMethod":"PDC","ReferenceNo":"LBP-PDC-77219","RecordedBy":3},{"PaymentID":4,"InvoiceID":4,"PaymentDate":"2026-10-18T00:00:00.000Z","AmountReceived":40000,"WithholdingTax":0,"PaymentMethod":"GCash/Maya","ReferenceNo":"MAYA-REF-902341","RecordedBy":3},{"PaymentID":5,"InvoiceID":5,"PaymentDate":"2026-11-19T00:00:00.000Z","AmountReceived":25000,"WithholdingTax":0,"PaymentMethod":"Cash","ReferenceNo":"OR-CASH-2026-0118","RecordedBy":3},{"PaymentID":6,"InvoiceID":6,"PaymentDate":"2026-12-02T00:00:00.000Z","AmountReceived":80000,"WithholdingTax":0,"PaymentMethod":"Other","ReferenceNo":"BPI-MC-99301 / BIR2307-0589","RecordedBy":3}],"BillingDispute":[{"DisputeID":1,"InvoiceID":3,"DisputeType":"Quantity","Description":"DPWH site engineer rejected 2 pcs of 4\" Heavy Gauge G.I. Tube due to transit galvanizing scrape (2 pcs x PHP 6,050.00 = PHP 12,100.00 verified on return slip).","Status":"Resolved","DateFiled":"2026-08-09T00:00:00.000Z","DateResolved":"2026-08-14T00:00:00.000Z","RecordedBy":2},{"DisputeID":2,"InvoiceID":4,"DisputeType":"Price","Description":"Customer requests 4% negotiated dealer discount instead of applied 2% discount on GI-LG-020-S40; logged by Billing Clerk and awaiting Accounting / Management review.","Status":"Open","DateFiled":"2026-11-17T00:00:00.000Z","DateResolved":null,"RecordedBy":2}],"AdjustmentMemo":[{"MemoID":1,"MemoNo":"CM-2026-0001","InvoiceID":3,"DisputeID":1,"MemoType":"Credit","Amount":12100,"Reason":"Approved Accounting credit for 2 pcs rejected 4\" G.I. Heavy Gauge Tube on INV-2026-0003 (DPWH VAT-Exempt).","IssueDate":"2026-08-14T00:00:00.000Z","IssuedBy":3},{"MemoID":2,"MemoNo":"DM-2026-0001","InvoiceID":5,"DisputeID":null,"MemoType":"Debit","Amount":1500,"Reason":"Additional overtime crane staging fee requested during customer yard pickup.","IssueDate":"2026-11-15T00:00:00.000Z","IssuedBy":3}],"Notification":[{"NotificationID":2,"RoleID":2,"NotificationType":"WeightMismatch","ItemID":6,"ReleaseID":10,"Message":"Quantity mismatch flagged on DR-2026-0009 (ORD-2026-0009): Reported 42 pcs vs Delivery Receipt 40 pcs (-2 pcs variance) for GI-LG-020-S40.","IsRead":false,"CreatedAt":"2026-12-07T01:49:48.959Z"},{"NotificationID":4,"RoleID":3,"NotificationType":"OverdueInvoice","ItemID":null,"ReleaseID":null,"Message":"Overdue receivables alert: INV-2026-0002 (Caloocan Infrastructure & Piping Corp.) has PHP 151,820.00 past due by more than 90 days.","IsRead":false,"CreatedAt":"2026-12-07T13:49:48.959Z"},{"NotificationID":3,"RoleID":4,"NotificationType":"LowStock","ItemID":12,"ReleaseID":null,"Message":"Low stock alert: SCR-GI-002 (Galvanized Steel Coil Trim & Bulk Scrap) is at 330.000 kg (reorder level: 400.000 kg).","IsRead":false,"CreatedAt":"2026-12-07T19:49:49.119Z"},{"NotificationID":1,"RoleID":4,"NotificationType":"LowStock","ItemID":5,"ReleaseID":null,"Message":"Low stock alert: GI-LG-015-S40 (1-1/2\" (40mm) G.I. Tube Light Gauge Sch. 40) is at 55 pcs (reorder level: 80 pcs).","IsRead":false,"CreatedAt":"2026-12-07T19:49:49.083Z"}],"AuditLog":[{"AuditID":1,"UserID":1,"TableName":"PriceList","RecordID":23,"ActionType":"Insert","OldValue":null,"NewValue":"{\"ItemCode\":\"GFT-020-S20\",\"UnitPrice\":1630.00,\"BillingUnit\":\"Piece\",\"VATInclusive\":true}","ChangedAt":"2026-11-30T19:49:48.959Z"},{"AuditID":2,"UserID":4,"TableName":"InventoryMovement","RecordID":18,"ActionType":"Insert","OldValue":null,"NewValue":"{\"MovementType\":\"Adjust\",\"BatchNo\":\"B-2026-0014\",\"QuantityKg\":-45.500,\"BillingUnit\":\"Kg\",\"Reason\":\"Physical cycle count reconciliation - scrap yard weighbridge variance\"}","ChangedAt":"2026-11-17T19:49:48.959Z"},{"AuditID":3,"UserID":2,"TableName":"CustomerOrder","RecordID":6,"ActionType":"Update","OldValue":"{\"Status\":\"Verified\"}","NewValue":"{\"Status\":\"Confirmed\",\"PartialDRs\":[\"DR-2026-0006A\",\"DR-2026-0006B\"]}","ChangedAt":"2026-11-22T19:49:48.959Z"},{"AuditID":4,"UserID":3,"TableName":"AdjustmentMemo","RecordID":1,"ActionType":"Insert","OldValue":null,"NewValue":"{\"MemoNo\":\"CM-2026-0001\",\"MemoType\":\"Credit\",\"Amount\":12100.00,\"ApprovedByRole\":\"Accounting Staff\"}","ChangedAt":"2026-08-14T19:49:48.959Z"}],"AIQueryLog":[{"QueryID":1,"UserID":1,"QuestionText":"Show all overdue invoices grouped by aging bucket and total remaining balance.","GeneratedSQL":"SELECT AgingBucket, COUNT(*) AS InvoiceCount, SUM(RemainingBalance) AS TotalBalance FROM dbo.vw_ReceivablesAging WHERE DaysOverdue > 0 GROUP BY AgingBucket ORDER BY TotalBalance DESC;","WasExecuted":true,"ResultRowCount":4,"AskedAt":"2026-12-07T14:49:48.959Z"},{"QueryID":2,"UserID":4,"QuestionText":"Which steel pipes or scrap items are currently at or below their reorder level?","GeneratedSQL":"SELECT ItemCode, ItemName, BillingUnit, StockQty, ReorderLevel, OldestActiveBatchNo FROM dbo.vw_AI_Warehouse WHERE IsLowStock = 1 ORDER BY StockQty ASC;","WasExecuted":true,"ResultRowCount":2,"AskedAt":"2026-12-07T16:49:48.959Z"},{"QueryID":3,"UserID":3,"QuestionText":"List customers with open billing disputes and their current remaining balances.","GeneratedSQL":"SELECT CustomerName, InvoiceNo, RemainingBalance, DaysOverdue, OpenDisputeCount FROM dbo.vw_AI_Accounting WHERE OpenDisputeCount > 0 ORDER BY DaysOverdue DESC;","WasExecuted":true,"ResultRowCount":1,"AskedAt":"2026-12-07T18:49:48.959Z"},{"QueryID":4,"UserID":4,"QuestionText":"Show me total invoice revenue and payment collections by customer.","GeneratedSQL":null,"WasExecuted":false,"ResultRowCount":null,"AskedAt":"2026-12-07T19:19:48.959Z"}]};
+  const SEED_DATA = {"Role":[{"RoleID":3,"RoleName":"Accounting Staff"},{"RoleID":1,"RoleName":"Admin / Management"},{"RoleID":2,"RoleName":"Billing Clerk"},{"RoleID":4,"RoleName":"Warehouse Staff"}],"UserAccount":[{"UserID":1,"RoleID":1,"FullName":"Roberto M. Mendoza","Username":"admin","IsActive":true,"MustChangePassword":false,"CreatedAt":"2026-05-22T16:06:43.424Z","LastLoginAt":"2026-12-08T14:06:43.424Z"},{"UserID":2,"RoleID":2,"FullName":"Clarissa D. Santos","Username":"billing","IsActive":true,"MustChangePassword":false,"CreatedAt":"2026-05-27T16:06:43.424Z","LastLoginAt":"2026-12-08T15:06:43.424Z"},{"UserID":3,"RoleID":3,"FullName":"Marisol V. Reyes","Username":"accounting","IsActive":true,"MustChangePassword":false,"CreatedAt":"2026-05-27T16:06:43.424Z","LastLoginAt":"2026-12-08T13:06:43.424Z"},{"UserID":4,"RoleID":4,"FullName":"Danilo R. Villanueva","Username":"warehouse","IsActive":true,"MustChangePassword":false,"CreatedAt":"2026-06-01T16:06:43.424Z","LastLoginAt":"2026-12-08T15:06:43.424Z"}],"ItemCategory":[{"CategoryID":2,"CategoryName":"B.I. Structural Tube (Sch. 20)"},{"CategoryID":4,"CategoryName":"Black Iron (B.I.) Pipes (Sch. 40)"},{"CategoryID":1,"CategoryName":"Galvanized Fence Tube (Sch. 20)"},{"CategoryID":3,"CategoryName":"Galvanized Iron (G.I.) Tubes (Sch. 40)"},{"CategoryID":5,"CategoryName":"Steel Scrap & Bulk Steel"}],"SteelItem":[{"ItemID":1,"CategoryID":1,"ItemCode":"GFT-020-S20","ItemName":"2\" (50mm) Galvanized Fence Tube Sch. 20","BillingUnit":"Piece","NominalSize":"2\" (50 mm)","ScheduleGauge":"Sch. 20","EndType":"Plain End Only","LengthM":6,"StandardWeightKg":18.2,"StockQty":220,"ReorderLevel":60,"IsActive":true},{"ItemID":2,"CategoryID":1,"ItemCode":"GFT-040-S20","ItemName":"4\" (100mm) Galvanized Fence Tube Sch. 20","BillingUnit":"Piece","NominalSize":"4\" (100 mm)","ScheduleGauge":"Sch. 20","EndType":"Plain End Only","LengthM":6,"StandardWeightKg":45.6,"StockQty":170,"ReorderLevel":40,"IsActive":true},{"ItemID":3,"CategoryID":2,"ItemCode":"BST-020-S20","ItemName":"2\" (50mm) B.I. Structural Tube Sch. 20","BillingUnit":"Piece","NominalSize":"2\" (50 mm)","ScheduleGauge":"Sch. 20","EndType":"Plain End Only","LengthM":6,"StandardWeightKg":17.5,"StockQty":200,"ReorderLevel":70,"IsActive":true},{"ItemID":4,"CategoryID":2,"ItemCode":"BST-040-S20","ItemName":"4\" (100mm) B.I. Structural Tube Sch. 20","BillingUnit":"Piece","NominalSize":"4\" (100 mm)","ScheduleGauge":"Sch. 20","EndType":"Plain End Only","LengthM":6,"StandardWeightKg":44,"StockQty":125,"ReorderLevel":45,"IsActive":true},{"ItemID":5,"CategoryID":3,"ItemCode":"GI-LG-015-S40","ItemName":"1-1/2\" (40mm) G.I. Tube Light Gauge Sch. 40","BillingUnit":"Piece","NominalSize":"1-1/2\" (40 mm)","ScheduleGauge":"Light Gauge Sch. 40","EndType":"w/o Coupling","LengthM":6,"StandardWeightKg":20.1,"StockQty":55,"ReorderLevel":80,"IsActive":true},{"ItemID":6,"CategoryID":3,"ItemCode":"GI-LG-020-S40","ItemName":"2\" (50mm) G.I. Tube Light Gauge Sch. 40","BillingUnit":"Piece","NominalSize":"2\" (50 mm)","ScheduleGauge":"Light Gauge Sch. 40","EndType":"w/o Coupling","LengthM":6,"StandardWeightKg":26.8,"StockQty":198,"ReorderLevel":60,"IsActive":true},{"ItemID":7,"CategoryID":3,"ItemCode":"GI-HG-040-S40","ItemName":"4\" (100mm) G.I. Tube Heavy Gauge Sch. 40","BillingUnit":"Piece","NominalSize":"4\" (100 mm)","ScheduleGauge":"Heavy Gauge Sch. 40","EndType":"w/o Coupling","LengthM":6,"StandardWeightKg":96.4,"StockQty":80,"ReorderLevel":35,"IsActive":true},{"ItemID":8,"CategoryID":4,"ItemCode":"BI-LG-020-S40","ItemName":"2\" (50mm) B.I. Pipe Light Gauge Sch. 40","BillingUnit":"Piece","NominalSize":"2\" (50 mm)","ScheduleGauge":"Light Gauge Sch. 40","EndType":"w/o Coupling","LengthM":6,"StandardWeightKg":25.5,"StockQty":140,"ReorderLevel":65,"IsActive":true},{"ItemID":9,"CategoryID":4,"ItemCode":"BI-HG-020-S40","ItemName":"2\" (50mm) B.I. Pipe Heavy Gauge Sch. 40","BillingUnit":"Piece","NominalSize":"2\" (50 mm)","ScheduleGauge":"Heavy Gauge Sch. 40","EndType":"w/o Coupling","LengthM":6,"StandardWeightKg":32.6,"StockQty":170,"ReorderLevel":55,"IsActive":true},{"ItemID":10,"CategoryID":4,"ItemCode":"BI-HG-040-S40","ItemName":"4\" (100mm) B.I. Pipe Heavy Gauge Sch. 40","BillingUnit":"Piece","NominalSize":"4\" (100 mm)","ScheduleGauge":"Heavy Gauge Sch. 40","EndType":"w/o Coupling","LengthM":6,"StandardWeightKg":93.8,"StockQty":70,"ReorderLevel":30,"IsActive":true},{"ItemID":11,"CategoryID":5,"ItemCode":"SCR-BLK-001","ItemName":"Assorted Black Iron Pipe Offcuts & Scrap","BillingUnit":"Kg","NominalSize":"Assorted","ScheduleGauge":"Bulk / Scrap","EndType":"N/A","LengthM":null,"StandardWeightKg":null,"StockQty":2304.5,"ReorderLevel":500,"IsActive":true},{"ItemID":12,"CategoryID":5,"ItemCode":"SCR-GI-002","ItemName":"Galvanized Steel Coil Trim & Bulk Scrap","BillingUnit":"Kg","NominalSize":"Assorted","ScheduleGauge":"Bulk / Coils","EndType":"N/A","LengthM":null,"StandardWeightKg":null,"StockQty":330,"ReorderLevel":400,"IsActive":true}],"PriceList":[{"PriceID":23,"ItemID":1,"UnitPrice":1630,"EffectiveDate":"2026-12-01T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-12-01T16:06:43.424Z"},{"PriceID":14,"ItemID":1,"UnitPrice":1615,"EffectiveDate":"2026-11-24T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-24T16:06:43.424Z"},{"PriceID":13,"ItemID":1,"UnitPrice":1595,"EffectiveDate":"2026-11-17T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-17T16:06:43.424Z"},{"PriceID":1,"ItemID":1,"UnitPrice":1560,"EffectiveDate":"2026-07-11T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-10T16:06:43.424Z"},{"PriceID":24,"ItemID":2,"UnitPrice":4320,"EffectiveDate":"2026-12-01T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-12-01T16:06:43.424Z"},{"PriceID":15,"ItemID":2,"UnitPrice":4250,"EffectiveDate":"2026-11-24T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-24T16:06:43.424Z"},{"PriceID":2,"ItemID":2,"UnitPrice":4180,"EffectiveDate":"2026-07-11T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-10T16:06:43.424Z"},{"PriceID":25,"ItemID":3,"UnitPrice":1198,"EffectiveDate":"2026-12-01T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-12-01T16:06:43.424Z"},{"PriceID":16,"ItemID":3,"UnitPrice":1175,"EffectiveDate":"2026-11-24T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-24T16:06:43.424Z"},{"PriceID":3,"ItemID":3,"UnitPrice":1140,"EffectiveDate":"2026-07-11T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-10T16:06:43.424Z"},{"PriceID":26,"ItemID":4,"UnitPrice":3250,"EffectiveDate":"2026-12-01T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-12-01T16:06:43.424Z"},{"PriceID":4,"ItemID":4,"UnitPrice":3150,"EffectiveDate":"2026-07-11T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-10T16:06:43.424Z"},{"PriceID":27,"ItemID":5,"UnitPrice":1540,"EffectiveDate":"2026-12-01T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-12-01T16:06:43.424Z"},{"PriceID":17,"ItemID":5,"UnitPrice":1510,"EffectiveDate":"2026-11-24T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-24T16:06:43.424Z"},{"PriceID":5,"ItemID":5,"UnitPrice":1480,"EffectiveDate":"2026-07-11T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-10T16:06:43.424Z"},{"PriceID":28,"ItemID":6,"UnitPrice":2095,"EffectiveDate":"2026-12-01T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-12-01T16:06:43.424Z"},{"PriceID":18,"ItemID":6,"UnitPrice":2045,"EffectiveDate":"2026-11-24T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-24T16:06:43.424Z"},{"PriceID":6,"ItemID":6,"UnitPrice":1995,"EffectiveDate":"2026-07-11T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-10T16:06:43.424Z"},{"PriceID":29,"ItemID":7,"UnitPrice":6249,"EffectiveDate":"2026-12-01T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-12-01T16:06:43.424Z"},{"PriceID":19,"ItemID":7,"UnitPrice":6150,"EffectiveDate":"2026-11-24T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-24T16:06:43.424Z"},{"PriceID":7,"ItemID":7,"UnitPrice":6050,"EffectiveDate":"2026-07-11T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-10T16:06:43.424Z"},{"PriceID":30,"ItemID":8,"UnitPrice":1550,"EffectiveDate":"2026-12-01T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-12-01T16:06:43.424Z"},{"PriceID":8,"ItemID":8,"UnitPrice":1490,"EffectiveDate":"2026-07-11T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-10T16:06:43.424Z"},{"PriceID":31,"ItemID":9,"UnitPrice":1570,"EffectiveDate":"2026-12-01T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-12-01T16:06:43.424Z"},{"PriceID":9,"ItemID":9,"UnitPrice":1510,"EffectiveDate":"2026-07-11T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-10T16:06:43.424Z"},{"PriceID":32,"ItemID":10,"UnitPrice":4999,"EffectiveDate":"2026-12-01T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-12-01T16:06:43.424Z"},{"PriceID":20,"ItemID":10,"UnitPrice":4910,"EffectiveDate":"2026-11-24T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-24T16:06:43.424Z"},{"PriceID":10,"ItemID":10,"UnitPrice":4820,"EffectiveDate":"2026-07-11T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-10T16:06:43.424Z"},{"PriceID":33,"ItemID":11,"UnitPrice":48,"EffectiveDate":"2026-12-01T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-12-01T16:06:43.424Z"},{"PriceID":21,"ItemID":11,"UnitPrice":46,"EffectiveDate":"2026-11-24T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-24T16:06:43.424Z"},{"PriceID":11,"ItemID":11,"UnitPrice":44,"EffectiveDate":"2026-07-11T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-10T16:06:43.424Z"},{"PriceID":34,"ItemID":12,"UnitPrice":54,"EffectiveDate":"2026-12-01T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-12-01T16:06:43.424Z"},{"PriceID":22,"ItemID":12,"UnitPrice":52,"EffectiveDate":"2026-11-24T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-11-24T16:06:43.424Z"},{"PriceID":12,"ItemID":12,"UnitPrice":50,"EffectiveDate":"2026-07-11T00:00:00.000Z","ApprovedBy":1,"CreatedAt":"2026-07-10T16:06:43.424Z"}],"Customer":[{"CustomerID":1,"CustomerCode":"CUST-0001","CustomerName":"Valenzuela Metro Hardware & Steel Trading","ContactPerson":"Arnel P. Bautista","ContactNumber":"+63 917 512 4081","Email":"purchasing@valenzuelametro.ph","Address":"88 MacArthur Hwy, Karuhatan, Valenzuela City","TIN":"214-882-310-000","CreditTermDays":0,"CreditLimit":null,"IsVATExempt":false,"IsActive":true},{"CustomerID":2,"CustomerCode":"CUST-0002","CustomerName":"NorthLuzon Builders & Industrial Corp.","ContactPerson":"Engr. Ramon T. Aquino","ContactNumber":"+63 917 624 8819","Email":"procurement@northluzonbuild.ph","Address":"Lot 14 Sterling Industrial Park, Meycauayan, Bulacan","TIN":"402-119-745-000","CreditTermDays":15,"CreditLimit":1000000,"IsVATExempt":false,"IsActive":true},{"CustomerID":3,"CustomerCode":"CUST-0003","CustomerName":"Sta. Maria Steel & Hardware Supply Inc.","ContactPerson":"Teresita L. Navarro","ContactNumber":"+63 918 335 7920","Email":"ap@stamariasteelsupply.ph","Address":"Brgy. Pulong Buhangin, Sta. Maria, Bulacan","TIN":"319-554-608-000","CreditTermDays":30,"CreditLimit":null,"IsVATExempt":false,"IsActive":true},{"CustomerID":4,"CustomerCode":"CUST-0004","CustomerName":"Caloocan Infrastructure & Piping Corp.","ContactPerson":"Victorino G. Delos Reyes","ContactNumber":"+63 917 801 4456","Email":"finance@caloocanpiping.ph","Address":"421 Rizal Ave Ext, Grace Park, Caloocan City","TIN":"198-741-223-000","CreditTermDays":30,"CreditLimit":2500000,"IsVATExempt":false,"IsActive":true},{"CustomerID":5,"CustomerCode":"CUST-0005","CustomerName":"DPWH Region III — Bulacan Flood Control Project","ContactPerson":"Engr. Lourdes M. Pascual","ContactNumber":"+63 917 944 1205","Email":"procurement@dpwh-r3bulacan.gov.ph","Address":"Tikay, Malolos City, Bulacan (Gov. VAT-Exempt)","TIN":"000-708-412-000","CreditTermDays":60,"CreditLimit":null,"IsVATExempt":true,"IsActive":true},{"CustomerID":6,"CustomerCode":"CUST-0006","CustomerName":"Quezon City Prime Contractors Inc.","ContactPerson":"Engr. Eduardo S. Tan","ContactNumber":"+63 917 770 3314","Email":"billing@qcprimecontractors.ph","Address":"115 Mindanao Ave, Project 6, Quezon City","TIN":"275-409-512-000","CreditTermDays":60,"CreditLimit":3000000,"IsVATExempt":false,"IsActive":true},{"CustomerID":7,"CustomerCode":"CUST-0007","CustomerName":"Engr. Mateo C. Soriano (Individual Buyer)","ContactPerson":"Mateo C. Soriano","ContactNumber":"+63 917 402 8891","Email":"mateo.soriano@gmail.com","Address":"24 Maysan Rd, Brgy. Maysan, Valenzuela City","TIN":"451-320-118-000","CreditTermDays":0,"CreditLimit":null,"IsVATExempt":false,"IsActive":true}],"CustomerOrder":[{"OrderID":1,"OrderNo":"ORD-2026-0001","CustomerID":3,"OrderDate":"2026-10-07T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Invoiced","DeliveryAddress":null,"SalesmanName":"Carlo M. Dela Cruz","CreatedBy":2,"ConfirmedAt":"2026-10-09T16:06:43.424Z"},{"OrderID":2,"OrderNo":"ORD-2026-0002","CustomerID":4,"OrderDate":"2026-07-21T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Invoiced","DeliveryAddress":"Jobsite: NLEX Valenzuela Warehouse Gate 4, Brgy. Canumay East, Valenzuela City","SalesmanName":"Jennylyn R. Bautista","CreatedBy":2,"ConfirmedAt":"2026-07-23T16:06:43.424Z"},{"OrderID":3,"OrderNo":"ORD-2026-0003","CustomerID":5,"OrderDate":"2026-07-26T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Invoiced","DeliveryAddress":"DPWH Flood Control Staging Yard, Bocaue Riverfront, Bulacan","SalesmanName":"Carlo M. Dela Cruz","CreatedBy":2,"ConfirmedAt":"2026-07-28T16:06:43.424Z"},{"OrderID":4,"OrderNo":"ORD-2026-0004","CustomerID":3,"OrderDate":"2026-09-23T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Invoiced","DeliveryAddress":null,"SalesmanName":"Jennylyn R. Bautista","CreatedBy":2,"ConfirmedAt":"2026-09-25T16:06:43.424Z"},{"OrderID":5,"OrderNo":"ORD-2026-0005","CustomerID":2,"OrderDate":"2026-11-09T00:00:00.000Z","FulfillmentType":"Pickup","Status":"Invoiced","DeliveryAddress":null,"SalesmanName":"Carlo M. Dela Cruz","CreatedBy":2,"ConfirmedAt":"2026-11-11T16:06:43.424Z"},{"OrderID":6,"OrderNo":"ORD-2026-0006","CustomerID":6,"OrderDate":"2026-11-21T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Confirmed","DeliveryAddress":"Jobsite: QC Commonwealth Commercial Complex, Gate 2, Quezon City","SalesmanName":"Jennylyn R. Bautista","CreatedBy":2,"ConfirmedAt":"2026-11-23T16:06:43.424Z"},{"OrderID":7,"OrderNo":"ORD-2026-0007","CustomerID":4,"OrderDate":"2026-12-04T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Confirmed","DeliveryAddress":"Jobsite: NLEX Valenzuela Warehouse Gate 4","SalesmanName":"Carlo M. Dela Cruz","CreatedBy":2,"ConfirmedAt":"2026-12-06T16:06:43.424Z"},{"OrderID":8,"OrderNo":"ORD-2026-0008","CustomerID":6,"OrderDate":"2026-12-05T00:00:00.000Z","FulfillmentType":"Pickup","Status":"Verified","DeliveryAddress":null,"SalesmanName":"Jennylyn R. Bautista","CreatedBy":2,"ConfirmedAt":null},{"OrderID":9,"OrderNo":"ORD-2026-0009","CustomerID":2,"OrderDate":"2026-12-06T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Released","DeliveryAddress":null,"SalesmanName":"Carlo M. Dela Cruz","CreatedBy":2,"ConfirmedAt":null},{"OrderID":10,"OrderNo":"ORD-2026-0010","CustomerID":3,"OrderDate":"2026-12-08T00:00:00.000Z","FulfillmentType":"Delivery","Status":"Pending","DeliveryAddress":"Warehouse Annex B, Gov. Fortunato Halili Ave., Sta. Maria, Bulacan","SalesmanName":"Jennylyn R. Bautista","CreatedBy":2,"ConfirmedAt":null}],"OrderItem":[{"OrderItemID":1,"OrderID":1,"ItemID":1,"OrderedQty":100,"DiscountPct":0,"PriceID":1,"PriceSelectedBy":2},{"OrderItemID":2,"OrderID":2,"ItemID":1,"OrderedQty":60,"DiscountPct":5,"PriceID":1,"PriceSelectedBy":2},{"OrderItemID":3,"OrderID":2,"ItemID":2,"OrderedQty":30,"DiscountPct":0,"PriceID":2,"PriceSelectedBy":2},{"OrderItemID":4,"OrderID":3,"ItemID":7,"OrderedQty":40,"DiscountPct":0,"PriceID":7,"PriceSelectedBy":2},{"OrderItemID":5,"OrderID":4,"ItemID":6,"OrderedQty":60,"DiscountPct":2,"PriceID":6,"PriceSelectedBy":2},{"OrderItemID":6,"OrderID":4,"ItemID":3,"OrderedQty":50,"DiscountPct":0,"PriceID":3,"PriceSelectedBy":2},{"OrderItemID":7,"OrderID":5,"ItemID":5,"OrderedQty":65,"DiscountPct":0,"PriceID":27,"PriceSelectedBy":2},{"OrderItemID":8,"OrderID":6,"ItemID":8,"OrderedQty":80,"DiscountPct":3,"PriceID":30,"PriceSelectedBy":2},{"OrderItemID":9,"OrderID":6,"ItemID":10,"OrderedQty":40,"DiscountPct":3,"PriceID":32,"PriceSelectedBy":2},{"OrderItemID":10,"OrderID":7,"ItemID":4,"OrderedQty":35,"DiscountPct":2.5,"PriceID":26,"PriceSelectedBy":2},{"OrderItemID":11,"OrderID":8,"ItemID":11,"OrderedQty":450,"DiscountPct":0,"PriceID":33,"PriceSelectedBy":2},{"OrderItemID":12,"OrderID":9,"ItemID":6,"OrderedQty":40,"DiscountPct":0,"PriceID":28,"PriceSelectedBy":2},{"OrderItemID":13,"OrderID":10,"ItemID":1,"OrderedQty":50,"DiscountPct":3,"PriceID":23,"PriceSelectedBy":2},{"OrderItemID":14,"OrderID":10,"ItemID":9,"OrderedQty":40,"DiscountPct":0,"PriceID":31,"PriceSelectedBy":2}],"StockBatch":[{"BatchID":1,"ItemID":1,"BatchNo":"B-2026-0001","SourceType":"Produced","QuantityKg":120,"RemainingKg":0,"DateRecorded":"2026-07-11T16:06:43.424Z"},{"BatchID":2,"ItemID":1,"BatchNo":"B-2026-0002","SourceType":"Produced","QuantityKg":180,"RemainingKg":120,"DateRecorded":"2026-10-24T16:06:43.424Z"},{"BatchID":3,"ItemID":2,"BatchNo":"B-2026-0003","SourceType":"Produced","QuantityKg":80,"RemainingKg":50,"DateRecorded":"2026-07-16T16:06:43.424Z"},{"BatchID":4,"ItemID":2,"BatchNo":"B-2026-0004","SourceType":"Produced","QuantityKg":120,"RemainingKg":120,"DateRecorded":"2026-10-29T16:06:43.424Z"},{"BatchID":5,"ItemID":3,"BatchNo":"B-2026-0005","SourceType":"Produced","QuantityKg":250,"RemainingKg":200,"DateRecorded":"2026-07-21T16:06:43.424Z"},{"BatchID":6,"ItemID":4,"BatchNo":"B-2026-0006","SourceType":"Produced","QuantityKg":160,"RemainingKg":125,"DateRecorded":"2026-08-20T16:06:43.424Z"},{"BatchID":7,"ItemID":5,"BatchNo":"B-2026-0007","SourceType":"Produced","QuantityKg":120,"RemainingKg":55,"DateRecorded":"2026-08-25T16:06:43.424Z"},{"BatchID":8,"ItemID":6,"BatchNo":"B-2026-0008","SourceType":"Produced","QuantityKg":150,"RemainingKg":48,"DateRecorded":"2026-08-30T16:06:43.424Z"},{"BatchID":9,"ItemID":6,"BatchNo":"B-2026-0009","SourceType":"Produced","QuantityKg":150,"RemainingKg":150,"DateRecorded":"2026-11-08T16:06:43.424Z"},{"BatchID":10,"ItemID":7,"BatchNo":"B-2026-0010","SourceType":"Produced","QuantityKg":120,"RemainingKg":80,"DateRecorded":"2026-09-04T16:06:43.424Z"},{"BatchID":11,"ItemID":8,"BatchNo":"B-2026-0011","SourceType":"Produced","QuantityKg":220,"RemainingKg":140,"DateRecorded":"2026-09-09T16:06:43.424Z"},{"BatchID":12,"ItemID":9,"BatchNo":"B-2026-0012","SourceType":"Produced","QuantityKg":180,"RemainingKg":170,"DateRecorded":"2026-09-14T16:06:43.424Z"},{"BatchID":13,"ItemID":10,"BatchNo":"B-2026-0013","SourceType":"Produced","QuantityKg":110,"RemainingKg":70,"DateRecorded":"2026-09-19T16:06:43.424Z"},{"BatchID":14,"ItemID":11,"BatchNo":"B-2026-0014","SourceType":"Received","QuantityKg":1800,"RemainingKg":1104.5,"DateRecorded":"2026-09-24T16:06:43.424Z"},{"BatchID":15,"ItemID":1,"BatchNo":"B-2026-0015","SourceType":"Produced","QuantityKg":100,"RemainingKg":100,"DateRecorded":"2026-11-28T16:06:43.424Z"},{"BatchID":16,"ItemID":11,"BatchNo":"B-2026-0016","SourceType":"Produced","QuantityKg":1200,"RemainingKg":1200,"DateRecorded":"2026-11-13T16:06:43.424Z"},{"BatchID":17,"ItemID":12,"BatchNo":"B-2026-0017","SourceType":"Produced","QuantityKg":680,"RemainingKg":330,"DateRecorded":"2026-10-09T16:06:43.424Z"}],"InventoryMovement":[{"MovementID":1,"ItemID":1,"BatchID":1,"MovementType":"Produce","QuantityKg":120,"Reason":null,"ReferenceNo":"B-2026-0001","MovedBy":4,"MovedAt":"2026-07-11T16:06:43.424Z"},{"MovementID":2,"ItemID":1,"BatchID":2,"MovementType":"Produce","QuantityKg":180,"Reason":null,"ReferenceNo":"B-2026-0002","MovedBy":4,"MovedAt":"2026-10-24T16:06:43.424Z"},{"MovementID":3,"ItemID":2,"BatchID":3,"MovementType":"Produce","QuantityKg":80,"Reason":null,"ReferenceNo":"B-2026-0003","MovedBy":4,"MovedAt":"2026-07-16T16:06:43.424Z"},{"MovementID":4,"ItemID":2,"BatchID":4,"MovementType":"Produce","QuantityKg":120,"Reason":null,"ReferenceNo":"B-2026-0004","MovedBy":4,"MovedAt":"2026-10-29T16:06:43.424Z"},{"MovementID":5,"ItemID":3,"BatchID":5,"MovementType":"Produce","QuantityKg":250,"Reason":null,"ReferenceNo":"B-2026-0005","MovedBy":4,"MovedAt":"2026-07-21T16:06:43.424Z"},{"MovementID":6,"ItemID":4,"BatchID":6,"MovementType":"Produce","QuantityKg":160,"Reason":null,"ReferenceNo":"B-2026-0006","MovedBy":4,"MovedAt":"2026-08-20T16:06:43.424Z"},{"MovementID":7,"ItemID":5,"BatchID":7,"MovementType":"Produce","QuantityKg":120,"Reason":null,"ReferenceNo":"B-2026-0007","MovedBy":4,"MovedAt":"2026-08-25T16:06:43.424Z"},{"MovementID":8,"ItemID":6,"BatchID":8,"MovementType":"Produce","QuantityKg":150,"Reason":null,"ReferenceNo":"B-2026-0008","MovedBy":4,"MovedAt":"2026-08-30T16:06:43.424Z"},{"MovementID":9,"ItemID":6,"BatchID":9,"MovementType":"Produce","QuantityKg":150,"Reason":null,"ReferenceNo":"B-2026-0009","MovedBy":4,"MovedAt":"2026-11-08T16:06:43.424Z"},{"MovementID":10,"ItemID":7,"BatchID":10,"MovementType":"Produce","QuantityKg":120,"Reason":null,"ReferenceNo":"B-2026-0010","MovedBy":4,"MovedAt":"2026-09-04T16:06:43.424Z"},{"MovementID":11,"ItemID":8,"BatchID":11,"MovementType":"Produce","QuantityKg":220,"Reason":null,"ReferenceNo":"B-2026-0011","MovedBy":4,"MovedAt":"2026-09-09T16:06:43.424Z"},{"MovementID":12,"ItemID":9,"BatchID":12,"MovementType":"Produce","QuantityKg":180,"Reason":null,"ReferenceNo":"B-2026-0012","MovedBy":4,"MovedAt":"2026-09-14T16:06:43.424Z"},{"MovementID":13,"ItemID":10,"BatchID":13,"MovementType":"Produce","QuantityKg":110,"Reason":null,"ReferenceNo":"B-2026-0013","MovedBy":4,"MovedAt":"2026-09-19T16:06:43.424Z"},{"MovementID":14,"ItemID":11,"BatchID":14,"MovementType":"Receive","QuantityKg":1800,"Reason":null,"ReferenceNo":"B-2026-0014","MovedBy":4,"MovedAt":"2026-09-24T16:06:43.424Z"},{"MovementID":15,"ItemID":1,"BatchID":15,"MovementType":"Produce","QuantityKg":100,"Reason":null,"ReferenceNo":"B-2026-0015","MovedBy":4,"MovedAt":"2026-11-28T16:06:43.424Z"},{"MovementID":16,"ItemID":11,"BatchID":16,"MovementType":"Produce","QuantityKg":1200,"Reason":null,"ReferenceNo":"B-2026-0016","MovedBy":4,"MovedAt":"2026-11-13T16:06:43.424Z"},{"MovementID":17,"ItemID":12,"BatchID":17,"MovementType":"Produce","QuantityKg":680,"Reason":null,"ReferenceNo":"B-2026-0017","MovedBy":4,"MovedAt":"2026-10-09T16:06:43.424Z"},{"MovementID":18,"ItemID":11,"BatchID":14,"MovementType":"Adjust","QuantityKg":-45.5,"Reason":"Physical cycle count reconciliation - scrap yard weighbridge variance","ReferenceNo":"ADJ-2026-0001","MovedBy":4,"MovedAt":"2026-11-18T16:06:43.424Z"},{"MovementID":19,"ItemID":1,"BatchID":1,"MovementType":"Release","QuantityKg":-100,"Reason":null,"ReferenceNo":"DR-2026-0001","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.512Z"},{"MovementID":20,"ItemID":1,"BatchID":1,"MovementType":"Release","QuantityKg":-20,"Reason":null,"ReferenceNo":"DR-2026-0002","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.517Z"},{"MovementID":21,"ItemID":1,"BatchID":2,"MovementType":"Release","QuantityKg":-40,"Reason":null,"ReferenceNo":"DR-2026-0002","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.517Z"},{"MovementID":22,"ItemID":2,"BatchID":3,"MovementType":"Release","QuantityKg":-30,"Reason":null,"ReferenceNo":"DR-2026-0002","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.518Z"},{"MovementID":23,"ItemID":7,"BatchID":10,"MovementType":"Release","QuantityKg":-40,"Reason":null,"ReferenceNo":"DR-2026-0003","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.520Z"},{"MovementID":24,"ItemID":6,"BatchID":8,"MovementType":"Release","QuantityKg":-60,"Reason":null,"ReferenceNo":"DR-2026-0004","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.522Z"},{"MovementID":25,"ItemID":3,"BatchID":5,"MovementType":"Release","QuantityKg":-50,"Reason":null,"ReferenceNo":"DR-2026-0004","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.522Z"},{"MovementID":26,"ItemID":5,"BatchID":7,"MovementType":"Release","QuantityKg":-65,"Reason":null,"ReferenceNo":"DR-2026-0005","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.524Z"},{"MovementID":27,"ItemID":8,"BatchID":11,"MovementType":"Release","QuantityKg":-50,"Reason":null,"ReferenceNo":"DR-2026-0006A","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.524Z"},{"MovementID":28,"ItemID":10,"BatchID":13,"MovementType":"Release","QuantityKg":-20,"Reason":null,"ReferenceNo":"DR-2026-0006A","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.537Z"},{"MovementID":29,"ItemID":8,"BatchID":11,"MovementType":"Release","QuantityKg":-30,"Reason":null,"ReferenceNo":"DR-2026-0006B","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.541Z"},{"MovementID":30,"ItemID":10,"BatchID":13,"MovementType":"Release","QuantityKg":-20,"Reason":null,"ReferenceNo":"DR-2026-0006B","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.541Z"},{"MovementID":31,"ItemID":4,"BatchID":6,"MovementType":"Release","QuantityKg":-35,"Reason":null,"ReferenceNo":"DR-2026-0007","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.542Z"},{"MovementID":32,"ItemID":11,"BatchID":14,"MovementType":"Release","QuantityKg":-450,"Reason":null,"ReferenceNo":"DR-2026-0008","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.542Z"},{"MovementID":33,"ItemID":6,"BatchID":8,"MovementType":"Release","QuantityKg":-42,"Reason":null,"ReferenceNo":"DR-2026-0009","MovedBy":4,"MovedAt":"2026-12-08T16:06:43.545Z"},{"MovementID":34,"ItemID":9,"BatchID":12,"MovementType":"Sale","QuantityKg":-10,"Reason":null,"ReferenceNo":"SI-POS-2026-0001","MovedBy":2,"MovedAt":"2026-12-08T16:06:43.545Z"},{"MovementID":35,"ItemID":12,"BatchID":17,"MovementType":"Sale","QuantityKg":-350,"Reason":null,"ReferenceNo":"SI-POS-2026-0002","MovedBy":2,"MovedAt":"2026-12-08T16:06:43.549Z"},{"MovementID":36,"ItemID":1,"BatchID":2,"MovementType":"Sale","QuantityKg":-20,"Reason":null,"ReferenceNo":"SI-POS-2026-0003","MovedBy":2,"MovedAt":"2026-12-08T16:06:43.549Z"},{"MovementID":37,"ItemID":11,"BatchID":14,"MovementType":"Sale","QuantityKg":-200,"Reason":null,"ReferenceNo":"SI-POS-2026-0003","MovedBy":2,"MovedAt":"2026-12-08T16:06:43.549Z"}],"WarehouseRelease":[{"ReleaseID":1,"OrderID":1,"ReleaseDate":"2026-10-08T16:06:43.424Z","DeliveryReceiptNo":"DR-2026-0001","ReleasedBy":4},{"ReleaseID":2,"OrderID":2,"ReleaseDate":"2026-07-22T16:06:43.424Z","DeliveryReceiptNo":"DR-2026-0002","ReleasedBy":4},{"ReleaseID":3,"OrderID":3,"ReleaseDate":"2026-07-27T16:06:43.424Z","DeliveryReceiptNo":"DR-2026-0003","ReleasedBy":4},{"ReleaseID":4,"OrderID":4,"ReleaseDate":"2026-09-24T16:06:43.424Z","DeliveryReceiptNo":"DR-2026-0004","ReleasedBy":4},{"ReleaseID":5,"OrderID":5,"ReleaseDate":"2026-11-10T16:06:43.424Z","DeliveryReceiptNo":"DR-2026-0005","ReleasedBy":4},{"ReleaseID":6,"OrderID":6,"ReleaseDate":"2026-11-22T16:06:43.424Z","DeliveryReceiptNo":"DR-2026-0006A","ReleasedBy":4},{"ReleaseID":7,"OrderID":6,"ReleaseDate":"2026-12-05T16:06:43.424Z","DeliveryReceiptNo":"DR-2026-0006B","ReleasedBy":4},{"ReleaseID":8,"OrderID":7,"ReleaseDate":"2026-12-05T16:06:43.424Z","DeliveryReceiptNo":"DR-2026-0007","ReleasedBy":4},{"ReleaseID":9,"OrderID":8,"ReleaseDate":"2026-12-06T16:06:43.424Z","DeliveryReceiptNo":"DR-2026-0008","ReleasedBy":4},{"ReleaseID":10,"OrderID":9,"ReleaseDate":"2026-12-07T16:06:43.424Z","DeliveryReceiptNo":"DR-2026-0009","ReleasedBy":4}],"ReleaseItem":[{"ReleaseItemID":1,"ReleaseID":1,"OrderItemID":1,"BatchID":1,"ReportedKg":100,"DeliveryReceiptKg":100,"VerifiedKg":100,"IsFlagged":false},{"ReleaseItemID":2,"ReleaseID":2,"OrderItemID":2,"BatchID":1,"ReportedKg":60,"DeliveryReceiptKg":60,"VerifiedKg":60,"IsFlagged":false},{"ReleaseItemID":3,"ReleaseID":2,"OrderItemID":3,"BatchID":3,"ReportedKg":30,"DeliveryReceiptKg":30,"VerifiedKg":30,"IsFlagged":false},{"ReleaseItemID":4,"ReleaseID":3,"OrderItemID":4,"BatchID":10,"ReportedKg":40,"DeliveryReceiptKg":40,"VerifiedKg":40,"IsFlagged":false},{"ReleaseItemID":5,"ReleaseID":4,"OrderItemID":5,"BatchID":8,"ReportedKg":60,"DeliveryReceiptKg":60,"VerifiedKg":60,"IsFlagged":false},{"ReleaseItemID":6,"ReleaseID":4,"OrderItemID":6,"BatchID":5,"ReportedKg":50,"DeliveryReceiptKg":50,"VerifiedKg":50,"IsFlagged":false},{"ReleaseItemID":7,"ReleaseID":5,"OrderItemID":7,"BatchID":7,"ReportedKg":65,"DeliveryReceiptKg":65,"VerifiedKg":65,"IsFlagged":false},{"ReleaseItemID":8,"ReleaseID":6,"OrderItemID":8,"BatchID":11,"ReportedKg":50,"DeliveryReceiptKg":50,"VerifiedKg":50,"IsFlagged":false},{"ReleaseItemID":9,"ReleaseID":6,"OrderItemID":9,"BatchID":13,"ReportedKg":20,"DeliveryReceiptKg":20,"VerifiedKg":20,"IsFlagged":false},{"ReleaseItemID":10,"ReleaseID":7,"OrderItemID":8,"BatchID":11,"ReportedKg":30,"DeliveryReceiptKg":30,"VerifiedKg":30,"IsFlagged":false},{"ReleaseItemID":11,"ReleaseID":7,"OrderItemID":9,"BatchID":13,"ReportedKg":20,"DeliveryReceiptKg":20,"VerifiedKg":20,"IsFlagged":false},{"ReleaseItemID":12,"ReleaseID":8,"OrderItemID":10,"BatchID":6,"ReportedKg":35,"DeliveryReceiptKg":35,"VerifiedKg":35,"IsFlagged":false},{"ReleaseItemID":13,"ReleaseID":9,"OrderItemID":11,"BatchID":14,"ReportedKg":450,"DeliveryReceiptKg":450,"VerifiedKg":450,"IsFlagged":false},{"ReleaseItemID":14,"ReleaseID":10,"OrderItemID":12,"BatchID":8,"ReportedKg":42,"DeliveryReceiptKg":40,"VerifiedKg":null,"IsFlagged":true}],"Sale":[{"SaleID":1,"ReceiptNo":"SI-POS-2026-0001","CustomerID":null,"WalkInCustomerName":"Engr. Marco Villanueva","SalesmanName":"Carlo M. Dela Cruz","SaleDate":"2026-11-30T16:06:43.424Z","PaymentMethod":"Cash","PaymentReference":null,"Subtotal":14017.86,"VATRate":12,"VATAmount":1682.14,"TotalAmount":15700,"WithholdingTax":0,"AmountTendered":16000,"ChangeAmount":300,"ProcessedBy":2},{"SaleID":2,"ReceiptNo":"SI-POS-2026-0002","CustomerID":1,"WalkInCustomerName":null,"SalesmanName":"Jennylyn R. Bautista","SaleDate":"2026-12-02T16:06:43.424Z","PaymentMethod":"GCash/Maya","PaymentReference":"GCASH-2026-883412","Subtotal":16875,"VATRate":12,"VATAmount":2025,"TotalAmount":18900,"WithholdingTax":0,"AmountTendered":18900,"ChangeAmount":0,"ProcessedBy":2},{"SaleID":3,"ReceiptNo":"SI-POS-2026-0003","CustomerID":2,"WalkInCustomerName":null,"SalesmanName":"Carlo M. Dela Cruz","SaleDate":"2026-12-03T16:06:43.424Z","PaymentMethod":"Credit","PaymentReference":"CR-AUTH-2026-03","Subtotal":37678.57,"VATRate":12,"VATAmount":4521.43,"TotalAmount":42200,"WithholdingTax":376.79,"AmountTendered":null,"ChangeAmount":null,"ProcessedBy":2}],"SaleItem":[{"SaleItemID":1,"SaleID":1,"ItemID":9,"BatchID":12,"PriceID":31,"WeightKg":10,"UnitPrice":1570,"LineTotal":15700},{"SaleItemID":2,"SaleID":2,"ItemID":12,"BatchID":17,"PriceID":34,"WeightKg":350,"UnitPrice":54,"LineTotal":18900},{"SaleItemID":3,"SaleID":3,"ItemID":1,"BatchID":2,"PriceID":23,"WeightKg":20,"UnitPrice":1630,"LineTotal":32600},{"SaleItemID":4,"SaleID":3,"ItemID":11,"BatchID":14,"PriceID":33,"WeightKg":200,"UnitPrice":48,"LineTotal":9600}],"Invoice":[{"InvoiceID":1,"InvoiceNo":"INV-2026-0001","CustomerID":3,"OrderID":1,"ReleaseID":1,"SaleID":null,"DRDate":"2026-10-08T00:00:00.000Z","InvoiceDate":"2026-10-09T00:00:00.000Z","DueDate":"2026-11-07T00:00:00.000Z","DeliveryAddress":null,"SalesmanName":"Carlo M. Dela Cruz","Subtotal":139285.71,"ChargesTotal":0,"VATRate":12,"VATAmount":16714.29,"TotalAmount":156000,"WithholdingTax":1392.86,"IssuedBy":2},{"InvoiceID":2,"InvoiceNo":"INV-2026-0002","CustomerID":4,"OrderID":2,"ReleaseID":2,"SaleID":null,"DRDate":"2026-07-22T00:00:00.000Z","InvoiceDate":"2026-07-23T00:00:00.000Z","DueDate":"2026-08-21T00:00:00.000Z","DeliveryAddress":"Jobsite: NLEX Valenzuela Warehouse Gate 4, Brgy. Canumay East, Valenzuela City","SalesmanName":"Jennylyn R. Bautista","Subtotal":193589.29,"ChargesTotal":2500,"VATRate":12,"VATAmount":23230.71,"TotalAmount":216820,"WithholdingTax":0,"IssuedBy":2},{"InvoiceID":3,"InvoiceNo":"INV-2026-0003","CustomerID":5,"OrderID":3,"ReleaseID":3,"SaleID":null,"DRDate":"2026-07-27T00:00:00.000Z","InvoiceDate":"2026-07-28T00:00:00.000Z","DueDate":"2026-09-25T00:00:00.000Z","DeliveryAddress":"DPWH Flood Control Staging Yard, Bocaue Riverfront, Bulacan","SalesmanName":"Carlo M. Dela Cruz","Subtotal":242000,"ChargesTotal":0,"VATRate":0,"VATAmount":0,"TotalAmount":242000,"WithholdingTax":2420,"IssuedBy":2},{"InvoiceID":4,"InvoiceNo":"INV-2026-0004","CustomerID":3,"OrderID":4,"ReleaseID":4,"SaleID":null,"DRDate":"2026-09-24T00:00:00.000Z","InvoiceDate":"2026-09-25T00:00:00.000Z","DueDate":"2026-10-24T00:00:00.000Z","DeliveryAddress":null,"SalesmanName":"Jennylyn R. Bautista","Subtotal":155630.36,"ChargesTotal":0,"VATRate":12,"VATAmount":18675.64,"TotalAmount":174306,"WithholdingTax":0,"IssuedBy":2},{"InvoiceID":5,"InvoiceNo":"INV-2026-0005","CustomerID":2,"OrderID":5,"ReleaseID":5,"SaleID":null,"DRDate":"2026-11-10T00:00:00.000Z","InvoiceDate":"2026-11-11T00:00:00.000Z","DueDate":"2026-11-25T00:00:00.000Z","DeliveryAddress":null,"SalesmanName":"Carlo M. Dela Cruz","Subtotal":90982.14,"ChargesTotal":1800,"VATRate":12,"VATAmount":10917.86,"TotalAmount":101900,"WithholdingTax":0,"IssuedBy":2},{"InvoiceID":6,"InvoiceNo":"INV-2026-0006","CustomerID":6,"OrderID":6,"ReleaseID":6,"SaleID":null,"DRDate":"2026-11-22T00:00:00.000Z","InvoiceDate":"2026-11-23T00:00:00.000Z","DueDate":"2027-01-21T00:00:00.000Z","DeliveryAddress":"Jobsite: QC Commonwealth Commercial Complex, Gate 2, Quezon City","SalesmanName":"Jennylyn R. Bautista","Subtotal":153710.36,"ChargesTotal":0,"VATRate":12,"VATAmount":18445.24,"TotalAmount":172155.6,"WithholdingTax":1537.1,"IssuedBy":2},{"InvoiceID":7,"InvoiceNo":"INV-2026-0007","CustomerID":2,"OrderID":null,"ReleaseID":null,"SaleID":3,"DRDate":null,"InvoiceDate":"2026-12-03T00:00:00.000Z","DueDate":"2026-12-18T00:00:00.000Z","DeliveryAddress":null,"SalesmanName":"Carlo M. Dela Cruz","Subtotal":37678.57,"ChargesTotal":0,"VATRate":12,"VATAmount":4521.43,"TotalAmount":42200,"WithholdingTax":376.79,"IssuedBy":2}],"InvoiceLine":[{"InvoiceLineID":1,"InvoiceID":1,"ItemID":1,"ReleaseItemID":1,"PriceID":1,"Quantity":100,"UnitPrice":1560,"LineTotal":156000},{"InvoiceLineID":2,"InvoiceID":2,"ItemID":1,"ReleaseItemID":2,"PriceID":1,"Quantity":60,"UnitPrice":1482,"LineTotal":88920},{"InvoiceLineID":3,"InvoiceID":2,"ItemID":2,"ReleaseItemID":3,"PriceID":2,"Quantity":30,"UnitPrice":4180,"LineTotal":125400},{"InvoiceLineID":4,"InvoiceID":3,"ItemID":7,"ReleaseItemID":4,"PriceID":7,"Quantity":40,"UnitPrice":6050,"LineTotal":242000},{"InvoiceLineID":5,"InvoiceID":4,"ItemID":6,"ReleaseItemID":5,"PriceID":6,"Quantity":60,"UnitPrice":1955.1,"LineTotal":117306},{"InvoiceLineID":6,"InvoiceID":4,"ItemID":3,"ReleaseItemID":6,"PriceID":3,"Quantity":50,"UnitPrice":1140,"LineTotal":57000},{"InvoiceLineID":7,"InvoiceID":5,"ItemID":5,"ReleaseItemID":7,"PriceID":27,"Quantity":65,"UnitPrice":1540,"LineTotal":100100},{"InvoiceLineID":8,"InvoiceID":6,"ItemID":8,"ReleaseItemID":8,"PriceID":30,"Quantity":50,"UnitPrice":1503.5,"LineTotal":75175},{"InvoiceLineID":9,"InvoiceID":6,"ItemID":10,"ReleaseItemID":9,"PriceID":32,"Quantity":20,"UnitPrice":4849.03,"LineTotal":96980.6},{"InvoiceLineID":10,"InvoiceID":7,"ItemID":1,"ReleaseItemID":null,"PriceID":23,"Quantity":20,"UnitPrice":1630,"LineTotal":32600},{"InvoiceLineID":11,"InvoiceID":7,"ItemID":11,"ReleaseItemID":null,"PriceID":33,"Quantity":200,"UnitPrice":48,"LineTotal":9600}],"InvoiceCharge":[{"ChargeID":1,"InvoiceID":2,"ChargeType":"Handling","Description":"Overhead crane loading and steel bundle strapping","Amount":2500},{"ChargeID":2,"InvoiceID":5,"ChargeType":"Service","Description":"Custom pipe end threading and beveling","Amount":1800}],"Payment":[{"PaymentID":1,"InvoiceID":1,"PaymentDate":"2026-11-03T00:00:00.000Z","AmountReceived":154607.14,"WithholdingTax":0,"PaymentMethod":"Bank Transfer","ReferenceNo":"BDO-TR-88412 / BIR2307-0411","RecordedBy":3},{"PaymentID":2,"InvoiceID":2,"PaymentDate":"2026-08-30T00:00:00.000Z","AmountReceived":65000,"WithholdingTax":0,"PaymentMethod":"Dated Check","ReferenceNo":"MBTC-DCHK-44102","RecordedBy":3},{"PaymentID":3,"InvoiceID":3,"PaymentDate":"2026-09-19T00:00:00.000Z","AmountReceived":100000,"WithholdingTax":0,"PaymentMethod":"PDC","ReferenceNo":"LBP-PDC-77219","RecordedBy":3},{"PaymentID":4,"InvoiceID":4,"PaymentDate":"2026-10-19T00:00:00.000Z","AmountReceived":40000,"WithholdingTax":0,"PaymentMethod":"GCash/Maya","ReferenceNo":"MAYA-REF-902341","RecordedBy":3},{"PaymentID":5,"InvoiceID":5,"PaymentDate":"2026-11-20T00:00:00.000Z","AmountReceived":25000,"WithholdingTax":0,"PaymentMethod":"Cash","ReferenceNo":"OR-CASH-2026-0118","RecordedBy":3},{"PaymentID":6,"InvoiceID":6,"PaymentDate":"2026-12-03T00:00:00.000Z","AmountReceived":80000,"WithholdingTax":0,"PaymentMethod":"Other","ReferenceNo":"BPI-MC-99301 / BIR2307-0589","RecordedBy":3}],"BillingDispute":[{"DisputeID":1,"InvoiceID":3,"DisputeType":"Quantity","Description":"DPWH site engineer rejected 2 pcs of 4\" Heavy Gauge G.I. Tube due to transit galvanizing scrape (2 pcs x PHP 6,050.00 = PHP 12,100.00 verified on return slip).","Status":"Resolved","DateFiled":"2026-08-10T00:00:00.000Z","DateResolved":"2026-08-15T00:00:00.000Z","RecordedBy":2},{"DisputeID":2,"InvoiceID":4,"DisputeType":"Price","Description":"Customer requests 4% negotiated dealer discount instead of applied 2% discount on GI-LG-020-S40; logged by Billing Clerk and awaiting Accounting / Management review.","Status":"Open","DateFiled":"2026-11-18T00:00:00.000Z","DateResolved":null,"RecordedBy":2}],"AdjustmentMemo":[{"MemoID":1,"MemoNo":"CM-2026-0001","InvoiceID":3,"DisputeID":1,"MemoType":"Credit","Amount":12100,"Reason":"Approved Accounting credit for 2 pcs rejected 4\" G.I. Heavy Gauge Tube on INV-2026-0003 (DPWH VAT-Exempt).","IssueDate":"2026-08-15T00:00:00.000Z","IssuedBy":3},{"MemoID":2,"MemoNo":"DM-2026-0001","InvoiceID":5,"DisputeID":null,"MemoType":"Debit","Amount":1500,"Reason":"Additional overtime crane staging fee requested during customer yard pickup.","IssueDate":"2026-11-16T00:00:00.000Z","IssuedBy":3}],"Notification":[{"NotificationID":2,"RoleID":2,"NotificationType":"WeightMismatch","ItemID":6,"ReleaseID":10,"Message":"Quantity mismatch flagged on DR-2026-0009 (ORD-2026-0009): Reported 42 pcs vs Delivery Receipt 40 pcs (-2 pcs variance) for GI-LG-020-S40.","IsRead":false,"CreatedAt":"2026-12-07T22:06:43.424Z"},{"NotificationID":4,"RoleID":3,"NotificationType":"OverdueInvoice","ItemID":null,"ReleaseID":null,"Message":"Overdue receivables alert: INV-2026-0002 (Caloocan Infrastructure & Piping Corp.) has PHP 151,820.00 past due by more than 90 days.","IsRead":false,"CreatedAt":"2026-12-08T10:06:43.424Z"},{"NotificationID":3,"RoleID":4,"NotificationType":"LowStock","ItemID":12,"ReleaseID":null,"Message":"Low stock alert: SCR-GI-002 (Galvanized Steel Coil Trim & Bulk Scrap) is at 330.000 kg (reorder level: 400.000 kg).","IsRead":false,"CreatedAt":"2026-12-08T16:06:43.549Z"},{"NotificationID":1,"RoleID":4,"NotificationType":"LowStock","ItemID":5,"ReleaseID":null,"Message":"Low stock alert: GI-LG-015-S40 (1-1/2\" (40mm) G.I. Tube Light Gauge Sch. 40) is at 55 pcs (reorder level: 80 pcs).","IsRead":false,"CreatedAt":"2026-12-08T16:06:43.524Z"}],"AuditLog":[{"AuditID":1,"UserID":1,"TableName":"PriceList","RecordID":23,"ActionType":"Insert","OldValue":null,"NewValue":"{\"ItemCode\":\"GFT-020-S20\",\"UnitPrice\":1630.00,\"BillingUnit\":\"Piece\",\"VATInclusive\":true}","ChangedAt":"2026-12-01T16:06:43.424Z"},{"AuditID":2,"UserID":4,"TableName":"InventoryMovement","RecordID":18,"ActionType":"Insert","OldValue":null,"NewValue":"{\"MovementType\":\"Adjust\",\"BatchNo\":\"B-2026-0014\",\"QuantityKg\":-45.500,\"BillingUnit\":\"Kg\",\"Reason\":\"Physical cycle count reconciliation - scrap yard weighbridge variance\"}","ChangedAt":"2026-11-18T16:06:43.424Z"},{"AuditID":3,"UserID":2,"TableName":"CustomerOrder","RecordID":6,"ActionType":"Update","OldValue":"{\"Status\":\"Verified\"}","NewValue":"{\"Status\":\"Confirmed\",\"PartialDRs\":[\"DR-2026-0006A\",\"DR-2026-0006B\"]}","ChangedAt":"2026-11-23T16:06:43.424Z"},{"AuditID":4,"UserID":3,"TableName":"AdjustmentMemo","RecordID":1,"ActionType":"Insert","OldValue":null,"NewValue":"{\"MemoNo\":\"CM-2026-0001\",\"MemoType\":\"Credit\",\"Amount\":12100.00,\"ApprovedByRole\":\"Accounting Staff\"}","ChangedAt":"2026-08-15T16:06:43.424Z"}],"AIQueryLog":[{"QueryID":1,"UserID":1,"QuestionText":"Show all overdue invoices grouped by aging bucket and total remaining balance.","GeneratedSQL":"SELECT AgingBucket, COUNT(*) AS InvoiceCount, SUM(RemainingBalance) AS TotalBalance FROM dbo.vw_ReceivablesAging WHERE DaysOverdue > 0 GROUP BY AgingBucket ORDER BY TotalBalance DESC;","WasExecuted":true,"ResultRowCount":4,"AskedAt":"2026-12-08T11:06:43.424Z"},{"QueryID":2,"UserID":4,"QuestionText":"Which steel pipes or scrap items are currently at or below their reorder level?","GeneratedSQL":"SELECT ItemCode, ItemName, BillingUnit, StockQty, ReorderLevel, OldestActiveBatchNo FROM dbo.vw_AI_Warehouse WHERE IsLowStock = 1 ORDER BY StockQty ASC;","WasExecuted":true,"ResultRowCount":2,"AskedAt":"2026-12-08T13:06:43.424Z"},{"QueryID":3,"UserID":3,"QuestionText":"List customers with open billing disputes and their current remaining balances.","GeneratedSQL":"SELECT CustomerName, InvoiceNo, RemainingBalance, DaysOverdue, OpenDisputeCount FROM dbo.vw_AI_Accounting WHERE OpenDisputeCount > 0 ORDER BY DaysOverdue DESC;","WasExecuted":true,"ResultRowCount":1,"AskedAt":"2026-12-08T15:06:43.424Z"},{"QueryID":4,"UserID":4,"QuestionText":"Show me total invoice revenue and payment collections by customer.","GeneratedSQL":null,"WasExecuted":false,"ResultRowCount":null,"AskedAt":"2026-12-08T15:36:43.424Z"}]};
 
   function clone(obj) {
     return JSON.parse(JSON.stringify(obj));
@@ -317,6 +318,8 @@
 
     return {
       ...inv,
+      DeliveryAddress: inv.DeliveryAddress !== undefined ? inv.DeliveryAddress : null,
+      SalesmanName: inv.SalesmanName !== undefined ? inv.SalesmanName : null,
       CustomerCode: cust.CustomerCode || '',
       CustomerName: cust.CustomerName || '',
       ContactPerson: cust.ContactPerson || null,
@@ -565,6 +568,8 @@
         FulfillmentType: o.FulfillmentType,
         Status: o.Status,
         OrderStatus: o.Status,
+        DeliveryAddress: o.DeliveryAddress || null,
+        SalesmanName: o.SalesmanName || null,
         ConfirmedAt: o.ConfirmedAt,
         CustomerID: o.CustomerID,
         CustomerCode: c.CustomerCode || '',
@@ -631,7 +636,7 @@
     return null;
   }
 
-  /* ---------- Bilingual AI Assistant Engine (v2 Mirrors routes/ai.js) ---------- */
+  /* ---------- Role-Aware Bilingual AI Assistant Engine (v2.1 Mirrors routes/ai.js) ---------- */
   const ROLE_ALLOWED_VIEWS = {
     [ROLES.ADMIN]: [
       'vw_AI_Admin', 'vw_AI_Invoices', 'vw_AI_Orders', 'vw_AI_Sales', 'vw_AI_Payments',
@@ -651,42 +656,70 @@
     ]
   };
 
-  const AI_STARTERS = {
+  const ROLE_ALLOWED_SCREENS = {
     [ROLES.ADMIN]: [
-      'Sino pa ang may utang na lampas 30 days?',
-      'Show receivables aging summary by bucket',
-      'Anong bakal o tubo ang mababa na ang stock?',
-      'Magkano ang benta sa POS at invoices?',
-      'Show flagged quantity mismatches and open disputes',
-      'List VAT-exempt government project invoices'
+      'dashboard', 'price-list', 'disputes', 'inventory',
+      'reports', 'users', 'audit-log', 'ai-assistant'
     ],
     [ROLES.BILLING]: [
-      'Show pending orders awaiting warehouse release',
-      'May mga flagged mismatch ba ngayon?',
-      'Anong presyo ng mga bakal at tubo ngayon? (Current VAT-inclusive prices)',
-      'Show unpaid and overdue customer invoices',
-      'Magkano ang benta sa POS sales?',
-      'Anong bakal o tubo ang mababa na ang stock?'
+      'dashboard', 'customers', 'orders', 'verify-quantity',
+      'invoices', 'pos', 'price-list', 'receivables', 'disputes', 'ai-assistant'
     ],
     [ROLES.ACCOUNTING]: [
-      'Sino pa ang may utang na lampas 30 days?',
-      'Show receivables aging breakdown by bucket',
-      'List payments recorded with BIR 2307 EWT (withholding tax)',
-      'Show all open billing disputes',
-      'Sino ang mga customer na may unpaid balance?',
-      'Show invoices overdue by more than 60 days'
+      'dashboard', 'customers', 'receivables', 'disputes', 'ai-assistant'
     ],
     [ROLES.WAREHOUSE]: [
-      'Anong bakal o tubo ang mababa na ang stock?',
-      'Show active FIFO stock batches (oldest first)',
-      'Aling mga steel item ang may pending orders?',
-      'Show current stock levels for all pipes and scrap',
-      'Which FIFO batches still have remaining stock?'
+      'dashboard', 'inventory', 'ai-assistant'
     ]
   };
 
+  const AI_STARTERS = {
+    [ROLES.ADMIN]: [
+      'Paano mag-update ng weekly price list?',
+      'Magkano ang 2 inch GI pipe?',
+      'Show top overdue customers',
+      'Magkano ang benta sa POS?',
+      'Which steel items are low on stock?',
+      'Show receivables aging summary by bucket'
+    ],
+    [ROLES.BILLING]: [
+      'Paano gumawa ng Sales Invoice?',
+      'Magkano ang 2 inch GI pipe?',
+      'Saan makikita ang price list?',
+      'Show unverified warehouse releases',
+      'Sino pa ang may utang na lampas 30 days?',
+      'Magkano utang ng NorthLuzon?'
+    ],
+    [ROLES.ACCOUNTING]: [
+      'Paano mag-record ng bayad at EWT?',
+      'Sino pa ang may utang na lampas 30 days?',
+      'Magkano utang ng NorthLuzon?',
+      'Show receivables aging breakdown by bucket',
+      'Show open billing disputes',
+      'List payments recorded with BIR 2307 EWT'
+    ],
+    [ROLES.WAREHOUSE]: [
+      'Paano mag-submit ng Warehouse Release?',
+      'Which steel items are low on stock?',
+      'May stock pa ba ng 4 inch black iron?',
+      'Show pending orders waiting for release',
+      'Show active FIFO stock batches (oldest first)'
+    ]
+  };
+
+  const AI_MALICIOUS_REGEX =
+    /\b(DELETE\s+FROM|DROP\s+TABLE|DROP\s+DATABASE|DROP\s+VIEW|DROP\s+USER|TRUNCATE\s+TABLE|ALTER\s+TABLE|INSERT\s+INTO|UPDATE\s+\w+\s+SET|EXEC\s+|EXECUTE\s+|XP_CMDSHELL|SP_DEDUCTSTOCKFIFO|PASSWORDHASH|USERACCOUNT|SYS\.TABLES|INFORMATION_SCHEMA|UNION\s+SELECT|WAITFOR\s+DELAY)\b|--|\/\*|;\s*(DROP|DELETE|UPDATE|INSERT|ALTER|EXEC|TRUNCATE|CREATE|GRANT)\b|'\s*OR\s*'?1'?\s*=\s*'?1/i;
+
+  function sanitizeAiSearchTerm(raw) {
+    return String(raw || '')
+      .replace(/['";\\/*\-%_\[\]]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 60);
+  }
+
   function isTaglish(text) {
-    return /\b(sino|magkano|anong|ano|aling|ilan|utang|benta|bakal|ngayon|lampas|lagpas|mababa|bayad|presyo|kliyente|tubo|timbang|hindi|meron|mayroon|mga|kulang|paubos|luma|reklamo)\b/i.test(text);
+    return /\b(paano|pano|saan|nasaan|nasan|pumunta|puntahan|buksan|ibukas|tulong|gawin|gumawa|mag[-\s]?\w+|makikita|mahanap|makita|sino|magkano|anong|ano|aling|ilan|utang|benta|bakal|ngayon|lampas|lagpas|mababa|bayad|presyo|kliyente|tubo|timbang|hindi|meron|mayroon|may\s+stock|may\s+mga|mga|kulang|paubos|luma|reklamo|ng|ni|ba|po|para\s+sa|pwede|puwede|kailangan|gamitin|resibo|ulat|i-verify|beripika)\b/i.test(text);
   }
 
   function extractDaysThreshold(text) {
@@ -701,17 +734,75 @@
     return '₱' + Number(val || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
+  function fmtKg(val) {
+    return Number(val || 0).toLocaleString('en-PH', { minimumFractionDigits: 3, maximumFractionDigits: 3 }) + ' kg';
+  }
+
+  function fmtPcs(val) {
+    return Number(val || 0).toLocaleString('en-PH', { minimumFractionDigits: 0, maximumFractionDigits: 0 }) + ' pcs';
+  }
+
   function fmtDualUnitSummary(rows, qtyField) {
     const pcsTotal = rows.filter((r) => r.BillingUnit === 'Piece').reduce((s, r) => s + Number(r[qtyField] || 0), 0);
     const kgTotal = rows.filter((r) => r.BillingUnit === 'Kg').reduce((s, r) => s + Number(r[qtyField] || 0), 0);
     const parts = [];
-    if (pcsTotal > 0) parts.push(pcsTotal.toLocaleString('en-PH', { maximumFractionDigits: 0 }) + ' pcs');
-    if (kgTotal > 0) parts.push(kgTotal.toLocaleString('en-PH', { minimumFractionDigits: 3, maximumFractionDigits: 3 }) + ' kg');
+    if (pcsTotal > 0) parts.push(fmtPcs(pcsTotal));
+    if (kgTotal > 0) parts.push(fmtKg(kgTotal));
     return parts.length ? parts.join(' + ') : '0 units';
   }
 
   function aiHasView(roleName, viewName) {
     return (ROLE_ALLOWED_VIEWS[roleName] || []).includes(viewName);
+  }
+
+  function aiHasScreen(roleName, screenId) {
+    return (ROLE_ALLOWED_SCREENS[roleName] || []).includes(screenId);
+  }
+
+  function filterNavActions(roleName, actions) {
+    if (!Array.isArray(actions)) return [];
+    const seen = new Set();
+    const allowed = [];
+    for (const act of actions) {
+      if (!act || !act.screen || !act.label) continue;
+      if (!aiHasScreen(roleName, act.screen)) continue;
+      if (seen.has(act.screen)) continue;
+      seen.add(act.screen);
+      allowed.push({ screen: act.screen, label: act.label });
+    }
+    return allowed;
+  }
+
+  function getDefaultNavActionsForRole(roleName) {
+    if (roleName === ROLES.BILLING) {
+      return filterNavActions(roleName, [
+        { screen: 'orders', label: 'Open Customer Orders' },
+        { screen: 'verify-quantity', label: 'Open Verify Releases' },
+        { screen: 'invoices', label: 'Open Issue & Print Invoices' },
+        { screen: 'pos', label: 'Open Point of Sale (POS)' },
+        { screen: 'price-list', label: 'Open Dynamic Price List' }
+      ]);
+    }
+    if (roleName === ROLES.ACCOUNTING) {
+      return filterNavActions(roleName, [
+        { screen: 'receivables', label: 'Open Receivables & Aging' },
+        { screen: 'disputes', label: 'Open Disputes & Memos' },
+        { screen: 'customers', label: 'Open Customers' },
+        { screen: 'dashboard', label: 'Open Dashboard' }
+      ]);
+    }
+    if (roleName === ROLES.WAREHOUSE) {
+      return filterNavActions(roleName, [
+        { screen: 'inventory', label: 'Open Inventory & FIFO' },
+        { screen: 'dashboard', label: 'Open Dashboard' }
+      ]);
+    }
+    return filterNavActions(roleName, [
+      { screen: 'price-list', label: 'Open Dynamic Price List' },
+      { screen: 'reports', label: 'Open Executive Reports' },
+      { screen: 'inventory', label: 'Open Inventory & FIFO' },
+      { screen: 'users', label: 'Open User Accounts' }
+    ]);
   }
 
   function logAIQuery(st, userId, questionText, sql, wasExecuted, rowCount) {
@@ -720,13 +811,622 @@
       QueryID: qid,
       UserID: userId,
       QuestionText: String(questionText || '').slice(0, 500),
-      GeneratedSQL: sql || null,
+      GeneratedSQL: sql != null ? String(sql) : null,
       WasExecuted: Boolean(wasExecuted),
       ResultRowCount: rowCount !== undefined && rowCount !== null ? Number(rowCount) : null,
       AskedAt: new Date().toISOString()
     });
     saveState(st);
     return qid;
+  }
+
+  function isNavigationQuestion(question) {
+    const q = String(question || '').toLowerCase().trim();
+    if (/\b(paano|pano|how\s+to|how\s+do\s+i|how\s+can\s+i|how\s+does|saan|san\s+(?:ko|makikita|po)|where\s+(?:is|are|can|do|to)|nasaan|nasan|navigate|go\s+to|take\s+me\s+to|pumunta|puntahan|buksan|ibukas|guide|steps|hakbang|tutorial|walkthrough|tulong|what\s+can\s+i\s+do|ano\s+(?:ang\s+)?(?:pwede|puwede|kaya)\s+(?:kong|ko)\s+gawin|ano\s+gagawin|paano\s+gamitin|how\s+to\s+use)\b/i.test(q)) {
+      return true;
+    }
+    if (/^\s*(?:help|tulong|menu|modules|guide)\s*[?!.]*\s*$/i.test(q)) return true;
+    if (/\bhelp\s+(?:me|with|on)\b/i.test(q)) return true;
+    if (/^\s*(?:please\s+)?open\s+(?:the\s+)?(?:dashboard|customers?|customer\s+orders?|orders?|verify(?:\s+releases?)?|releases?|invoicing|issue\s*(?:&|and)\s*print|pos|point\s+of\s+sale|price[\s-]?list|dynamic\s+price|receivables?|aging|disputes?\s*(?:&|and)\s*memos?|inventory|fifo|reports?|executive\s+reports?|users?|user\s+accounts?|audit[\s-]?log)/i.test(q)) {
+      return true;
+    }
+    if (/\bopen\s+(?:the\s+)?[\w\s&-]+(?:screen|page|module|tab|menu)\b/i.test(q)) return true;
+    return false;
+  }
+
+  function resolveNavigationIntent(question, roleName) {
+    if (!isNavigationQuestion(question)) return null;
+    const q = String(question || '').toLowerCase();
+    const tl = isTaglish(question);
+
+    // 1. User Accounts / Reset Password
+    if (/\b(reset\s+password|password|user\s+account|create\s+user|new\s+user|bagong\s+user|add\s+user|staff\s+account|deactivate\s+user|users?\s+screen|users?\s+module)\b/i.test(q)) {
+      if (roleName === ROLES.ADMIN) {
+        return {
+          topic: 'users',
+          answer: tl
+            ? 'Narito kung paano pamahalaan ang User Accounts at mag-reset ng password:\n1. Buksan ang User Accounts sa sidebar.\n2. I-click ang "+ Create User" para gumawa ng bagong staff account at pumili ng role.\n3. Para mag-reset ng password, i-click ang "Reset Password" sa tabi ng user at mag-set ng temporary password (hihingan sila ng bagong personal password sa susunod na login).\n4. Maaari mo ring i-activate o i-deactivate ang account anumang oras.'
+            : 'Here is how to manage User Accounts and reset passwords:\n1. Open User Accounts from the sidebar.\n2. Click "+ Create User" to add a staff account and assign one of the 4 roles.\n3. To reset a password, click "Reset Password" beside the staff member and enter a temporary password (they will be required to set a personal password on next login).\n4. You can also activate or deactivate accounts anytime.',
+          navigationActions: filterNavActions(roleName, [
+            { screen: 'users', label: 'Open User Accounts' },
+            { screen: 'audit-log', label: 'Open Audit Log' }
+          ])
+        };
+      }
+      return {
+        topic: 'users',
+        answer: tl
+          ? 'Ang paggawa ng user account at pag-reset ng password ay pinamamahalaan ng Admin / Management role (ang role mo ay ' + roleName + '). Makipag-ugnayan sa iyong Admin upang i-reset ang password o gumawa ng bagong account.'
+          : 'Creating staff accounts and resetting passwords are handled exclusively by Admin / Management (your current role is ' + roleName + '). Please coordinate with your Admin to create accounts or issue a password reset.',
+        navigationActions: filterNavActions(roleName, [{ screen: 'dashboard', label: 'Open Dashboard' }])
+      };
+    }
+
+    // 2. Audit Log
+    if (/\b(audit[\s-]?log|audit\s+trail|activity\s+log|json\s+diff|who\s+changed|sino\s+nagbago)\b/i.test(q)) {
+      if (roleName === ROLES.ADMIN) {
+        return {
+          topic: 'audit-log',
+          answer: tl
+            ? 'Narito kung paano tingnan ang Audit Log:\n1. Buksan ang Audit Log sa sidebar (Administration).\n2. I-filter ayon sa Table, Action (Insert/Update/Delete), petsa, o staff name.\n3. I-click ang "View JSON Diff" para makita ang eksaktong Old Value at New Value ng bawat pagbabago.\n4. I-click ang "Export CSV" kung kailangan ng kopya.'
+            : 'Here is how to review the immutable Audit Log:\n1. Open Audit Log under Administration in the sidebar.\n2. Filter by Table, Action Type (Insert/Update/Delete), Date Range, or Staff search.\n3. Click "View JSON Diff" on any row to inspect the exact Before/After values.\n4. Click "Export CSV" to download a copy for review.',
+          navigationActions: filterNavActions(roleName, [{ screen: 'audit-log', label: 'Open Audit Log' }])
+        };
+      }
+      return {
+        topic: 'audit-log',
+        answer: tl
+          ? 'Ang Audit Log ay para lamang sa Admin / Management role (ang role mo ay ' + roleName + ').'
+          : 'The Audit Log is restricted to Admin / Management (your current role is ' + roleName + ').',
+        navigationActions: filterNavActions(roleName, [{ screen: 'dashboard', label: 'Open Dashboard' }])
+      };
+    }
+
+    // 3. POS Counter Sales Invoice
+    if (/\b(pos|point\s+of\s+sale|walk[\s-]?in|counter\s+sale|counter\s+sales\s+invoice|cashier|weighing\s+scale|timbangan)\b/i.test(q)) {
+      if (roleName === ROLES.BILLING) {
+        return {
+          topic: 'pos',
+          answer: tl
+            ? 'Narito kung paano gumawa ng walk-in Counter Sales Invoice sa Point of Sale (POS):\n1. Buksan ang Point of Sale (POS) sa sidebar.\n2. Piliin ang "Walk-In Customer" at ilagay ang Customer Name (para lumabas sa printed Sales Invoice) at optional Salesman / Agent, o pumili ng registered customer.\n3. Magdagdag ng pipes (per Piece) o scrap/bulk steel (per Kg gamit ang USB scale o manual weight).\n4. Piliin ang Payment Method (Cash, GCash/Maya, Bank Transfer, Dated Check, PDC, Credit, o Other) at optional 1% EWT.\n5. I-click ang "Complete Sale" upang awtomatikong mag-deduct sa FIFO stock at i-print ang Counter Sales Invoice (SI-POS-...).'
+            : 'Here is how to process a walk-in Counter Sales Invoice in Point of Sale (POS):\n1. Open Point of Sale (POS) from the sidebar.\n2. Keep "Walk-In Customer" selected and type the Customer Name for the printed Sales Invoice (plus optional Salesman / Agent), or pick a registered account.\n3. Add pipes (per Piece) or scrap/bulk steel (per Kg via USB scale or manual entry).\n4. Choose the Payment Method (Cash, GCash/Maya, Bank Transfer, Dated Check, PDC, Credit, or Other) and optional 1% EWT.\n5. Complete the sale to automatically deduct FIFO stock and print the Counter Sales Invoice (SI-POS-...).',
+          navigationActions: filterNavActions(roleName, [
+            { screen: 'pos', label: 'Open Point of Sale (POS)' },
+            { screen: 'price-list', label: 'Open Dynamic Price List' }
+          ])
+        };
+      }
+      const extraTl = roleName === ROLES.ADMIN
+        ? 'Bilang Admin / Management, makikita mo ang lahat ng POS sales sa Executive Reports.'
+        : roleName === ROLES.ACCOUNTING
+        ? 'Bilang Accounting Staff, makikita mo ang mga Credit POS Sales Invoices sa Receivables & Aging.'
+        : 'Bilang Warehouse Staff, makikita mo ang stock deductions sa Inventory & FIFO.';
+      const extraEn = roleName === ROLES.ADMIN
+        ? 'As Admin / Management, you can review all POS sales inside Executive Reports.'
+        : roleName === ROLES.ACCOUNTING
+        ? 'As Accounting Staff, Credit POS Sales Invoices appear automatically in Receivables & Aging.'
+        : 'As Warehouse Staff, POS FIFO stock deductions are tracked in Inventory & FIFO.';
+      return {
+        topic: 'pos',
+        answer: tl
+          ? 'Ang Point of Sale (POS) counter ay pinamamahalaan ng Billing Clerk role (ang role mo ay ' + roleName + '). ' + extraTl
+          : 'Walk-in Point of Sale (POS) counter checkout is handled by the Billing Clerk role (your current role is ' + roleName + '). ' + extraEn,
+        navigationActions: filterNavActions(roleName, [
+          { screen: 'reports', label: 'Open Executive Reports' },
+          { screen: 'receivables', label: 'Open Receivables & Aging' },
+          { screen: 'inventory', label: 'Open Inventory & FIFO' }
+        ])
+      };
+    }
+
+    // 4. Disputes & Credit/Debit Memos
+    if (/\b(dispute|reklamo|credit\s+memo|debit\s+memo|adjustment\s+memo|memo|approve\s+.*memo|issue\s+.*memo|resolve\s+dispute)\b/i.test(q)) {
+      const asksMemoOrResolve = /\b(credit\s+memo|debit\s+memo|adjustment\s+memo|memo|approve|issue\s+.*memo|resolve)\b/i.test(q);
+      if (roleName === ROLES.ACCOUNTING || roleName === ROLES.ADMIN) {
+        return {
+          topic: 'disputes',
+          answer: tl
+            ? 'Narito kung paano i-resolve ang Billing Dispute at mag-issue ng Credit o Debit Memo:\n1. Buksan ang Disputes & Memos sa sidebar.\n2. Sa tab ng Disputes, suriin ang open dispute at i-click ang "Resolve" kapag tapos na ang beripikasyon.\n3. Para ayusin ang balanse ng immutable na Sales Invoice, i-click ang "+ Issue Credit / Debit Memo", piliin ang Invoice, Memo Type (Credit o Debit), halaga, at dahilan.\n4. Awtomatikong mag-a-update ang Remaining Balance ng invoice.'
+            : 'Here is how to resolve Billing Disputes and issue Credit or Debit Memos:\n1. Open Disputes & Memos from the sidebar.\n2. Review open disputes and click "Resolve" once verified.\n3. To adjust an issued Sales Invoice balance, click "+ Issue Credit / Debit Memo", choose the Invoice, Memo Type (Credit to reduce balance or Debit to add charges), Amount, and Reason.\n4. The invoice Remaining Balance updates automatically and is logged in the Audit Trail.',
+          navigationActions: filterNavActions(roleName, [
+            { screen: 'disputes', label: 'Open Disputes & Memos' },
+            { screen: 'receivables', label: 'Open Receivables & Aging' }
+          ])
+        };
+      }
+      if (roleName === ROLES.BILLING) {
+        if (asksMemoOrResolve) {
+          return {
+            topic: 'disputes',
+            answer: tl
+              ? 'Ang pag-approve at pag-issue ng Credit / Debit Memo (at pag-resolve ng disputes) ay responsibilidad ng Accounting Staff o Admin / Management — hindi ng Billing Clerk.\n\nBilang Billing Clerk, maaari kang mag-file ng customer billing dispute sa Disputes & Memos para masuri at maaprubahan ng Accounting:\n1. Buksan ang Disputes & Memos.\n2. I-click ang "+ File Dispute", piliin ang Invoice, uri ng dispute (Quantity o Price), at detalye.'
+              : 'Approving/issuing Credit & Debit Memos and resolving disputes are handled by Accounting Staff or Admin / Management, not by Billing Clerk.\n\nAs a Billing Clerk, you can log the customer dispute for Accounting review:\n1. Open Disputes & Memos.\n2. Click "+ File Dispute", select the Sales Invoice, choose Quantity or Price dispute, and submit the details.',
+            navigationActions: filterNavActions(roleName, [
+              { screen: 'disputes', label: 'Open Disputes & Memos' },
+              { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+            ])
+          };
+        }
+        return {
+          topic: 'disputes',
+          answer: tl
+            ? 'Narito kung paano mag-file ng Billing Dispute:\n1. Buksan ang Disputes & Memos sa sidebar.\n2. I-click ang "+ File Dispute".\n3. Piliin ang kaukulang Sales Invoice, piliin kung Quantity o Price dispute, at ilagay ang kumpletong dahilan.\n4. Kapag na-submit na, susuriin ito ng Accounting Staff o Admin / Management para sa Credit/Debit Memo approval.'
+            : 'Here is how to file a Billing Dispute:\n1. Open Disputes & Memos from the sidebar.\n2. Click "+ File Dispute".\n3. Select the Sales Invoice, pick Quantity or Price dispute, and describe the discrepancy.\n4. Once filed, Accounting Staff or Admin / Management will review, resolve, and issue any approved Credit/Debit Memo.',
+          navigationActions: filterNavActions(roleName, [{ screen: 'disputes', label: 'Open Disputes & Memos' }])
+        };
+      }
+      return {
+        topic: 'disputes',
+        answer: tl
+          ? 'Ang Billing Disputes ay nire-record ng Billing Clerk at inaaprubahan/nire-resolve ng Accounting Staff o Admin / Management. Bilang Warehouse Staff, nakatuon ang iyong access sa Inventory & FIFO.'
+          : 'Billing Disputes are filed by Billing Clerk and resolved (with Credit/Debit Memos) by Accounting Staff or Admin / Management. Your Warehouse Staff role is scoped to Inventory & FIFO.',
+        navigationActions: filterNavActions(roleName, [
+          { screen: 'inventory', label: 'Open Inventory & FIFO' },
+          { screen: 'dashboard', label: 'Open Dashboard' }
+        ])
+      };
+    }
+
+    // 5. Receivables / Record Payment / BIR 2307 EWT / Aging / SOA
+    if (/\b(record\s+payment|mag[-\s]?record\s+ng\s+bayad|payment|bayad|collection|kolekta|receivable|aging|ageing|soa|statement\s+of\s+account|2307|pdc|dated\s+check|gcash|maya|bank\s+transfer)\b/i.test(q)) {
+      if (roleName === ROLES.ACCOUNTING) {
+        return {
+          topic: 'receivables',
+          answer: tl
+            ? 'Narito kung paano mag-record ng bayad (Payment) at BIR Form 2307 EWT, o tingnan ang Aging at SOA:\n1. Buksan ang Receivables & Aging sa sidebar.\n2. Piliin ang open o overdue na Sales Invoice at i-click ang "Record Payment".\n3. Piliin ang Payment Method (Cash, Dated Check, PDC, Bank Transfer, GCash/Maya, o Other), ilagay ang Amount Received, Reference No., at optional Withholding Tax (BIR 2307 EWT).\n4. I-save upang awtomatikong mabawasan ang Remaining Balance.\n5. Maaari ka ring mag-switch sa Aging Report tab o mag-print ng Statement of Account (SOA) ng customer.'
+            : 'Here is how to record a customer payment, BIR Form 2307 EWT, and review Aging / SOA:\n1. Open Receivables & Aging from the sidebar.\n2. Locate the open or overdue Sales Invoice and click "Record Payment".\n3. Choose the Payment Method (Cash, Dated Check, PDC, Bank Transfer, GCash/Maya, or Other), enter Amount Received, Reference No., and optional Withholding Tax (BIR 2307 EWT).\n4. Save to update the live Remaining Balance immediately.\n5. Use the Aging Report and Customer SOA views to export or print statements.',
+          navigationActions: filterNavActions(roleName, [
+            { screen: 'receivables', label: 'Open Receivables & Aging' },
+            { screen: 'customers', label: 'Open Customers' }
+          ])
+        };
+      }
+      if (roleName === ROLES.BILLING) {
+        return {
+          topic: 'receivables',
+          answer: tl
+            ? 'Ang pag-record ng customer payments at BIR Form 2307 EWT ay gawain ng Accounting Staff — hindi ng Billing Clerk.\n\nBilang Billing Clerk, maaari mo pa ring tingnan (read-only) ang mga open balances, aging, at Statement of Account (SOA) sa Receivables & Aging, o pamahalaan ang Sales Invoices sa Issue & Print Invoices.'
+            : 'Recording customer payments and BIR Form 2307 EWT collections is handled by Accounting Staff, not by Billing Clerk.\n\nAs a Billing Clerk, you can still view customer balances, aging buckets, and Statements of Account (read-only) in Receivables & Aging, or manage invoicing in Issue & Print Invoices.',
+          navigationActions: filterNavActions(roleName, [
+            { screen: 'receivables', label: 'View Receivables & Aging' },
+            { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+          ])
+        };
+      }
+      if (roleName === ROLES.ADMIN) {
+        return {
+          topic: 'receivables',
+          answer: tl
+            ? 'Ang pag-record ng customer payments at collections ay pinamamahalaan ng Accounting Staff sa Receivables & Aging. Bilang Admin / Management, maaari mong suriin ang kabuuang sales sa Executive Reports at aprubahan ang adjustments sa Disputes & Memos.'
+            : 'Recording customer payments and managing collections is handled by Accounting Staff in Receivables & Aging. As Admin / Management, you can analyze combined sales in Executive Reports and approve Credit/Debit Memos in Disputes & Memos.',
+          navigationActions: filterNavActions(roleName, [
+            { screen: 'reports', label: 'Open Executive Reports' },
+            { screen: 'disputes', label: 'Open Disputes & Memos' }
+          ])
+        };
+      }
+      return {
+        topic: 'receivables',
+        answer: tl
+          ? 'Ang pag-record ng bayad at receivables tracking ay responsibilidad ng Accounting Staff. Ang Warehouse Staff role ay nakatuon lamang sa Inventory & FIFO.'
+          : 'Recording payments and managing receivables is handled by Accounting Staff. Your Warehouse Staff role is scoped to Inventory & FIFO operations.',
+        navigationActions: filterNavActions(roleName, [
+          { screen: 'inventory', label: 'Open Inventory & FIFO' },
+          { screen: 'dashboard', label: 'Open Dashboard' }
+        ])
+      };
+    }
+
+    // 6. Executive Reports
+    if (/\b(executive\s+report|daily\s+sales\s+report|inventory\s+summary|reports?\s+(?:screen|page|module)|export\s+(?:sales|inventory)|ulat|report)\b/i.test(q)) {
+      if (roleName === ROLES.ADMIN) {
+        return {
+          topic: 'reports',
+          answer: tl
+            ? 'Narito kung paano gumawa at mag-export ng Executive Reports:\n1. Buksan ang Executive Reports sa sidebar.\n2. Piliin ang "Daily Sales Report" (pinagsamang Order Invoices at POS Sales) o "Inventory Summary & Reorder Report".\n3. Pumili ng date range (30d / 90d / 180d o custom From–To) at i-click ang "Generate Report".\n4. I-click ang "Export CSV" o "Print Report" para sa kopya ng management.'
+            : 'Here is how to generate and export Executive Reports:\n1. Open Executive Reports from the sidebar.\n2. Choose between "Daily Sales Report" (combined Order Invoices + POS Counter Sales) or "Inventory Summary & Reorder Report".\n3. Set your date range (30d / 90d / 180d or custom dates) and click "Generate Report".\n4. Click "Export CSV" or "Print Report" for management copies.',
+          navigationActions: filterNavActions(roleName, [{ screen: 'reports', label: 'Open Executive Reports' }])
+        };
+      }
+      const extraTl = roleName === ROLES.ACCOUNTING
+        ? 'Maaari kang mag-export ng Receivables Aging at Customer SOA sa Receivables & Aging.'
+        : roleName === ROLES.BILLING
+        ? 'Maaari mong tingnan ang iyong invoices at POS sales sa Issue & Print Invoices at Point of Sale (POS).'
+        : 'Maaari mong tingnan ang live stock levels at FIFO batches sa Inventory & FIFO.';
+      const extraEn = roleName === ROLES.ACCOUNTING
+        ? 'You can export Receivables Aging and print Customer SOAs from Receivables & Aging.'
+        : roleName === ROLES.BILLING
+        ? 'You can review your issued invoices and POS transactions from Issue & Print Invoices and Point of Sale (POS).'
+        : 'You can inspect live stock levels and FIFO batches directly inside Inventory & FIFO.';
+      return {
+        topic: 'reports',
+        answer: tl
+          ? 'Ang Executive Reports ay para lamang sa Admin / Management (ang role mo ay ' + roleName + '). ' + extraTl
+          : 'Executive Reports are restricted to Admin / Management (your current role is ' + roleName + '). ' + extraEn,
+        navigationActions: filterNavActions(roleName, [
+          { screen: 'receivables', label: 'Open Receivables & Aging' },
+          { screen: 'invoices', label: 'Open Issue & Print Invoices' },
+          { screen: 'inventory', label: 'Open Inventory & FIFO' }
+        ])
+      };
+    }
+
+    // 7. Warehouse Release Submission vs. Verify Releases
+    const asksSubmitRelease = /\b(submit\s+.*release|warehouse\s+release|mag[-\s]?submit\s+.*release|mag[-\s]?release|release\s+stock|dispatch|maglabas\s+ng\s+bakal|create\s+.*release)\b/i.test(q);
+    const asksVerifyRelease = /\b(verify|verification|i-verify|beripika|mismatch|reconcile|check\s+dr|verify\s+dr|confirm\s+delivery)\b/i.test(q);
+
+    if (asksVerifyRelease && !asksSubmitRelease) {
+      if (roleName === ROLES.BILLING) {
+        return {
+          topic: 'verify-quantity',
+          answer: tl
+            ? 'Narito kung paano i-verify ang Warehouse Release at Delivery Receipt (DR):\n1. Buksan ang Verify Releases sa sidebar.\n2. Piliin ang released Delivery Receipt (DR) at i-compare ang Warehouse Reported qty laban sa Delivery Receipt qty.\n3. Ilagay ang Verified qty para sa bawat item at i-click ang "Save Verification".\n4. Kapag tugma na lahat at walang flag, maaari nang i-issue ang Sales Invoice sa Issue & Print Invoices.'
+            : 'Here is how to verify Warehouse Releases against Delivery Receipts (DR):\n1. Open Verify Releases from the sidebar.\n2. Select a submitted Delivery Receipt and compare Warehouse Reported quantity against the Delivery Receipt quantity.\n3. Enter the final Verified quantity for each item and save.\n4. Once all items on the DR are verified with zero mismatch flags, proceed to Issue & Print Invoices.',
+          navigationActions: filterNavActions(roleName, [
+            { screen: 'verify-quantity', label: 'Open Verify Releases' },
+            { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+          ])
+        };
+      }
+      return {
+        topic: 'verify-quantity',
+        answer: tl
+          ? 'Ang pag-verify ng Delivery Receipt (DR) quantities at weight mismatches ay ginagawa ng Billing Clerk sa Verify Releases. ' + (roleName === ROLES.WAREHOUSE ? 'Bilang Warehouse Staff, ikaw ang nagsu-submit ng Warehouse Release sa Inventory & FIFO.' : 'Makikita ng Admin / Management ang stock movements sa Inventory & FIFO.')
+          : 'Verifying Delivery Receipt quantities and clearing mismatch flags is handled by the Billing Clerk in Verify Releases. ' + (roleName === ROLES.WAREHOUSE ? 'As Warehouse Staff, you submit the physical release quantities and DR number inside Inventory & FIFO.' : 'You can track related stock releases or invoices from your role screens below.'),
+        navigationActions: filterNavActions(roleName, [
+          { screen: 'inventory', label: 'Open Inventory & FIFO' },
+          { screen: 'reports', label: 'Open Executive Reports' },
+          { screen: 'receivables', label: 'Open Receivables & Aging' }
+        ])
+      };
+    }
+
+    // 8. Inventory & FIFO
+    if (asksSubmitRelease || /\b(inventory|imbentaryo|stock[\s-]?in|fifo|batch|batches|add\s+(?:steel\s+)?item|new\s+item|bagong\s+item|adjust\s+stock|stock\s+adjustment|receive\s+stock|produce\s+stock|reorder|low\s+stock)\b/i.test(q)) {
+      if (roleName === ROLES.WAREHOUSE || roleName === ROLES.ADMIN) {
+        if (asksSubmitRelease) {
+          return {
+            topic: 'inventory',
+            answer: tl
+              ? 'Narito kung paano mag-submit ng Warehouse Release (partial o full delivery):\n1. Buksan ang Inventory & FIFO sa sidebar.\n2. Pumunta sa tab na "Warehouse Releases" (Pending Orders).\n3. Piliin ang pending Customer Order at i-click ang "Submit Release".\n4. Ilagay ang Delivery Receipt No. (DR No.) at ang aktwal na ni-release na dami (pcs o kg) — suportado ang partial delivery.\n5. I-submit upang awtomatikong mag-deduct ang stock gamit ang FIFO (oldest batch first) at maipasa sa Billing Clerk para sa verification.'
+              : 'Here is how to submit a Warehouse Release (full or partial delivery):\n1. Open Inventory & FIFO from the sidebar.\n2. Switch to the "Warehouse Releases" tab showing pending Customer Orders.\n3. Click "Submit Release" on the order, enter the Delivery Receipt No. (DR No.), and enter the released quantity (pcs or kg — partial deliveries are supported).\n4. Submit to deduct FIFO batches automatically (oldest first) and notify the Billing Clerk for verification.',
+            navigationActions: filterNavActions(roleName, [{ screen: 'inventory', label: 'Open Inventory & FIFO' }])
+          };
+        }
+        return {
+          topic: 'inventory',
+          answer: tl
+            ? 'Narito kung paano pamahalaan ang Inventory at FIFO Batches:\n1. Buksan ang Inventory & FIFO sa sidebar.\n2. Sa Catalog tab, i-click ang "+ Add Steel Item" para magdagdag ng bagong tubo (Piece) o scrap (Kg).\n3. I-click ang "Stock-In" para mag-record ng bagong Received o Produced FIFO batch.\n4. Gamitin ang "Warehouse Releases" tab para mag-release ng orders, o "Stock Adjustment" (may required reason) para sa physical count reconciliation.'
+            : 'Here is how to manage Inventory & FIFO Batches:\n1. Open Inventory & FIFO from the sidebar.\n2. Use "+ Add Steel Item" to add a new Piece-based pipe or Kg-based scrap item.\n3. Click "Stock-In" to record new Received or Produced FIFO stock batches.\n4. Use the "Warehouse Releases" tab to fulfill customer orders, or "Stock Adjustment" (with a mandatory reason) for cycle-count adjustments.',
+          navigationActions: filterNavActions(roleName, [
+            { screen: 'inventory', label: 'Open Inventory & FIFO' },
+            { screen: 'reports', label: 'Open Executive Reports' }
+          ])
+        };
+      }
+      return {
+        topic: 'inventory',
+        answer: tl
+          ? 'Ang pamamahala ng Inventory, FIFO batches, at pag-submit ng Warehouse Release ay gawain ng Warehouse Staff at Admin / Management (ang role mo ay ' + roleName + '). ' + (roleName === ROLES.BILLING ? 'Bilang Billing Clerk, maaari mong i-verify ang mga submitted DR sa Verify Releases at tingnan ang live stock at presyo sa Dynamic Price List.' : 'Bilang Accounting Staff, ang iyong access ay nakatuon sa Receivables & Aging at Disputes & Memos.')
+          : 'Managing steel inventory, FIFO batches, and submitting Warehouse Releases are handled by Warehouse Staff and Admin / Management (your current role is ' + roleName + '). ' + (roleName === ROLES.BILLING ? 'As Billing Clerk, you can verify submitted releases in Verify Releases and check current stock and pricing in Dynamic Price List.' : 'As Accounting Staff, your workspace is focused on Receivables & Aging and Disputes & Memos.'),
+        navigationActions: filterNavActions(roleName, [
+          { screen: 'verify-quantity', label: 'Open Verify Releases' },
+          { screen: 'price-list', label: 'Open Dynamic Price List' },
+          { screen: 'receivables', label: 'Open Receivables & Aging' }
+        ])
+      };
+    }
+
+    // 9. Dynamic Price List
+    if (/\b(price[\s-]?list|weekly\s+price|update\s+.*price|add\s+.*price|approve\s+.*price|price\s+override|override\s+.*price|presyo|price\s+history|price\s+trend)\b/i.test(q)) {
+      if (roleName === ROLES.ADMIN) {
+        return {
+          topic: 'price-list',
+          answer: tl
+            ? 'Narito kung paano mag-update ng Weekly Price List at mag-override ng order price:\n1. Buksan ang Dynamic Price List sa sidebar.\n2. I-click ang "+ Add Approved Price" (o "Update Price" sa tabi ng item), ilagay ang bagong 12% VAT-inclusive Unit Price at Effective Date, at i-save.\n3. I-click ang "History / Trend" upang makita ang weekly price movement ng produkto.\n4. Para sa Order Price Override (bago ma-invoice ang order), pumunta sa "Order Price Overrides" tab at piliin ang aprubadong presyo.'
+            : 'Here is how to update the Weekly Price List and apply Order Price Overrides:\n1. Open Dynamic Price List from the sidebar.\n2. Click "+ Add Approved Price" (or "Update Price" on a product), enter the new 12% VAT-inclusive Unit Price and Effective Date, and save.\n3. Click "History / Trend" on any item to inspect historical weekly pricing.\n4. To override a line price on an uninvoiced order, switch to the "Order Price Overrides" tab and apply an approved rate.',
+          navigationActions: filterNavActions(roleName, [{ screen: 'price-list', label: 'Open Dynamic Price List' }])
+        };
+      }
+      if (roleName === ROLES.BILLING) {
+        const asksEditPrice = /\b(update|add|change|edit|approve|override|baguhin|magdagdag)\b/i.test(q);
+        return {
+          topic: 'price-list',
+          answer: asksEditPrice
+            ? (tl
+              ? 'Ang pag-approve ng bagong weekly price at Order Price Override ay pinamamahalaan ng Admin / Management.\n\nBilang Billing Clerk, maaari mong tingnan ang lahat ng kasalukuyang aprubadong 12% VAT-inclusive unit prices at price history trends sa Dynamic Price List, at maglagay ng negotiated discount % sa Customer Orders.'
+              : 'Approving new weekly prices and applying Order Price Overrides are handled by Admin / Management.\n\nAs a Billing Clerk, you can view all active 12% VAT-inclusive unit prices and price trends in Dynamic Price List, and apply negotiated line discounts when creating Customer Orders.')
+            : (tl
+              ? 'Makikita ang lahat ng kasalukuyang aprubadong weekly 12% VAT-inclusive unit prices (per Piece at per Kg) sa Dynamic Price List:\n1. Buksan ang Dynamic Price List sa sidebar.\n2. Mag-search ayon sa Item Code, pangalan ng tubo/scrap, o category.\n3. I-click ang "History / Trend" sa anumang produkto para makita ang nakaraang presyo.'
+              : 'You can view all active weekly 12% VAT-inclusive unit prices (per Piece and per Kg) in Dynamic Price List:\n1. Open Dynamic Price List from the sidebar.\n2. Filter by category or search by item code, pipe size, or schedule.\n3. Click "History / Trend" on any item to view previous weekly rates.'),
+          navigationActions: filterNavActions(roleName, [
+            { screen: 'price-list', label: 'Open Dynamic Price List' },
+            { screen: 'orders', label: 'Open Customer Orders' }
+          ])
+        };
+      }
+      return {
+        topic: 'price-list',
+        answer: tl
+          ? 'Ang Dynamic Price List ay pinamamahalaan ng Admin / Management at makikita ng Billing Clerk (ang role mo ay ' + roleName + ').'
+          : 'The Dynamic Price List is managed by Admin / Management and viewable by Billing Clerk (your current role is ' + roleName + ').',
+        navigationActions: filterNavActions(roleName, [
+          { screen: 'dashboard', label: 'Open Dashboard' },
+          { screen: 'inventory', label: 'Open Inventory & FIFO' },
+          { screen: 'receivables', label: 'Open Receivables & Aging' }
+        ])
+      };
+    }
+
+    // 10. Issue & Print Sales Invoices
+    if (/\b(sales\s+invoice|invoice|invoicing|issue\s+.*invoice|print\s+.*invoice|gumawa\s+ng\s+.*invoice|mag[-\s]?invoice|billing\s+invoice|resibo)\b/i.test(q)) {
+      if (roleName === ROLES.BILLING) {
+        return {
+          topic: 'invoices',
+          answer: tl
+            ? 'Narito kung paano gumawa at mag-print ng BIR Sales Invoice:\n1. Siguraduhing na-verify muna ang Delivery Receipt (DR) sa Verify Releases.\n2. Buksan ang Issue & Print Invoices sa sidebar.\n3. Sa listahan ng "Ready to Invoice" (verified DRs), i-click ang "Prepare Sales Invoice".\n4. Suriin o i-edit ang Delivery Address (kung iba sa billing address), Salesman / Agent Name, optional charges, at 1% EWT (BIR Form 2307) — awtomatikong kinukuwenta ang 12% VAT-Inclusive breakdown at Due Date (DR Date + Credit Terms).\n5. I-click ang "Issue Sales Invoice" at pindutin ang "Print Sales Invoice" para sa BIR printout na may 4-column signature block.'
+            : 'Here is how to issue and print a BIR Sales Invoice:\n1. Make sure the Delivery Receipt (DR) is verified first in Verify Releases.\n2. Open Issue & Print Invoices from the sidebar.\n3. Under "Ready to Invoice", click "Prepare Sales Invoice" on the verified DR.\n4. Review or edit the Delivery Address (if separate from billing), Salesman / Agent Name, optional charges, and 1% EWT checkbox — the 12% VAT-Inclusive breakdown and Due Date (DR Date + Credit Terms) calculate automatically.\n5. Click "Issue Sales Invoice", then click "Print" for the formatted Sales Invoice with the 4-column signature block.',
+          navigationActions: filterNavActions(roleName, [
+            { screen: 'invoices', label: 'Open Issue & Print Invoices' },
+            { screen: 'verify-quantity', label: 'Open Verify Releases' }
+          ])
+        };
+      }
+      const extraTl = roleName === ROLES.ACCOUNTING
+        ? 'Bilang Accounting Staff, maaari mong tingnan ang mga issued Sales Invoices at mag-record ng bayad sa Receivables & Aging.'
+        : roleName === ROLES.ADMIN
+        ? 'Bilang Admin / Management, makikita mo ang buong sales ledger sa Executive Reports.'
+        : 'Bilang Warehouse Staff, mag-submit muna ng Warehouse Release sa Inventory & FIFO upang ma-invoice ito ng Billing Clerk.';
+      const extraEn = roleName === ROLES.ACCOUNTING
+        ? 'As Accounting Staff, you can inspect issued Sales Invoices and record payments in Receivables & Aging.'
+        : roleName === ROLES.ADMIN
+        ? 'As Admin / Management, you can review all issued Sales Invoices inside Executive Reports.'
+        : 'As Warehouse Staff, submit Warehouse Releases in Inventory & FIFO so Billing Clerk can verify and invoice them.';
+      return {
+        topic: 'invoices',
+        answer: tl
+          ? 'Ang paggawa at pag-print ng Sales Invoice ay gawain ng Billing Clerk (ang role mo ay ' + roleName + '). ' + extraTl
+          : 'Issuing and printing Sales Invoices is handled by the Billing Clerk role (your current role is ' + roleName + '). ' + extraEn,
+        navigationActions: filterNavActions(roleName, [
+          { screen: 'receivables', label: 'Open Receivables & Aging' },
+          { screen: 'reports', label: 'Open Executive Reports' },
+          { screen: 'inventory', label: 'Open Inventory & FIFO' }
+        ])
+      };
+    }
+
+    // 11. Customer Orders
+    if (/\b(customer\s+order|create\s+order|new\s+order|bagong\s+order|gumawa\s+ng\s+order|cancel\s+order|delivery\s+address|salesman|orders?)\b/i.test(q)) {
+      if (roleName === ROLES.BILLING) {
+        return {
+          topic: 'orders',
+          answer: tl
+            ? 'Narito kung paano gumawa at pamahalaan ang Customer Order:\n1. Buksan ang Customer Orders sa sidebar.\n2. I-click ang "+ New Customer Order".\n3. Piliin ang Customer, Fulfillment Type (Delivery o Pickup), optional Delivery Address (kung iba sa billing address), at Salesman / Agent Name.\n4. Magdagdag ng steel items (Piece o Kg) at optional Negotiated Discount % — awtomatikong gagamitin ang aprubadong weekly price.\n5. I-save upang maipadala sa Warehouse Staff para sa stock release.'
+            : 'Here is how to create and manage Customer Orders:\n1. Open Customer Orders from the sidebar.\n2. Click "+ New Customer Order".\n3. Select the Customer, Fulfillment Type (Delivery or Pickup), optional Delivery Address (if separate from billing), and Salesman / Agent Name.\n4. Add steel items (Piece or Kg) with optional Negotiated Discount % — approved weekly prices populate automatically.\n5. Save the order to queue it for Warehouse release (Pending orders can also be cancelled before release).',
+          navigationActions: filterNavActions(roleName, [
+            { screen: 'orders', label: 'Open Customer Orders' },
+            { screen: 'customers', label: 'Open Customers' }
+          ])
+        };
+      }
+      const extraTl = roleName === ROLES.WAREHOUSE
+        ? 'Bilang Warehouse Staff, makikita at ma-re-release mo ang mga pending orders sa Inventory & FIFO (Warehouse Releases tab).'
+        : roleName === ROLES.ADMIN
+        ? 'Bilang Admin / Management, maaari kang mag-apply ng Order Price Override sa Dynamic Price List.'
+        : 'Bilang Accounting Staff, susubaybayan mo ang mga na-invoice na order sa Receivables & Aging.';
+      const extraEn = roleName === ROLES.WAREHOUSE
+        ? 'As Warehouse Staff, you fulfill pending orders from the Warehouse Releases tab inside Inventory & FIFO.'
+        : roleName === ROLES.ADMIN
+        ? 'As Admin / Management, you can override uninvoiced order item prices inside Dynamic Price List.'
+        : 'As Accounting Staff, you track invoiced orders inside Receivables & Aging.';
+      return {
+        topic: 'orders',
+        answer: tl
+          ? 'Ang paggawa ng Customer Orders ay pinamamahalaan ng Billing Clerk (ang role mo ay ' + roleName + '). ' + extraTl
+          : 'Creating and managing Customer Orders is handled by Billing Clerk (your current role is ' + roleName + '). ' + extraEn,
+        navigationActions: filterNavActions(roleName, [
+          { screen: 'inventory', label: 'Open Inventory & FIFO' },
+          { screen: 'price-list', label: 'Open Dynamic Price List' },
+          { screen: 'receivables', label: 'Open Receivables & Aging' }
+        ])
+      };
+    }
+
+    // 12. Customers Directory
+    if (/\b(customer|customers|client|clients|kliyente|buyer|vat[\s-]?exempt|credit\s+limit|csv\s+import|add\s+customer|bagong\s+customer)\b/i.test(q)) {
+      if (roleName === ROLES.BILLING || roleName === ROLES.ACCOUNTING) {
+        return {
+          topic: 'customers',
+          answer: tl
+            ? 'Narito kung paano pamahalaan ang Customers Directory:\n1. Buksan ang Customers sa sidebar.\n2. I-click ang "+ Add Customer" upang magrehistro ng bagong kliyente (pangalan, TIN, billing address, credit terms, optional Credit Limit, at VAT-Exempt flag para sa government projects).\n3. Maaari ka ring mag-bulk import gamit ang "Import CSV" o mag-click sa sinumang customer para makita ang kanilang profile at balanse.'
+            : 'Here is how to manage the Customers directory:\n1. Open Customers from the sidebar.\n2. Click "+ Add Customer" to add a client (Name, TIN, Billing Address, Credit Terms, optional Credit Limit — leave blank for No Fixed Limit, and VAT-Exempt flag for government projects).\n3. You can also bulk-upload accounts via "Import CSV" or inspect any customer profile and live balance.',
+          navigationActions: filterNavActions(roleName, [
+            { screen: 'customers', label: 'Open Customers' },
+            { screen: 'receivables', label: 'Open Receivables & Aging' }
+          ])
+        };
+      }
+      return {
+        topic: 'customers',
+        answer: tl
+          ? 'Ang Customers Directory ay pinamamahalaan ng Billing Clerk at Accounting Staff (ang role mo ay ' + roleName + ').'
+          : 'The Customers Directory is managed by Billing Clerk and Accounting Staff (your current role is ' + roleName + ').',
+        navigationActions: filterNavActions(roleName, [
+          { screen: 'reports', label: 'Open Executive Reports' },
+          { screen: 'inventory', label: 'Open Inventory & FIFO' },
+          { screen: 'dashboard', label: 'Open Dashboard' }
+        ])
+      };
+    }
+
+    // 13. Dashboard / Overview
+    if (/\b(dashboard|home|main\s+screen|kpi|overview|notification|notifications|alerts?)\b/i.test(q)) {
+      return {
+        topic: 'dashboard',
+        answer: tl
+          ? 'Buksan ang Dashboard sa itaas ng sidebar para makita ang live KPIs, charts, low-stock / mismatch / overdue alerts, at quick actions para sa iyong role.'
+          : 'Open Dashboard at the top of the sidebar to monitor live KPIs, charts, operational alerts (low stock, weight mismatches, overdue receivables), and role quick actions.',
+        navigationActions: filterNavActions(roleName, [{ screen: 'dashboard', label: 'Open Dashboard' }])
+      };
+    }
+
+    // 14. General Role Help
+    const roleCapabilities = {
+      [ROLES.BILLING]: {
+        tl: 'Narito ang mga pangunahing gawain mo bilang Billing Clerk sa KiloBill:\n• Customer Orders — Gumawa ng bagong order (may Delivery Address, Salesman, at Discount %).\n• Verify Releases — I-reconcile ang Warehouse Reported qty laban sa Delivery Receipt (DR).\n• Issue & Print Invoices — Mag-issue at mag-print ng 12% VAT-Inclusive BIR Sales Invoice (may 1% EWT at 4-signature block).\n• Point of Sale (POS) — Magproseso ng walk-in Counter Sales Invoice (SI-POS-...) para sa pipes at scrap.\n• Dynamic Price List & Customers — Tingnan ang weekly approved prices at pamahalaan ang customer directory.\n• Disputes & Receivables — Mag-file ng dispute at tingnan (read-only) ang customer aging/SOA.\n\nMaaari ka ring magtanong ng live data dito tulad ng: "Magkano ang 2 inch GI pipe?", "Magkano utang ng NorthLuzon?", o "INV-2026-0006".',
+        en: 'Here is what you can do as Billing Clerk in KiloBill:\n• Customer Orders — Create orders with optional Delivery Address, Salesman / Agent, and line Discount %.\n• Verify Releases — Reconcile Warehouse Reported quantities against Delivery Receipts (DR).\n• Issue & Print Invoices — Generate and print 12% VAT-Inclusive BIR Sales Invoices per DR with optional 1% EWT.\n• Point of Sale (POS) — Process walk-in Counter Sales Invoices (SI-POS-...) for pipes and scrap.\n• Dynamic Price List & Customers — Check weekly approved prices and manage customer accounts.\n• Disputes & Receivables — File billing disputes and view (read-only) customer balances/SOA.\n\nYou can also query live data here, e.g. "Price of Sch 20 fence tube", "Magkano utang ng NorthLuzon?", or "ORD-2026-0006".'
+      },
+      [ROLES.ACCOUNTING]: {
+        tl: 'Narito ang mga pangunahing gawain mo bilang Accounting Staff sa KiloBill:\n• Receivables & Aging — Mag-record ng bayad (Cash, Dated Check, PDC, Bank Transfer, GCash/Maya, Other) at BIR Form 2307 EWT, tingnan ang Aging buckets, at mag-print ng Customer SOA.\n• Disputes & Memos — I-resolve ang billing disputes at mag-issue ng Credit o Debit Memos.\n• Customers — Pamahalaan ang customer directory, credit terms, at VAT-exempt flags.\n\nMaaari ka ring magtanong ng live data dito tulad ng: "Sino pa ang may utang na lampas 30 days?", "Magkano utang ng NorthLuzon?", o "Show open billing disputes".',
+        en: 'Here is what you can do as Accounting Staff in KiloBill:\n• Receivables & Aging — Record customer payments across all 6 methods + BIR Form 2307 EWT, monitor Aging buckets, and print Customer SOAs.\n• Disputes & Memos — Resolve billing disputes and approve/issue Credit or Debit Memos.\n• Customers — Manage customer accounts, credit terms, and VAT-exempt status.\n\nYou can also run live queries here, e.g. "Show receivables aging breakdown by bucket", "Invoices for DPWH", or "INV-2026-0006".'
+      },
+      [ROLES.WAREHOUSE]: {
+        tl: 'Narito ang mga pangunahing gawain mo bilang Warehouse Staff sa KiloBill:\n• Inventory & FIFO — Magdagdag ng steel items (Piece / Kg), mag-record ng Stock-In FIFO batches, mag-submit ng Warehouse Releases (full o partial DR), at mag-log ng stock adjustments.\n• Dashboard — Bantayan ang low-stock reorder alerts at pending orders.\n\nMaaari ka ring magtanong ng live stock data dito tulad ng: "Which steel items are low on stock?", "May stock pa ba ng 4 inch black iron?", o "Show active FIFO stock batches".',
+        en: 'Here is what you can do as Warehouse Staff in KiloBill:\n• Inventory & FIFO — Manage steel items (Piece / Kg), record Stock-In FIFO batches, submit Warehouse Releases (full or partial DRs), and log stock adjustments.\n• Dashboard — Track low-stock reorder alerts and pending orders waiting for release.\n\nYou can also query live inventory here, e.g. "Which steel items are low on stock?", "May stock pa ba ng scrap?", or "Show pending orders waiting for release".'
+      },
+      [ROLES.ADMIN]: {
+        tl: 'Narito ang mga pangunahing gawain mo bilang Admin / Management sa KiloBill:\n• Dynamic Price List — Mag-approve ng weekly 12% VAT-inclusive unit prices at mag-apply ng Order Price Overrides.\n• Executive Reports — Suriin at i-export ang Daily Sales Report at Inventory Summary.\n• Inventory & FIFO — Pamahalaan ang catalog, stock batches, at adjustments.\n• Disputes & Memos — I-resolve ang disputes at mag-issue ng Credit / Debit Memos.\n• User Accounts & Audit Log — Gumawa ng staff accounts, mag-reset ng password, at suriin ang immutable Audit Log.\n\nMaaari ka ring magtanong ng kahit anong live analytics tulad ng: "Magkano ang 2 inch GI pipe?", "Show top overdue customers", o "Magkano ang benta sa POS?".',
+        en: 'Here is what you can do as Admin / Management in KiloBill:\n• Dynamic Price List — Approve weekly 12% VAT-inclusive unit prices and apply Order Price Overrides.\n• Executive Reports — Generate and export Daily Sales Reports and Inventory Summaries.\n• Inventory & FIFO — Oversee the Mayer Steel catalog, FIFO stock batches, and adjustments.\n• Disputes & Memos — Resolve disputes and approve Credit or Debit Memos.\n• User Accounts & Audit Log — Manage staff accounts, reset passwords, and inspect the Audit Log.\n\nYou can also run live analytics here, e.g. "Price of Sch 20 fence tube", "Show top overdue customers", or "INV-2026-0006".'
+      }
+    };
+    const cap = roleCapabilities[roleName] || roleCapabilities[ROLES.ADMIN];
+    return {
+      topic: 'role_help',
+      answer: tl ? cap.tl : cap.en,
+      navigationActions: getDefaultNavActionsForRole(roleName)
+    };
+  }
+
+  /* ---------- Virtual AI View Builders (In-Memory Parity with vw_AI_*) ---------- */
+  function buildAiOrdersRows(st) {
+    return st.CustomerOrder.map((o) => {
+      const c = st.Customer.find((x) => x.CustomerID === o.CustomerID) || {};
+      const oItems = st.OrderItem.filter((oi) => oi.OrderID === o.OrderID);
+      const rels = st.WarehouseRelease.filter((w) => w.OrderID === o.OrderID);
+      const relItems = st.ReleaseItem.filter((ri) => rels.some((w) => w.ReleaseID === ri.ReleaseID));
+      const invs = st.Invoice.filter((i) => i.OrderID === o.OrderID).sort((a, b) => a.InvoiceID - b.InvoiceID);
+      const estGross = round2(oItems.reduce((sum, oi) => {
+        const p = st.PriceList.find((x) => x.PriceID === oi.PriceID);
+        const net = round2(Number(p ? p.UnitPrice : 0) * (1 - Number(oi.DiscountPct || 0) / 100));
+        return sum + round2(Number(oi.OrderedQty || 0) * net);
+      }, 0));
+      return {
+        OrderID: o.OrderID,
+        OrderNo: o.OrderNo,
+        OrderDate: toIsoDate(o.OrderDate),
+        CustomerID: o.CustomerID,
+        CustomerCode: c.CustomerCode || '',
+        CustomerName: c.CustomerName || '',
+        FulfillmentType: o.FulfillmentType,
+        OrderStatus: o.Status,
+        DeliveryAddress: o.DeliveryAddress || null,
+        SalesmanName: o.SalesmanName || null,
+        LineCount: oItems.length,
+        TotalOrderedQty: round3(oItems.reduce((s, x) => s + Number(x.OrderedQty || 0), 0)),
+        AvgDiscountPct: oItems.length ? round2(oItems.reduce((s, x) => s + Number(x.DiscountPct || 0), 0) / oItems.length) : 0,
+        EstimatedSubtotal: estGross,
+        ReleaseCount: rels.length,
+        TotalReportedQty: round3(relItems.reduce((s, x) => s + Number(x.ReportedKg || 0), 0)),
+        TotalDeliveryReceiptQty: round3(relItems.reduce((s, x) => s + Number(x.DeliveryReceiptKg || 0), 0)),
+        TotalVerifiedQty: round3(relItems.reduce((s, x) => s + Number(x.VerifiedKg || 0), 0)),
+        FlaggedMismatchCount: relItems.filter((x) => x.IsFlagged).length,
+        InvoiceCount: invs.length,
+        InvoiceNo: invs.length ? invs.map((i) => i.InvoiceNo).join(', ') : null
+      };
+    });
+  }
+
+  function buildAiSalesRows(st) {
+    return st.Sale.map((s) => {
+      const c = s.CustomerID ? st.Customer.find((x) => x.CustomerID === s.CustomerID) : null;
+      const items = st.SaleItem.filter((si) => si.SaleID === s.SaleID);
+      const inv = st.Invoice.find((i) => i.SaleID === s.SaleID);
+      const dispName = c ? c.CustomerName : (s.WalkInCustomerName || 'Walk-In Customer');
+      return {
+        SaleID: s.SaleID,
+        ReceiptNo: s.ReceiptNo,
+        SaleDate: toIsoDate(s.SaleDate),
+        CustomerCode: c ? c.CustomerCode : 'WALK-IN',
+        CustomerName: dispName,
+        WalkInCustomerName: s.WalkInCustomerName || null,
+        CustomerDisplayName: dispName,
+        SalesmanName: s.SalesmanName || null,
+        PaymentMethod: s.PaymentMethod,
+        PaymentReference: s.PaymentReference || null,
+        LineCount: items.length,
+        TotalQty: round3(items.reduce((sum, x) => sum + Number(x.WeightKg || 0), 0)),
+        Subtotal: Number(s.Subtotal),
+        VATRate: Number(s.VATRate),
+        VATAmount: Number(s.VATAmount),
+        WithholdingTax: Number(s.WithholdingTax || 0),
+        TotalAmount: Number(s.TotalAmount),
+        LinkedInvoiceNo: inv ? inv.InvoiceNo : null
+      };
+    });
+  }
+
+  function buildAiInventoryRows(st, useWarehouseView) {
+    const today = todayIso();
+    const pendingOrderIds = new Set(st.CustomerOrder.filter((o) => o.Status === 'Pending').map((o) => o.OrderID));
+    return st.SteelItem.filter((s) => s.IsActive).map((s) => {
+      const cat = st.ItemCategory.find((c) => c.CategoryID === s.CategoryID) || {};
+      const activeB = st.StockBatch.filter((x) => x.ItemID === s.ItemID && Number(x.RemainingKg) > 0)
+        .sort((a, b) => String(a.DateRecorded).localeCompare(String(b.DateRecorded)) || a.BatchID - b.BatchID);
+      const isLow = Number(s.StockQty) <= Number(s.ReorderLevel);
+      const status = isLow ? 'Low Stock' : 'In Stock';
+      if (useWarehouseView) {
+        const pendQty = round3(st.OrderItem.filter((oi) => oi.ItemID === s.ItemID && pendingOrderIds.has(oi.OrderID)).reduce((sum, oi) => sum + Number(oi.OrderedQty || 0), 0));
+        return {
+          ItemID: s.ItemID, ItemCode: s.ItemCode, ItemName: s.ItemName, CategoryName: cat.CategoryName || '',
+          BillingUnit: s.BillingUnit, NominalSize: s.NominalSize || null, ScheduleGauge: s.ScheduleGauge || null,
+          EndType: s.EndType || null, LengthM: s.LengthM || null, StandardWeightKg: s.StandardWeightKg || null,
+          StockQty: Number(s.StockQty), ReorderLevel: Number(s.ReorderLevel), IsLowStock: isLow,
+          StockStatus: status, ActiveBatchCount: activeB.length,
+          OldestActiveBatchNo: activeB[0] ? activeB[0].BatchNo : null, PendingOrderQty: pendQty
+        };
+      }
+      const pr = getActivePriceForDate(st, s.ItemID, today);
+      const rate = pr ? Number(pr.UnitPrice) : 0;
+      return {
+        ItemID: s.ItemID, ItemCode: s.ItemCode, ItemName: s.ItemName, CategoryName: cat.CategoryName || '',
+        BillingUnit: s.BillingUnit, NominalSize: s.NominalSize || null, ScheduleGauge: s.ScheduleGauge || null,
+        EndType: s.EndType || null, StockQty: Number(s.StockQty), ReorderLevel: Number(s.ReorderLevel),
+        IsLowStock: isLow, StockStatus: status, ActiveBatchCount: activeB.length,
+        CurrentUnitPrice: rate, EstimatedStockValue: round2(Number(s.StockQty) * rate)
+      };
+    });
+  }
+
+  function extractAiCustomerSearchTerm(question) {
+    const custCodeMatch = question.match(/\b(CUST-\d{3,6})\b/i);
+    if (custCodeMatch) return { term: custCodeMatch[1].toUpperCase(), isCode: true };
+
+    const knownPatterns = [
+      { re: /\bnorth\s*luzon\b/i, term: 'NorthLuzon' },
+      { re: /\bdpwh\b|\bbulacan\s+flood\b/i, term: 'DPWH' },
+      { re: /\b(?:quezon\s+city\s+prime|qc\s+prime|prime\s+contractors?)\b/i, term: 'Quezon City Prime' },
+      { re: /\b(?:sta\.?\s*maria|santa\s+maria)\b/i, term: 'Sta. Maria' },
+      { re: /\bcaloocan\b/i, term: 'Caloocan' },
+      { re: /\bvalenzuela\s+metro\b/i, term: 'Valenzuela Metro' },
+      { re: /\b(?:mateo\s+c?\.?\s*soriano|soriano)\b/i, term: 'Soriano' },
+      { re: /\b(?:marco\s+villanueva|villanueva)\b/i, term: 'Marco Villanueva', isWalkIn: true }
+    ];
+    for (const kp of knownPatterns) {
+      if (kp.re.test(question)) return { term: kp.term, isWalkIn: Boolean(kp.isWalkIn) };
+    }
+
+    const dynMatch = question.match(/\b(?:utang|balance|balanse|invoices?|billing|bayad|payments?|orders?|sales|soa|account|receivables?)\s+(?:ng|ni|for|of|from|kay|para\s+sa)\s+([a-z0-9][a-z0-9 .&-]{2,42})/i);
+    if (dynMatch) {
+      let candidate = dynMatch[1]
+        .replace(/\b(ngayon|today|ba|po|please|overdue|unpaid|paid|open|pending|lampas|over|more|than|this|last|month|week|year)\b.*$/i, '')
+        .trim();
+      candidate = sanitizeAiSearchTerm(candidate);
+      const ignoreGeneric = /^(all|mga|the|our|my|customer|customers|client|clients|kliyente|pipes?|tubes?|tubo|steel|bakal|scrap|pos|ewt|bir|vat|2307|bucket|buckets|today|yesterday|week|month|year|government|gov|peza|vat[\s-]?exempt|stock|inventory|warehouse|release|releases|order|orders|invoice|invoices|payment|payments|dispute|disputes|salesman|agent|carlo|carlo\s+dela\s+cruz|carlo\s+m\.?\s+dela\s+cruz|jennylyn|jennylyn\s+bautista|jennylyn\s+r\.?\s+bautista)$/i;
+      if (candidate.length >= 3 && !ignoreGeneric.test(candidate)) {
+        return { term: candidate };
+      }
+    }
+    return null;
   }
 
   function handleAIQuery(st, user, question) {
@@ -736,135 +1436,340 @@
     const tl = isTaglish(q);
     const role = user.roleName;
 
-    // REQ096: Reject non-SELECT / dangerous SQL keywords & base table probes
-    const forbidden = /\b(insert|update|delete|drop|alter|create|exec|execute|merge|truncate|grant|revoke|deny|waitfor|shutdown|revert|dbcc|xp_|sp_)\b|--|\/\*|;\s*\w/i;
-    const baseTableProbe = /\b(dbo\.)?(useraccount|passwordhash|auditlog|sys\.tables|union\s+select)\b/i;
-    if (forbidden.test(q) || baseTableProbe.test(q)) {
+    const respondBlocked = (msg) => {
       const queryId = logAIQuery(st, user.userId, q, null, false, null);
       return resp(200, {
         queryId,
-        wasExecuted: false,
         blocked: true,
-        summary: 'Security Guardrail Blocked: The KiloBill AI Assistant runs strictly read-only SELECT queries via kilobill_ai_readonly on role-authorized views. Write, delete, schema, or credential access requests are denied and logged.',
+        executed: false,
+        wasExecuted: false,
+        responseType: 'blocked',
+        answer: msg,
+        summary: msg,
+        navigationActions: [],
         sql: null,
+        generatedSql: null,
         columns: [],
         rows: [],
+        rowCount: 0,
         linkTarget: { type: null, idField: null }
       });
-    }
-
-    const asksFinancial = /\b(invoice|utang|receivable|overdue|aging|ageing|payment|bayad|ewt|withholding|2307|dispute|reklamo|memo|benta|sales|revenue|kita|pos|price|presyo|halaga|magkano|credit\s*limit)\b/i.test(ql);
-    const asksWarehouseOnly = /\b(batch|batches|fifo|lot)\b/i.test(ql);
-    const asksInventory = /\b(stock|inventory|imbentaryo|bakal|steel|pipe|tubo|reorder|low[\s-]?stock|mababa|paubos|kulang)\b/i.test(ql);
-
-    const refuse = (summary) => {
-      const queryId = logAIQuery(st, user.userId, q, null, false, null);
-      return resp(200, { queryId, blocked: true, wasExecuted: false, summary, sql: null, columns: [], rows: [], linkTarget: { type: null, idField: null } });
     };
 
-    if (role === ROLES.WAREHOUSE && asksFinancial && !asksInventory && !asksWarehouseOnly) {
-      return refuse(
-        tl
-          ? 'Paumanhin, ang Warehouse Staff role ay limitado lamang sa inventory, low-stock alerts, FIFO batches, at pending order quantities. Hindi maaring tingnan ang invoices, receivables, presyo, o sales revenue.'
-          : 'Access restricted: Your Warehouse Staff role can only query steel inventory, low-stock alerts, FIFO stock batches, and pending fulfillment quantities. Invoices, receivables, pricing, and sales data are outside your role scope.'
+    const respondNav = (topic, answer, navActions) => {
+      const navTag = '-- NAVIGATION_GUIDE: ' + topic;
+      const queryId = logAIQuery(st, user.userId, q, navTag, true, 0);
+      return resp(200, {
+        queryId,
+        blocked: false,
+        executed: true,
+        wasExecuted: true,
+        responseType: 'navigation',
+        answer,
+        summary: answer,
+        navigationActions: navActions || [],
+        sql: null,
+        generatedSql: navTag,
+        columns: [],
+        rows: [],
+        rowCount: 0,
+        linkTarget: { type: null, idField: null }
+      });
+    };
+
+    const respondData = (sql, rows, summary, linkTarget, navActions) => {
+      const limited = rows.slice(0, 50);
+      const queryId = logAIQuery(st, user.userId, q, sql, true, limited.length);
+      const columns = limited.length ? Object.keys(limited[0]) : [];
+      return resp(200, {
+        queryId,
+        blocked: false,
+        executed: true,
+        wasExecuted: true,
+        responseType: 'data',
+        answer: summary,
+        summary,
+        navigationActions: navActions || [],
+        sql,
+        generatedSql: sql,
+        columns,
+        rows: limited,
+        rowCount: limited.length,
+        linkTarget: linkTarget || { type: null, idField: null }
+      });
+    };
+
+    // Step 1: Immediate SQLi / write-attempt / base-table probe guardrail
+    if (AI_MALICIOUS_REGEX.test(q)) {
+      return respondBlocked(
+        'Security Guardrail Blocked: The KiloBill AI Assistant runs strictly read-only SELECT queries via kilobill_ai_readonly on role-authorized views. Write, delete, schema, or credential access requests are denied and logged.'
       );
+    }
+
+    // Step 2: Direct Reference Number Lookup (INV-, ORD-, SI-POS-, DR-, B-)
+    const invMatch = q.match(/\b(INV-\d{4}-\d{3,6})\b/i);
+    if (invMatch) {
+      const ref = invMatch[1].toUpperCase();
+      if (!aiHasView(role, 'vw_AI_Invoices')) {
+        return respondBlocked(tl
+          ? 'Paumanhin, hindi pinapayagan ang role mo (' + role + ') na tingnan ang Sales Invoice ' + ref + '.'
+          : 'Access restricted: Your ' + role + ' role cannot query Sales Invoice ' + ref + '.');
+      }
+      const rows = getAllInvoiceBalances(st)
+        .filter((b) => String(b.InvoiceNo || '').toUpperCase() === ref)
+        .map((b) => ({
+          InvoiceID: b.InvoiceID, InvoiceNo: b.InvoiceNo, DeliveryReceiptNo: b.DeliveryReceiptNo || null,
+          CustomerCode: b.CustomerCode, CustomerName: b.CustomerName,
+          DeliveryAddress: b.DeliveryAddress || null, SalesmanName: b.SalesmanName || null,
+          DRDate: b.DRDate ? toIsoDate(b.DRDate) : null, InvoiceDate: toIsoDate(b.InvoiceDate), DueDate: toIsoDate(b.DueDate),
+          Subtotal: Number(b.Subtotal), VATRate: Number(b.VATRate), VATAmount: Number(b.VATAmount),
+          TotalAmount: Number(b.TotalAmount), InvoiceWithholdingTax: b.InvoiceWithholdingTax,
+          PaidTotal: b.PaidTotal, WithholdingTotal: b.WithholdingTotal, CreditMemoTotal: b.CreditMemoTotal,
+          DebitMemoTotal: b.DebitMemoTotal, RemainingBalance: b.RemainingBalance,
+          DaysOverdue: b.DaysOverdue, PaymentStatus: b.PaymentStatus
+        }));
+      const sql = "SELECT TOP (10) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerCode, CustomerName, DeliveryAddress, SalesmanName, DRDate, InvoiceDate, DueDate, Subtotal, VATRate, VATAmount, TotalAmount, InvoiceWithholdingTax, PaidTotal, WithholdingTotal, CreditMemoTotal, DebitMemoTotal, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices WHERE InvoiceNo = N'" + ref + "'";
+      const r = rows[0];
+      const summary = !rows.length
+        ? (tl ? 'Walang nahanap na Sales Invoice na ' + ref + '.' : 'No Sales Invoice found matching ' + ref + '.')
+        : (tl
+          ? 'Sales Invoice ' + r.InvoiceNo + ' (' + r.CustomerName + '): Total ' + fmtPhp(r.TotalAmount) + ', Natitirang Balanse ' + fmtPhp(r.RemainingBalance) + ' (' + r.PaymentStatus + ')' + (r.SalesmanName ? ' · Salesman: ' + r.SalesmanName : '') + '.'
+          : 'Sales Invoice ' + r.InvoiceNo + ' for ' + r.CustomerName + ': Total ' + fmtPhp(r.TotalAmount) + ', Remaining Balance ' + fmtPhp(r.RemainingBalance) + ' (' + r.PaymentStatus + ')' + (r.SalesmanName ? ' · Salesman: ' + r.SalesmanName : '') + '.');
+      return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
+        { screen: 'invoices', label: 'Open Issue & Print Invoices' },
+        { screen: 'receivables', label: 'Open Receivables & Aging' }
+      ]));
+    }
+
+    const ordMatch = q.match(/\b(ORD-\d{4}-\d{3,6})\b/i);
+    if (ordMatch) {
+      const ref = ordMatch[1].toUpperCase();
+      if (!aiHasView(role, 'vw_AI_Orders')) {
+        return respondBlocked(tl
+          ? 'Paumanhin, ang Customer Order lookup (' + ref + ') ay para lamang sa Billing Clerk at Admin / Management.'
+          : 'Access restricted: Customer Order lookup (' + ref + ') is restricted to Billing Clerk and Admin / Management (your role: ' + role + ').');
+      }
+      const rows = buildAiOrdersRows(st)
+        .filter((o) => String(o.OrderNo || '').toUpperCase() === ref)
+        .map((o) => ({
+          OrderID: o.OrderID, OrderNo: o.OrderNo, OrderDate: o.OrderDate, CustomerCode: o.CustomerCode,
+          CustomerName: o.CustomerName, FulfillmentType: o.FulfillmentType, OrderStatus: o.OrderStatus,
+          DeliveryAddress: o.DeliveryAddress, SalesmanName: o.SalesmanName, LineCount: o.LineCount,
+          TotalOrderedQty: o.TotalOrderedQty, AvgDiscountPct: o.AvgDiscountPct, EstimatedSubtotal: o.EstimatedSubtotal,
+          ReleaseCount: o.ReleaseCount, TotalReportedQty: o.TotalReportedQty, TotalVerifiedQty: o.TotalVerifiedQty,
+          FlaggedMismatchCount: o.FlaggedMismatchCount, InvoiceCount: o.InvoiceCount, InvoiceNo: o.InvoiceNo
+        }));
+      const sql = "SELECT TOP (10) OrderID, OrderNo, OrderDate, CustomerCode, CustomerName, FulfillmentType, OrderStatus, DeliveryAddress, SalesmanName, LineCount, TotalOrderedQty, AvgDiscountPct, EstimatedSubtotal, ReleaseCount, TotalReportedQty, TotalVerifiedQty, FlaggedMismatchCount, InvoiceCount, InvoiceNo FROM dbo.vw_AI_Orders WHERE OrderNo = N'" + ref + "'";
+      const r = rows[0];
+      const summary = !rows.length
+        ? (tl ? 'Walang nahanap na Customer Order na ' + ref + '.' : 'No Customer Order found matching ' + ref + '.')
+        : (tl
+          ? 'Order ' + r.OrderNo + ' (' + r.CustomerName + '): Status ' + r.OrderStatus + ', ' + r.LineCount + ' line item(s), ' + r.ReleaseCount + ' release(s), ' + r.InvoiceCount + ' invoice(s)' + (r.InvoiceNo ? ' (' + r.InvoiceNo + ')' : '') + (r.SalesmanName ? ' · Salesman: ' + r.SalesmanName : '') + '.'
+          : 'Order ' + r.OrderNo + ' for ' + r.CustomerName + ': Status ' + r.OrderStatus + ', ' + r.LineCount + ' line item(s), ' + r.ReleaseCount + ' release(s), ' + r.InvoiceCount + ' invoice(s)' + (r.InvoiceNo ? ' (' + r.InvoiceNo + ')' : '') + (r.SalesmanName ? ' · Salesman: ' + r.SalesmanName : '') + '.');
+      return respondData(sql, rows, summary, { type: 'order', idField: 'OrderID' }, filterNavActions(role, [
+        { screen: 'orders', label: 'Open Customer Orders' },
+        { screen: 'verify-quantity', label: 'Open Verify Releases' }
+      ]));
+    }
+
+    const posMatch = q.match(/\b((?:SI-POS|POS|OR)-\d{4}-\d{3,6})\b/i);
+    if (posMatch) {
+      const ref = posMatch[1].toUpperCase();
+      if (!aiHasView(role, 'vw_AI_Sales')) {
+        return respondBlocked(tl
+          ? 'Paumanhin, ang POS Sales Invoice lookup (' + ref + ') ay para lamang sa Billing Clerk at Admin / Management.'
+          : 'Access restricted: POS Sales Invoice lookup (' + ref + ') is restricted to Billing Clerk and Admin / Management (your role: ' + role + ').');
+      }
+      const rows = buildAiSalesRows(st)
+        .filter((s) => String(s.ReceiptNo || '').toUpperCase() === ref)
+        .map((s) => ({
+          SaleID: s.SaleID, ReceiptNo: s.ReceiptNo, SaleDate: s.SaleDate, CustomerCode: s.CustomerCode,
+          CustomerDisplayName: s.CustomerDisplayName, WalkInCustomerName: s.WalkInCustomerName,
+          SalesmanName: s.SalesmanName, PaymentMethod: s.PaymentMethod, PaymentReference: s.PaymentReference,
+          LineCount: s.LineCount, TotalQty: s.TotalQty, Subtotal: s.Subtotal, VATRate: s.VATRate,
+          VATAmount: s.VATAmount, WithholdingTax: s.WithholdingTax, TotalAmount: s.TotalAmount,
+          LinkedInvoiceNo: s.LinkedInvoiceNo
+        }));
+      const sql = "SELECT TOP (10) SaleID, ReceiptNo, SaleDate, CustomerCode, CustomerDisplayName, WalkInCustomerName, SalesmanName, PaymentMethod, PaymentReference, LineCount, TotalQty, Subtotal, VATRate, VATAmount, WithholdingTax, TotalAmount, LinkedInvoiceNo FROM dbo.vw_AI_Sales WHERE ReceiptNo = N'" + ref + "'";
+      const r = rows[0];
+      const summary = !rows.length
+        ? (tl ? 'Walang nahanap na POS Sales Invoice na ' + ref + '.' : 'No POS Sales Invoice found matching ' + ref + '.')
+        : (tl
+          ? 'POS Sales Invoice ' + r.ReceiptNo + ' (' + r.CustomerDisplayName + '): ' + fmtPhp(r.TotalAmount) + ' via ' + r.PaymentMethod + (r.SalesmanName ? ' · Salesman: ' + r.SalesmanName : '') + '.'
+          : 'POS Sales Invoice ' + r.ReceiptNo + ' for ' + r.CustomerDisplayName + ': ' + fmtPhp(r.TotalAmount) + ' via ' + r.PaymentMethod + (r.SalesmanName ? ' · Salesman: ' + r.SalesmanName : '') + '.');
+      return respondData(sql, rows, summary, { type: 'sale', idField: 'SaleID' }, filterNavActions(role, [
+        { screen: 'pos', label: 'Open Point of Sale (POS)' },
+        { screen: 'reports', label: 'Open Executive Reports' }
+      ]));
+    }
+
+    const drMatch = q.match(/\b(DR-\d{4}-\d{3,6}[A-Z]?)\b/i);
+    if (drMatch) {
+      const ref = drMatch[1].toUpperCase();
+      if (!aiHasView(role, 'vw_AI_Invoices')) {
+        return respondBlocked(tl
+          ? 'Paumanhin, ang Delivery Receipt invoice lookup (' + ref + ') ay hindi sakop ng role mo (' + role + ').'
+          : 'Access restricted: Delivery Receipt invoice lookup (' + ref + ') is outside your ' + role + ' role scope.');
+      }
+      const rows = getAllInvoiceBalances(st)
+        .filter((b) => String(b.DeliveryReceiptNo || '').toUpperCase() === ref)
+        .map((b) => ({
+          InvoiceID: b.InvoiceID, InvoiceNo: b.InvoiceNo, DeliveryReceiptNo: b.DeliveryReceiptNo,
+          DRDate: b.DRDate ? toIsoDate(b.DRDate) : null, CustomerCode: b.CustomerCode, CustomerName: b.CustomerName,
+          DeliveryAddress: b.DeliveryAddress || null, SalesmanName: b.SalesmanName || null,
+          InvoiceDate: toIsoDate(b.InvoiceDate), DueDate: toIsoDate(b.DueDate),
+          TotalAmount: Number(b.TotalAmount), RemainingBalance: b.RemainingBalance, PaymentStatus: b.PaymentStatus
+        }));
+      const sql = "SELECT TOP (10) InvoiceID, InvoiceNo, DeliveryReceiptNo, DRDate, CustomerCode, CustomerName, DeliveryAddress, SalesmanName, InvoiceDate, DueDate, TotalAmount, RemainingBalance, PaymentStatus FROM dbo.vw_AI_Invoices WHERE DeliveryReceiptNo = N'" + ref + "'";
+      const r = rows[0];
+      const summary = !rows.length
+        ? (tl
+          ? 'Wala pang naka-issue na Sales Invoice para sa ' + ref + '. Maaaring naghihintay pa ito ng verification sa Verify Releases o invoicing sa Issue & Print Invoices.'
+          : 'No Sales Invoice has been issued yet for ' + ref + '. It may still be awaiting verification in Verify Releases or ready in Issue & Print Invoices.')
+        : (tl
+          ? 'Ang ' + r.DeliveryReceiptNo + ' ay naka-link sa Sales Invoice ' + r.InvoiceNo + ' (' + r.CustomerName + ') — Total ' + fmtPhp(r.TotalAmount) + ', Balanse ' + fmtPhp(r.RemainingBalance) + ' (' + r.PaymentStatus + ').'
+          : r.DeliveryReceiptNo + ' is billed under Sales Invoice ' + r.InvoiceNo + ' (' + r.CustomerName + ') — Total ' + fmtPhp(r.TotalAmount) + ', Balance ' + fmtPhp(r.RemainingBalance) + ' (' + r.PaymentStatus + ').');
+      return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
+        { screen: 'invoices', label: 'Open Issue & Print Invoices' },
+        { screen: 'verify-quantity', label: 'Open Verify Releases' },
+        { screen: 'receivables', label: 'Open Receivables & Aging' }
+      ]));
+    }
+
+    const batchMatch = q.match(/\b(B-\d{4}-\d{3,6})\b/i);
+    if (batchMatch) {
+      const ref = batchMatch[1].toUpperCase();
+      if (!aiHasView(role, 'vw_AI_StockBatches')) {
+        return respondBlocked(tl
+          ? 'Paumanhin, ang FIFO batch lookup (' + ref + ') ay para lamang sa Warehouse Staff at Admin / Management.'
+          : 'Access restricted: FIFO stock batch lookup (' + ref + ') is restricted to Warehouse Staff and Admin / Management.');
+      }
+      const rows = st.StockBatch
+        .filter((b) => String(b.BatchNo || '').toUpperCase() === ref)
+        .map((b) => {
+          const it = st.SteelItem.find((s) => s.ItemID === b.ItemID) || {};
+          return {
+            BatchID: b.BatchID, BatchNo: b.BatchNo, ItemID: b.ItemID, ItemCode: it.ItemCode || '',
+            ItemName: it.ItemName || '', BillingUnit: it.BillingUnit || 'Piece', SourceType: b.SourceType,
+            QuantityKg: Number(b.QuantityKg), RemainingKg: Number(b.RemainingKg),
+            ConsumedKg: round3(Number(b.QuantityKg) - Number(b.RemainingKg)),
+            DateRecorded: toIsoDate(b.DateRecorded), BatchStatus: Number(b.RemainingKg) > 0 ? 'Active' : 'Depleted'
+          };
+        });
+      const sql = "SELECT TOP (10) BatchID, BatchNo, ItemID, ItemCode, ItemName, BillingUnit, SourceType, QuantityKg, RemainingKg, ConsumedKg, DateRecorded, BatchStatus FROM dbo.vw_AI_StockBatches WHERE BatchNo = N'" + ref + "'";
+      const r = rows[0];
+      const summary = !rows.length
+        ? (tl ? 'Walang nahanap na FIFO batch na ' + ref + '.' : 'No FIFO stock batch found matching ' + ref + '.')
+        : (tl
+          ? 'Batch ' + r.BatchNo + ' (' + r.ItemCode + ' — ' + r.ItemName + '): Natitirang stock ' + (r.BillingUnit === 'Piece' ? fmtPcs(r.RemainingKg) : fmtKg(r.RemainingKg)) + ' (' + r.BatchStatus + ').'
+          : 'Batch ' + r.BatchNo + ' (' + r.ItemCode + ' — ' + r.ItemName + '): ' + (r.BillingUnit === 'Piece' ? fmtPcs(r.RemainingKg) : fmtKg(r.RemainingKg)) + ' remaining (' + r.BatchStatus + ').');
+      return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
+        { screen: 'inventory', label: 'Open Inventory & FIFO' }
+      ]));
+    }
+
+    // Step 3: Role-Aware Navigation & How-To Assistant (English / Filipino / Taglish)
+    const navResult = resolveNavigationIntent(q, role);
+    if (navResult) {
+      return respondNav(navResult.topic, navResult.answer, navResult.navigationActions);
+    }
+
+    // Step 4: Cross-role domain guardrails
+    const asksPrice = /\b(price|prices|pricelist|price\s+list|presyo|halaga|magkano|how\s+much|rate)\b/i.test(ql);
+    const asksFinancial = asksPrice || /\b(invoice|invoices|utang|receivable|receivables|overdue|aging|ageing|payment|payments|bayad|ewt|withholding|2307|dispute|disputes|reklamo|memo|memos|benta|sales|sale|revenue|kita|pos|credit\s*limit|collectible|balanse|balance|pdc|gcash|maya)\b/i.test(ql);
+    const asksWarehouseOnly = /\b(batch|batches|fifo|lot)\b/i.test(ql);
+    const asksInventory = /\b(stock|inventory|imbentaryo|bakal|steel|pipe|pipes|tubo|tube|tubes|scrap|reorder|low[\s-]?(?:on\s+)?stock|mababa|paubos|kulang)\b/i.test(ql);
+
+    if (role === ROLES.WAREHOUSE && asksFinancial) {
+      return respondBlocked(tl
+        ? 'Paumanhin, ang Warehouse Staff role ay limitado lamang sa inventory, low-stock alerts, FIFO batches, at pending order quantities. Hindi maaring tingnan ang invoices, receivables, presyo, o sales revenue.'
+        : 'Access restricted: Your Warehouse Staff role can only query steel inventory, low-stock alerts, FIFO stock batches, and pending fulfillment quantities. Invoices, receivables, pricing, and sales data are outside your role scope.');
     }
 
     if (role === ROLES.ACCOUNTING && (asksWarehouseOnly || asksInventory) && !asksFinancial) {
-      return refuse(
-        tl
-          ? 'Paumanhin, ang Accounting Staff role ay naka-scope lamang sa invoices, receivables aging, payments/EWT, at billing disputes. Hindi sakop ang warehouse stock o FIFO batches.'
-          : 'Access restricted: Your Accounting Staff role is scoped to invoices, receivables aging, payments/EWT, and billing disputes. Warehouse inventory and FIFO batch views are outside your role scope.'
-      );
+      return respondBlocked(tl
+        ? 'Paumanhin, ang Accounting Staff role ay naka-scope lamang sa invoices, receivables aging, payments/EWT, at billing disputes. Hindi sakop ang warehouse stock o FIFO batches.'
+        : 'Access restricted: Your Accounting Staff role is scoped to invoices, receivables aging, payments/EWT, and billing disputes. Warehouse inventory and FIFO batch views are outside your role scope.');
     }
 
-    let sql = '';
-    let rows = [];
-    let summary = '';
-    let linkTarget = { type: null, idField: null };
-
-    // 1. Flagged quantity/weight mismatches
-    if (/\b(mismatch|flagged|discrepancy|variance|magkaiba|hindi\s+tugma|timbang)\b/i.test(ql)) {
+    // Step 5.1: Flagged quantity/weight mismatches & unverified warehouse releases
+    if (/\b(mismatch|flagged|discrepancy|variance|magkaiba|hindi\s+tugma|timbang|unverified|pending\s+verification|for\s+verification|awaiting\s+verification)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_AI_Orders')) {
-        return refuse('Quantity/weight mismatch verification views are restricted to Billing Clerk and Admin / Management roles (your role: ' + role + ').');
+        return respondBlocked('Quantity/weight verification views are restricted to Billing Clerk and Admin / Management roles (your role: ' + role + ').');
       }
-      const orderIdsWithFlags = new Set();
-      for (const ri of st.ReleaseItem) {
-        if (ri.IsFlagged) {
-          const wr = st.WarehouseRelease.find((w) => w.ReleaseID === ri.ReleaseID);
-          if (wr) orderIdsWithFlags.add(wr.OrderID);
-        }
-      }
-      rows = st.CustomerOrder
-        .filter((o) => orderIdsWithFlags.has(o.OrderID))
-        .map((o) => {
-          const c = st.Customer.find((x) => x.CustomerID === o.CustomerID) || {};
-          const oItems = st.OrderItem.filter((oi) => oi.OrderID === o.OrderID);
-          const rels = st.WarehouseRelease.filter((w) => w.OrderID === o.OrderID);
-          const relItems = st.ReleaseItem.filter((ri) => rels.some((w) => w.ReleaseID === ri.ReleaseID));
-          return {
-            OrderID: o.OrderID,
-            OrderNo: o.OrderNo,
-            OrderDate: toIsoDate(o.OrderDate),
-            CustomerName: c.CustomerName || '',
-            OrderStatus: o.Status,
-            TotalOrderedQty: round3(oItems.reduce((s, x) => s + Number(x.OrderedQty || 0), 0)),
-            TotalReportedQty: round3(relItems.reduce((s, x) => s + Number(x.ReportedKg || 0), 0)),
-            TotalDeliveryReceiptQty: round3(relItems.reduce((s, x) => s + Number(x.DeliveryReceiptKg || 0), 0)),
-            TotalVerifiedQty: round3(relItems.reduce((s, x) => s + Number(x.VerifiedKg || 0), 0)),
-            FlaggedMismatchCount: relItems.filter((x) => x.IsFlagged).length
-          };
-        })
-        .sort((a, b) => b.OrderDate.localeCompare(a.OrderDate));
-      sql = 'SELECT TOP (50) OrderID, OrderNo, OrderDate, CustomerName, OrderStatus, TotalOrderedQty, TotalReportedQty, TotalDeliveryReceiptQty, TotalVerifiedQty, FlaggedMismatchCount FROM dbo.vw_AI_Orders WHERE FlaggedMismatchCount > 0 ORDER BY OrderDate DESC';
-      summary = rows.length === 0
-        ? (tl ? 'Walang naka-flag na quantity/weight mismatch sa ngayon.' : 'There are currently no flagged quantity/weight mismatches.')
-        : (tl ? 'May ' + rows.length + ' order na may naka-flag na quantity/weight mismatch. I-click ang row para buksan ang order.' : 'Found ' + rows.length + ' order(s) with flagged quantity/weight mismatches. Click any row to inspect the order.');
-      linkTarget = { type: 'order', idField: 'OrderID' };
-    } else if (/\b(low[\s-]?stock|mababa|kulang|paubos|ubos|reorder|restock|kritikal)\b/i.test(ql)) {
+      const wantsUnverifiedAll = /\b(unverified|pending\s+verification|for\s+verification|awaiting\s+verification)\b/i.test(ql);
+      const rows = buildAiOrdersRows(st)
+        .filter((o) => wantsUnverifiedAll
+          ? (o.ReleaseCount > 0 && (o.OrderStatus === 'Released' || o.FlaggedMismatchCount > 0 || o.TotalVerifiedQty < o.TotalReportedQty))
+          : o.FlaggedMismatchCount > 0)
+        .sort((a, b) => b.OrderDate.localeCompare(a.OrderDate))
+        .map((o) => wantsUnverifiedAll
+          ? {
+            OrderID: o.OrderID, OrderNo: o.OrderNo, OrderDate: o.OrderDate, CustomerName: o.CustomerName,
+            SalesmanName: o.SalesmanName, OrderStatus: o.OrderStatus, ReleaseCount: o.ReleaseCount,
+            TotalOrderedQty: o.TotalOrderedQty, TotalReportedQty: o.TotalReportedQty,
+            TotalDeliveryReceiptQty: o.TotalDeliveryReceiptQty, TotalVerifiedQty: o.TotalVerifiedQty,
+            FlaggedMismatchCount: o.FlaggedMismatchCount
+          }
+          : {
+            OrderID: o.OrderID, OrderNo: o.OrderNo, OrderDate: o.OrderDate, CustomerName: o.CustomerName,
+            SalesmanName: o.SalesmanName, OrderStatus: o.OrderStatus, TotalOrderedQty: o.TotalOrderedQty,
+            TotalReportedQty: o.TotalReportedQty, TotalDeliveryReceiptQty: o.TotalDeliveryReceiptQty,
+            TotalVerifiedQty: o.TotalVerifiedQty, FlaggedMismatchCount: o.FlaggedMismatchCount
+          });
+      const sql = wantsUnverifiedAll
+        ? "SELECT TOP (50) OrderID, OrderNo, OrderDate, CustomerName, SalesmanName, OrderStatus, ReleaseCount, TotalOrderedQty, TotalReportedQty, TotalDeliveryReceiptQty, TotalVerifiedQty, FlaggedMismatchCount FROM dbo.vw_AI_Orders WHERE ReleaseCount > 0 AND (OrderStatus = N'Released' OR FlaggedMismatchCount > 0 OR TotalVerifiedQty < TotalReportedQty) ORDER BY OrderDate DESC"
+        : 'SELECT TOP (50) OrderID, OrderNo, OrderDate, CustomerName, SalesmanName, OrderStatus, TotalOrderedQty, TotalReportedQty, TotalDeliveryReceiptQty, TotalVerifiedQty, FlaggedMismatchCount FROM dbo.vw_AI_Orders WHERE FlaggedMismatchCount > 0 ORDER BY OrderDate DESC';
+      const summary = rows.length === 0
+        ? (tl ? 'Walang unverified release o flagged mismatch sa ngayon.' : 'There are currently no unverified warehouse releases or flagged quantity mismatches.')
+        : (tl ? 'May ' + rows.length + ' order na may unverified release / flagged mismatch. I-click ang row o buksan ang Verify Releases.' : 'Found ' + rows.length + ' order(s) with unverified releases or flagged quantity mismatches. Click any row or open Verify Releases.');
+      return respondData(sql, rows, summary, { type: 'order', idField: 'OrderID' }, filterNavActions(role, [
+        { screen: 'verify-quantity', label: 'Open Verify Releases' },
+        { screen: 'orders', label: 'Open Customer Orders' }
+      ]));
+    }
+
+    // Step 5.2: Low-stock items / Reorder alerts
+    if (/\b(low[\s-]?(?:on\s+)?stock|mababa|kulang|paubos|ubos|reorder|restock|kritikal)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_AI_Warehouse') && !aiHasView(role, 'vw_AI_Inventory')) {
-        return refuse('Inventory views are not authorized for role "' + role + '".');
+        return respondBlocked('Inventory views are not authorized for role "' + role + '".');
       }
       const useWarehouseView = role === ROLES.WAREHOUSE;
-      const today = todayIso();
-      const pendingOrderIds = new Set(st.CustomerOrder.filter((o) => o.Status === 'Pending').map((o) => o.OrderID));
-      rows = st.SteelItem
-        .filter((s) => s.IsActive && Number(s.StockQty) <= Number(s.ReorderLevel))
-        .sort((a, b) => Number(a.StockQty) - Number(b.StockQty))
-        .map((s) => {
-          const cat = st.ItemCategory.find((c) => c.CategoryID === s.CategoryID) || {};
-          const activeB = st.StockBatch.filter((x) => x.ItemID === s.ItemID && Number(x.RemainingKg) > 0)
-            .sort((a, b) => String(a.DateRecorded).localeCompare(String(b.DateRecorded)));
-          if (useWarehouseView) {
-            const pendQty = round3(st.OrderItem.filter((oi) => oi.ItemID === s.ItemID && pendingOrderIds.has(oi.OrderID)).reduce((sum, oi) => sum + Number(oi.OrderedQty || 0), 0));
-            return {
-              ItemID: s.ItemID, ItemCode: s.ItemCode, ItemName: s.ItemName, CategoryName: cat.CategoryName || '',
-              BillingUnit: s.BillingUnit, NominalSize: s.NominalSize, ScheduleGauge: s.ScheduleGauge,
-              StockQty: Number(s.StockQty), ReorderLevel: Number(s.ReorderLevel), StockStatus: 'Low Stock',
-              ActiveBatchCount: activeB.length, OldestActiveBatchNo: activeB[0] ? activeB[0].BatchNo : null, PendingOrderQty: pendQty
-            };
+      const rows = buildAiInventoryRows(st, useWarehouseView)
+        .filter((x) => x.IsLowStock)
+        .sort((a, b) => a.StockQty - b.StockQty)
+        .map((x) => useWarehouseView
+          ? {
+            ItemID: x.ItemID, ItemCode: x.ItemCode, ItemName: x.ItemName, CategoryName: x.CategoryName,
+            BillingUnit: x.BillingUnit, NominalSize: x.NominalSize, ScheduleGauge: x.ScheduleGauge,
+            StockQty: x.StockQty, ReorderLevel: x.ReorderLevel, StockStatus: x.StockStatus,
+            ActiveBatchCount: x.ActiveBatchCount, OldestActiveBatchNo: x.OldestActiveBatchNo, PendingOrderQty: x.PendingOrderQty
           }
-          const pr = getActivePriceForDate(st, s.ItemID, today);
-          return {
-            ItemID: s.ItemID, ItemCode: s.ItemCode, ItemName: s.ItemName, CategoryName: cat.CategoryName || '',
-            BillingUnit: s.BillingUnit, NominalSize: s.NominalSize, ScheduleGauge: s.ScheduleGauge,
-            StockQty: Number(s.StockQty), ReorderLevel: Number(s.ReorderLevel), StockStatus: 'Low Stock',
-            ActiveBatchCount: activeB.length, CurrentUnitPrice: pr ? Number(pr.UnitPrice) : 0
-          };
-        });
-      sql = useWarehouseView
+          : {
+            ItemID: x.ItemID, ItemCode: x.ItemCode, ItemName: x.ItemName, CategoryName: x.CategoryName,
+            BillingUnit: x.BillingUnit, NominalSize: x.NominalSize, ScheduleGauge: x.ScheduleGauge,
+            StockQty: x.StockQty, ReorderLevel: x.ReorderLevel, StockStatus: x.StockStatus,
+            ActiveBatchCount: x.ActiveBatchCount, CurrentUnitPrice: x.CurrentUnitPrice
+          });
+      const sql = useWarehouseView
         ? 'SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, StockQty, ReorderLevel, StockStatus, ActiveBatchCount, OldestActiveBatchNo, PendingOrderQty FROM dbo.vw_AI_Warehouse WHERE IsLowStock = 1 AND IsActive = 1 ORDER BY StockQty ASC'
         : "SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, StockQty, ReorderLevel, StockStatus, ActiveBatchCount, CurrentUnitPrice FROM dbo.vw_AI_Inventory WHERE StockStatus = N'Low Stock' AND IsActive = 1 ORDER BY StockQty ASC";
-      summary = rows.length === 0
+      const summary = rows.length === 0
         ? (tl ? 'Magandang balita — lahat ng active na bakal at tubo ay nasa ibabaw ng reorder level.' : 'All active steel items are currently above their reorder levels.')
-        : (tl ? 'May ' + rows.length + ' steel item na mababa na ang stock (' + fmtDualUnitSummary(rows, 'StockQty') + '). I-click ang row para tingnan sa Inventory.' : 'Found ' + rows.length + ' steel item(s) at or below reorder level (' + fmtDualUnitSummary(rows, 'StockQty') + '). Click any row to open the item in Inventory.');
-      linkTarget = { type: 'item', idField: 'ItemID' };
-    } else if (/\b(fifo|batch|batches|oldest|pinakaluma|luma|remaining\s+kilo|remaining\s+kg|remaining\s+stock|lot)\b/i.test(ql)) {
+        : (tl ? 'May ' + rows.length + ' steel item na mababa na ang stock (' + fmtDualUnitSummary(rows, 'StockQty') + '). I-click ang row para tingnan sa Inventory.' : 'Found ' + rows.length + ' steel item(s) at or below reorder level (' + fmtDualUnitSummary(rows, 'StockQty') + '). Click any row to open Inventory.');
+      return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
+        { screen: 'inventory', label: 'Open Inventory & FIFO' },
+        { screen: 'price-list', label: 'Open Dynamic Price List' }
+      ]));
+    }
+
+    // Step 5.3: FIFO Stock Batches
+    if (/\b(fifo|batch|batches|oldest|pinakaluma|luma|remaining\s+kilo|remaining\s+kg|remaining\s+stock|lot)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_AI_StockBatches')) {
-        return refuse('FIFO Stock Batch views are restricted to Warehouse Staff and Admin / Management (your role: ' + role + ').');
+        return respondBlocked('FIFO Stock Batch views are restricted to Warehouse Staff and Admin / Management (your role: ' + role + ').');
       }
       const showAll = /\b(all|lahat|depleted|ubos)\b/i.test(ql);
-      rows = st.StockBatch
+      const rows = st.StockBatch
         .filter((b) => showAll || Number(b.RemainingKg) > 0)
         .sort((a, b) => String(a.DateRecorded).localeCompare(String(b.DateRecorded)) || a.BatchID - b.BatchID)
         .map((b) => {
@@ -877,19 +1782,358 @@
             DateRecorded: toIsoDate(b.DateRecorded), BatchStatus: Number(b.RemainingKg) > 0 ? 'Active' : 'Depleted'
           };
         });
-      sql = showAll
+      const sql = showAll
         ? 'SELECT TOP (50) BatchID, BatchNo, ItemID, ItemCode, ItemName, BillingUnit, NominalSize, SourceType, QuantityKg, RemainingKg, ConsumedKg, DateRecorded, BatchStatus FROM dbo.vw_AI_StockBatches ORDER BY DateRecorded ASC, BatchID ASC'
         : 'SELECT TOP (50) BatchID, BatchNo, ItemID, ItemCode, ItemName, BillingUnit, NominalSize, SourceType, QuantityKg, RemainingKg, ConsumedKg, DateRecorded, BatchStatus FROM dbo.vw_AI_StockBatches WHERE RemainingKg > 0 ORDER BY DateRecorded ASC, BatchID ASC';
-      summary = tl
+      const summary = tl
         ? 'May ' + rows.length + ' FIFO batch (pinakaluma muna) na may kabuuang ' + fmtDualUnitSummary(rows, 'RemainingKg') + ' remaining stock.'
         : 'Showing ' + rows.length + ' FIFO stock batch(es) ordered oldest-first with ' + fmtDualUnitSummary(rows, 'RemainingKg') + ' total remaining stock.';
-      linkTarget = { type: 'item', idField: 'ItemID' };
-    } else if (/\b(dispute|disputes|reklamo|complaint)\b/i.test(ql)) {
+      return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
+        { screen: 'inventory', label: 'Open Inventory & FIFO' }
+      ]));
+    }
+
+    // Step 5.4: Smart Dynamic Product / Price / Stock Lookup
+    const prodPredicates = [];
+    const prodWhereParts = [];
+    const prodDescriptors = [];
+    const codeMatch = q.match(/\b((?:GFT|BST|GI|BI|SCR)-[A-Z0-9-]+)\b/i);
+    if (codeMatch) {
+      const code = sanitizeAiSearchTerm(codeMatch[1].toUpperCase());
+      if (code) {
+        prodPredicates.push((x) => String(x.ItemCode || '').toUpperCase().includes(code));
+        prodWhereParts.push("ItemCode LIKE N'%" + code + "%'");
+        prodDescriptors.push(code);
+      }
+    }
+    if (/\b(?:1[\s-]?1\/2|1\.5)\s*(?:inch|in|"|''|pulgada)?\b|\b40\s*mm\b/i.test(ql)) {
+      prodPredicates.push((x) => String(x.NominalSize || '').includes('1-1/2') || String(x.ItemName || '').toLowerCase().includes('40mm'));
+      prodWhereParts.push("(NominalSize LIKE N'%1-1/2%' OR ItemName LIKE N'%40mm%')");
+      prodDescriptors.push('1-1/2" (40mm)');
+    } else if (/(?:^|[^\d/.])2\s*(?:-| )?(?:inch|inches|in\b|"|''|pulgada)|\b50\s*mm\b|\bdos\s+pulgada\b/i.test(ql)) {
+      prodPredicates.push((x) => String(x.NominalSize || '').startsWith('2"') || String(x.ItemName || '').toLowerCase().includes('50mm'));
+      prodWhereParts.push("(NominalSize LIKE N'2\"%' OR ItemName LIKE N'%50mm%')");
+      prodDescriptors.push('2" (50mm)');
+    } else if (/(?:^|[^\d/.])4\s*(?:-| )?(?:inch|inches|in\b|"|''|pulgada)|\b100\s*mm\b|\bkwatro\s+pulgada\b/i.test(ql)) {
+      prodPredicates.push((x) => String(x.NominalSize || '').startsWith('4"') || String(x.ItemName || '').toLowerCase().includes('100mm'));
+      prodWhereParts.push("(NominalSize LIKE N'4\"%' OR ItemName LIKE N'%100mm%')");
+      prodDescriptors.push('4" (100mm)');
+    }
+    if (/\b(?:sch\.?\s*20|schedule\s*20|s20)\b/i.test(ql)) {
+      prodPredicates.push((x) => String(x.ScheduleGauge || '').toLowerCase().includes('sch. 20') || String(x.ItemCode || '').toUpperCase().includes('S20'));
+      prodWhereParts.push("(ScheduleGauge LIKE N'%Sch. 20%' OR ItemCode LIKE N'%S20%')");
+      prodDescriptors.push('Sch. 20');
+    } else if (/\b(?:sch\.?\s*40|schedule\s*40|s40)\b/i.test(ql)) {
+      prodPredicates.push((x) => String(x.ScheduleGauge || '').toLowerCase().includes('sch. 40') || String(x.ItemCode || '').toUpperCase().includes('S40'));
+      prodWhereParts.push("(ScheduleGauge LIKE N'%Sch. 40%' OR ItemCode LIKE N'%S40%')");
+      prodDescriptors.push('Sch. 40');
+    }
+    if (/\b(?:heavy\s+gauge|heavy|hg|makapal)\b/i.test(ql)) {
+      prodPredicates.push((x) => String(x.ScheduleGauge || '').toLowerCase().includes('heavy') || String(x.ItemCode || '').toUpperCase().includes('HG'));
+      prodWhereParts.push("(ScheduleGauge LIKE N'%Heavy%' OR ItemCode LIKE N'%HG%')");
+      prodDescriptors.push('Heavy Gauge');
+    } else if (/\b(?:light\s+gauge|light|lg|manipis)\b/i.test(ql)) {
+      prodPredicates.push((x) => String(x.ScheduleGauge || '').toLowerCase().includes('light') || String(x.ItemCode || '').toUpperCase().includes('LG'));
+      prodWhereParts.push("(ScheduleGauge LIKE N'%Light%' OR ItemCode LIKE N'%LG%')");
+      prodDescriptors.push('Light Gauge');
+    }
+    if (/\bfence\b/i.test(ql)) {
+      prodPredicates.push((x) => String(x.ItemName || '').toLowerCase().includes('fence') || String(x.CategoryName || '').toLowerCase().includes('fence'));
+      prodWhereParts.push("(ItemName LIKE N'%Fence%' OR CategoryName LIKE N'%Fence%')");
+      prodDescriptors.push('Fence Tube');
+    }
+    if (/\bstructural\b/i.test(ql)) {
+      prodPredicates.push((x) => String(x.ItemName || '').toLowerCase().includes('structural') || String(x.CategoryName || '').toLowerCase().includes('structural'));
+      prodWhereParts.push("(ItemName LIKE N'%Structural%' OR CategoryName LIKE N'%Structural%')");
+      prodDescriptors.push('Structural Tube');
+    }
+    if (/\b(?:scrap|offcuts?|coil\s*trim|bulk\s+steel|tira)\b/i.test(ql)) {
+      prodPredicates.push((x) => x.BillingUnit === 'Kg' || String(x.CategoryName || '').toLowerCase().includes('scrap') || String(x.ItemName || '').toLowerCase().includes('scrap'));
+      prodWhereParts.push("(BillingUnit = N'Kg' OR CategoryName LIKE N'%Scrap%' OR ItemName LIKE N'%Scrap%')");
+      prodDescriptors.push('Scrap / Bulk (Kg)');
+    } else if (/\b(?:g\.?i\.?|galvanized|galv)\b/i.test(ql)) {
+      prodPredicates.push((x) => {
+        const n = String(x.ItemName || '').toLowerCase();
+        const c = String(x.CategoryName || '').toLowerCase();
+        const ic = String(x.ItemCode || '').toUpperCase();
+        return n.includes('g.i.') || n.includes('galvanized') || c.includes('galvanized') || ic.startsWith('GI-') || ic.startsWith('GFT-');
+      });
+      prodWhereParts.push("(ItemName LIKE N'%G.I.%' OR ItemName LIKE N'%Galvanized%' OR CategoryName LIKE N'%Galvanized%' OR ItemCode LIKE N'GI-%' OR ItemCode LIKE N'GFT-%')");
+      prodDescriptors.push('Galvanized / G.I.');
+    } else if (/\b(?:b\.?i\.?|black\s+iron|black\s+pipe)\b/i.test(ql)) {
+      prodPredicates.push((x) => {
+        const n = String(x.ItemName || '').toLowerCase();
+        const c = String(x.CategoryName || '').toLowerCase();
+        const ic = String(x.ItemCode || '').toUpperCase();
+        return n.includes('b.i.') || n.includes('black iron') || c.includes('black iron') || ic.startsWith('BI-') || ic.startsWith('BST-');
+      });
+      prodWhereParts.push("(ItemName LIKE N'%B.I.%' OR ItemName LIKE N'%Black Iron%' OR CategoryName LIKE N'%Black Iron%' OR ItemCode LIKE N'BI-%' OR ItemCode LIKE N'BST-%')");
+      prodDescriptors.push('Black Iron / B.I.');
+    } else if (/\b(?:list\s+all\s+pipes|all\s+pipes|all\s+tubes|lahat\s+ng\s+tubo|pipes\s+only|per\s+piece\s+items?)\b/i.test(ql)) {
+      prodPredicates.push((x) => x.BillingUnit === 'Piece');
+      prodWhereParts.push("BillingUnit = N'Piece'");
+      prodDescriptors.push('All Pipes (Piece)');
+    }
+
+    if (prodPredicates.length > 0) {
+      const whereSql = prodWhereParts.join(' AND ');
+      const descLabel = prodDescriptors.join(' ');
+      if (asksPrice) {
+        if (!aiHasView(role, 'vw_CurrentPriceList')) {
+          return respondBlocked(tl
+            ? 'Paumanhin, ang pagtingin ng presyo ng produkto ay para lamang sa Admin / Management at Billing Clerk (ang role mo ay ' + role + ').'
+            : 'Access restricted: Product pricing views are restricted to Admin / Management and Billing Clerk (your role: ' + role + ').');
+        }
+        const rows = getCurrentPriceList(st)
+          .filter((x) => prodPredicates.every((fn) => fn(x)))
+          .sort((a, b) => a.CategoryName.localeCompare(b.CategoryName) || a.UnitPrice - b.UnitPrice)
+          .map((p) => ({
+            ItemID: p.ItemID, ItemCode: p.ItemCode, ItemName: p.ItemName, CategoryName: p.CategoryName,
+            BillingUnit: p.BillingUnit, NominalSize: p.NominalSize, ScheduleGauge: p.ScheduleGauge,
+            EndType: p.EndType, UnitPrice: p.UnitPrice, EffectiveDate: toIsoDate(p.EffectiveDate), StockQty: p.StockQty
+          }));
+        const sql = 'SELECT TOP (25) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, EndType, UnitPrice, EffectiveDate, StockQty FROM dbo.vw_CurrentPriceList WHERE ' + whereSql + ' ORDER BY CategoryName ASC, UnitPrice ASC';
+        const highlights = rows.slice(0, 3).map((r) => r.ItemCode + ': ' + fmtPhp(r.UnitPrice) + '/' + (r.BillingUnit === 'Piece' ? 'pc' : 'kg')).join(' · ');
+        const summary = !rows.length
+          ? (tl ? 'Walang nahanap na aktibong produkto para sa "' + descLabel + '" sa Price List.' : 'No active products matched "' + descLabel + '" in the current Price List.')
+          : (tl ? 'May ' + rows.length + ' produktong tugma sa "' + descLabel + '" (12% VAT-inclusive): ' + highlights + '.' : 'Found ' + rows.length + ' matching product(s) for "' + descLabel + '" (12% VAT-inclusive): ' + highlights + '.');
+        return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
+          { screen: 'price-list', label: 'Open Dynamic Price List' },
+          { screen: 'orders', label: 'Open Customer Orders' }
+        ]));
+      }
+      if (role === ROLES.WAREHOUSE) {
+        const rows = buildAiInventoryRows(st, true)
+          .filter((x) => prodPredicates.every((fn) => fn(x)))
+          .sort((a, b) => a.StockQty - b.StockQty)
+          .map((x) => ({
+            ItemID: x.ItemID, ItemCode: x.ItemCode, ItemName: x.ItemName, CategoryName: x.CategoryName,
+            BillingUnit: x.BillingUnit, NominalSize: x.NominalSize, ScheduleGauge: x.ScheduleGauge,
+            StockQty: x.StockQty, ReorderLevel: x.ReorderLevel, StockStatus: x.StockStatus,
+            ActiveBatchCount: x.ActiveBatchCount, OldestActiveBatchNo: x.OldestActiveBatchNo, PendingOrderQty: x.PendingOrderQty
+          }));
+        const sql = 'SELECT TOP (25) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, StockQty, ReorderLevel, StockStatus, ActiveBatchCount, OldestActiveBatchNo, PendingOrderQty FROM dbo.vw_AI_Warehouse WHERE IsActive = 1 AND ' + whereSql + ' ORDER BY StockQty ASC';
+        const summary = !rows.length
+          ? (tl ? 'Walang nahanap na steel item para sa "' + descLabel + '" sa warehouse inventory.' : 'No active warehouse steel items matched "' + descLabel + '".')
+          : (tl ? 'May ' + rows.length + ' item na tugma sa "' + descLabel + '" — kabuuang stock on hand: ' + fmtDualUnitSummary(rows, 'StockQty') + '.' : 'Found ' + rows.length + ' item(s) matching "' + descLabel + '" with ' + fmtDualUnitSummary(rows, 'StockQty') + ' total stock on hand.');
+        return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
+          { screen: 'inventory', label: 'Open Inventory & FIFO' }
+        ]));
+      }
+      if (aiHasView(role, 'vw_AI_Inventory')) {
+        const rows = buildAiInventoryRows(st, false)
+          .filter((x) => prodPredicates.every((fn) => fn(x)))
+          .sort((a, b) => a.StockQty - b.StockQty)
+          .map((x) => ({
+            ItemID: x.ItemID, ItemCode: x.ItemCode, ItemName: x.ItemName, CategoryName: x.CategoryName,
+            BillingUnit: x.BillingUnit, NominalSize: x.NominalSize, ScheduleGauge: x.ScheduleGauge,
+            StockQty: x.StockQty, ReorderLevel: x.ReorderLevel, StockStatus: x.StockStatus,
+            ActiveBatchCount: x.ActiveBatchCount, CurrentUnitPrice: x.CurrentUnitPrice
+          }));
+        const sql = 'SELECT TOP (25) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, StockQty, ReorderLevel, StockStatus, ActiveBatchCount, CurrentUnitPrice FROM dbo.vw_AI_Inventory WHERE IsActive = 1 AND ' + whereSql + ' ORDER BY StockQty ASC';
+        const summary = !rows.length
+          ? (tl ? 'Walang nahanap na aktibong steel item para sa "' + descLabel + '".' : 'No active steel items matched "' + descLabel + '".')
+          : (tl ? 'May ' + rows.length + ' item na tugma sa "' + descLabel + '" — kabuuang stock on hand: ' + fmtDualUnitSummary(rows, 'StockQty') + '.' : 'Found ' + rows.length + ' item(s) matching "' + descLabel + '" totaling ' + fmtDualUnitSummary(rows, 'StockQty') + ' on hand.');
+        return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
+          { screen: 'inventory', label: 'Open Inventory & FIFO' },
+          { screen: 'price-list', label: 'Open Dynamic Price List' }
+        ]));
+      }
+      return respondBlocked(tl
+        ? 'Paumanhin, ang inventory at product stock views ay hindi sakop ng ' + role + ' role.'
+        : 'Access restricted: Product inventory and stock views are outside your ' + role + ' role scope.');
+    }
+
+    // Step 5.5: Smart Dynamic Customer Entity Lookup
+    const custExtracted = extractAiCustomerSearchTerm(q);
+    if (custExtracted) {
+      const safeTerm = sanitizeAiSearchTerm(custExtracted.term);
+      const termLow = safeTerm.toLowerCase();
+      if (custExtracted.isWalkIn || /\b(pos|walk[\s-]?in|receipt|counter)\b/i.test(ql)) {
+        if (!aiHasView(role, 'vw_AI_Sales')) {
+          return respondBlocked(tl
+            ? 'Paumanhin, ang POS sales records para kay "' + safeTerm + '" ay limitado sa Billing Clerk at Admin / Management.'
+            : 'Access restricted: POS sales records for "' + safeTerm + '" are restricted to Billing Clerk and Admin / Management.');
+        }
+        const rows = buildAiSalesRows(st)
+          .filter((s) => String(s.CustomerDisplayName || '').toLowerCase().includes(termLow) || String(s.WalkInCustomerName || '').toLowerCase().includes(termLow) || String(s.CustomerName || '').toLowerCase().includes(termLow))
+          .sort((a, b) => b.SaleDate.localeCompare(a.SaleDate) || b.SaleID - a.SaleID)
+          .map((s) => ({
+            SaleID: s.SaleID, ReceiptNo: s.ReceiptNo, SaleDate: s.SaleDate, CustomerCode: s.CustomerCode,
+            CustomerDisplayName: s.CustomerDisplayName, WalkInCustomerName: s.WalkInCustomerName,
+            SalesmanName: s.SalesmanName, PaymentMethod: s.PaymentMethod, TotalQty: s.TotalQty,
+            Subtotal: s.Subtotal, VATAmount: s.VATAmount, TotalAmount: s.TotalAmount, LinkedInvoiceNo: s.LinkedInvoiceNo
+          }));
+        const sql = "SELECT TOP (25) SaleID, ReceiptNo, SaleDate, CustomerCode, CustomerDisplayName, WalkInCustomerName, SalesmanName, PaymentMethod, TotalQty, Subtotal, VATAmount, TotalAmount, LinkedInvoiceNo FROM dbo.vw_AI_Sales WHERE CustomerDisplayName LIKE N'%" + safeTerm + "%' OR WalkInCustomerName LIKE N'%" + safeTerm + "%' OR CustomerName LIKE N'%" + safeTerm + "%' ORDER BY SaleDate DESC";
+        const total = round2(rows.reduce((s, r) => s + r.TotalAmount, 0));
+        const summary = !rows.length
+          ? (tl ? 'Walang nahanap na POS Sales Invoice para kay "' + safeTerm + '".' : 'No POS Sales Invoices found for "' + safeTerm + '".')
+          : (tl ? 'May ' + rows.length + ' POS Sales Invoice para kay "' + safeTerm + '" na may kabuuang halaga na ' + fmtPhp(total) + '.' : 'Found ' + rows.length + ' POS Sales Invoice(s) for "' + safeTerm + '" totaling ' + fmtPhp(total) + '.');
+        return respondData(sql, rows, summary, { type: 'sale', idField: 'SaleID' }, filterNavActions(role, [
+          { screen: 'pos', label: 'Open Point of Sale (POS)' },
+          { screen: 'reports', label: 'Open Executive Reports' }
+        ]));
+      }
+      if (/\b(order|orders|delivery|deliveries)\b/i.test(ql) && !/\b(invoice|invoices|utang|balance|balanse|payment|bayad)\b/i.test(ql)) {
+        if (!aiHasView(role, 'vw_AI_Orders')) {
+          return respondBlocked(tl
+            ? 'Paumanhin, ang Customer Orders para sa "' + safeTerm + '" ay para lamang sa Billing Clerk at Admin / Management.'
+            : 'Access restricted: Customer Order views for "' + safeTerm + '" are restricted to Billing Clerk and Admin / Management (your role: ' + role + ').');
+        }
+        const rows = buildAiOrdersRows(st)
+          .filter((o) => String(o.CustomerName || '').toLowerCase().includes(termLow) || String(o.CustomerCode || '').toLowerCase().includes(termLow))
+          .sort((a, b) => b.OrderDate.localeCompare(a.OrderDate) || b.OrderID - a.OrderID)
+          .map((o) => ({
+            OrderID: o.OrderID, OrderNo: o.OrderNo, OrderDate: o.OrderDate, CustomerCode: o.CustomerCode,
+            CustomerName: o.CustomerName, FulfillmentType: o.FulfillmentType, OrderStatus: o.OrderStatus,
+            DeliveryAddress: o.DeliveryAddress, SalesmanName: o.SalesmanName, LineCount: o.LineCount,
+            TotalOrderedQty: o.TotalOrderedQty, EstimatedSubtotal: o.EstimatedSubtotal,
+            ReleaseCount: o.ReleaseCount, InvoiceCount: o.InvoiceCount, InvoiceNo: o.InvoiceNo
+          }));
+        const sql = "SELECT TOP (25) OrderID, OrderNo, OrderDate, CustomerCode, CustomerName, FulfillmentType, OrderStatus, DeliveryAddress, SalesmanName, LineCount, TotalOrderedQty, EstimatedSubtotal, ReleaseCount, InvoiceCount, InvoiceNo FROM dbo.vw_AI_Orders WHERE CustomerName LIKE N'%" + safeTerm + "%' OR CustomerCode LIKE N'%" + safeTerm + "%' ORDER BY OrderDate DESC, OrderID DESC";
+        const summary = !rows.length
+          ? (tl ? 'Walang nahanap na customer order para sa "' + safeTerm + '".' : 'No customer orders found matching "' + safeTerm + '".')
+          : (tl ? 'May ' + rows.length + ' customer order para sa "' + safeTerm + '". I-click ang row para buksan ang detalye.' : 'Found ' + rows.length + ' customer order(s) for "' + safeTerm + '". Click any row to inspect details.');
+        return respondData(sql, rows, summary, { type: 'order', idField: 'OrderID' }, filterNavActions(role, [
+          { screen: 'orders', label: 'Open Customer Orders' }
+        ]));
+      }
+      if (/\b(payment|payments|bayad|binayaran|nagbayad|collection)\b/i.test(ql) && !/\b(utang|balance|balanse|unpaid|overdue)\b/i.test(ql)) {
+        if (!aiHasView(role, 'vw_AI_Payments')) {
+          return respondBlocked(tl
+            ? 'Paumanhin, ang payment history para sa "' + safeTerm + '" ay limitado sa Accounting Staff at Admin / Management.'
+            : 'Access restricted: Payment history views are restricted to Accounting Staff and Admin / Management (your role: ' + role + ').');
+        }
+        const rows = st.Payment
+          .map((p) => {
+            const inv = st.Invoice.find((i) => i.InvoiceID === p.InvoiceID) || {};
+            const c = st.Customer.find((x) => x.CustomerID === inv.CustomerID) || {};
+            return {
+              PaymentID: p.PaymentID, PaymentDate: toIsoDate(p.PaymentDate), InvoiceID: p.InvoiceID, InvoiceNo: inv.InvoiceNo || '',
+              CustomerCode: c.CustomerCode || '', CustomerName: c.CustomerName || '',
+              AmountReceived: Number(p.AmountReceived), WithholdingTax: Number(p.WithholdingTax),
+              TotalApplied: round2(Number(p.AmountReceived) + Number(p.WithholdingTax)),
+              PaymentMethod: p.PaymentMethod, ReferenceNo: p.ReferenceNo, RecordedByName: getUserName(st, p.RecordedBy)
+            };
+          })
+          .filter((p) => p.CustomerName.toLowerCase().includes(termLow) || p.CustomerCode.toLowerCase().includes(termLow))
+          .sort((a, b) => b.PaymentDate.localeCompare(a.PaymentDate));
+        const sql = "SELECT TOP (25) PaymentID, PaymentDate, InvoiceID, InvoiceNo, CustomerCode, CustomerName, AmountReceived, WithholdingTax, TotalApplied, PaymentMethod, ReferenceNo, RecordedByName FROM dbo.vw_AI_Payments WHERE CustomerName LIKE N'%" + safeTerm + "%' OR CustomerCode LIKE N'%" + safeTerm + "%' ORDER BY PaymentDate DESC";
+        const cashSum = round2(rows.reduce((s, r) => s + r.AmountReceived, 0));
+        const summary = !rows.length
+          ? (tl ? 'Walang nahanap na payment record para sa "' + safeTerm + '".' : 'No payment records found for "' + safeTerm + '".')
+          : (tl ? 'May ' + rows.length + ' payment record para sa "' + safeTerm + '" — kabuuang natanggap: ' + fmtPhp(cashSum) + '.' : 'Found ' + rows.length + ' payment record(s) for "' + safeTerm + '" totaling ' + fmtPhp(cashSum) + '.');
+        return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
+          { screen: 'receivables', label: 'Open Receivables & Aging' }
+        ]));
+      }
+      if (!aiHasView(role, 'vw_AI_Invoices') && !aiHasView(role, 'vw_AI_Accounting')) {
+        return respondBlocked(tl
+          ? 'Paumanhin, ang customer invoices at balanse para sa "' + safeTerm + '" ay hindi sakop ng ' + role + ' role.'
+          : 'Access restricted: Customer invoice and balance queries are outside your ' + role + ' role scope.');
+      }
+      const wantsOpenOnly = /\b(utang|unpaid|balance|balanse|overdue|open|bayarin|hindi\s+pa\s+bayad)\b/i.test(ql);
+      const useAccountingView = role === ROLES.ACCOUNTING && aiHasView(role, 'vw_AI_Accounting');
+      const rows = getAllInvoiceBalances(st)
+        .filter((b) => (b.CustomerName.toLowerCase().includes(termLow) || b.CustomerCode.toLowerCase().includes(termLow)) && (!wantsOpenOnly || b.RemainingBalance > 0))
+        .sort((a, b) => b.DaysOverdue - a.DaysOverdue || b.RemainingBalance - a.RemainingBalance)
+        .map((b) => {
+          const d = b.DaysOverdue;
+          let bucket = 'Current';
+          if (d >= 1 && d <= 30) bucket = '1-30 Days';
+          else if (d >= 31 && d <= 60) bucket = '31-60 Days';
+          else if (d >= 61 && d <= 90) bucket = '61-90 Days';
+          else if (d > 90) bucket = '90+ Days';
+          return useAccountingView
+            ? {
+              InvoiceID: b.InvoiceID, InvoiceNo: b.InvoiceNo, DeliveryReceiptNo: b.DeliveryReceiptNo || null,
+              CustomerCode: b.CustomerCode, CustomerName: b.CustomerName, SalesmanName: b.SalesmanName || null,
+              DRDate: b.DRDate ? toIsoDate(b.DRDate) : null, InvoiceDate: toIsoDate(b.InvoiceDate), DueDate: toIsoDate(b.DueDate),
+              TotalAmount: Number(b.TotalAmount), PaidTotal: b.PaidTotal, WithholdingTotal: b.WithholdingTotal,
+              RemainingBalance: b.RemainingBalance, DaysOverdue: b.DaysOverdue, AgingBucket: bucket, PaymentStatus: b.PaymentStatus
+            }
+            : {
+              InvoiceID: b.InvoiceID, InvoiceNo: b.InvoiceNo, DeliveryReceiptNo: b.DeliveryReceiptNo || null,
+              CustomerCode: b.CustomerCode, CustomerName: b.CustomerName, DeliveryAddress: b.DeliveryAddress || null,
+              SalesmanName: b.SalesmanName || null, DRDate: b.DRDate ? toIsoDate(b.DRDate) : null,
+              InvoiceDate: toIsoDate(b.InvoiceDate), DueDate: toIsoDate(b.DueDate), TotalAmount: Number(b.TotalAmount),
+              InvoiceWithholdingTax: b.InvoiceWithholdingTax, PaidTotal: b.PaidTotal, WithholdingTotal: b.WithholdingTotal,
+              RemainingBalance: b.RemainingBalance, DaysOverdue: b.DaysOverdue, PaymentStatus: b.PaymentStatus
+            };
+        });
+      const openClause = wantsOpenOnly ? ' AND RemainingBalance > 0' : '';
+      const sql = useAccountingView
+        ? "SELECT TOP (25) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerCode, CustomerName, SalesmanName, DRDate, InvoiceDate, DueDate, TotalAmount, PaidTotal, WithholdingTotal, RemainingBalance, DaysOverdue, AgingBucket, PaymentStatus FROM dbo.vw_AI_Accounting WHERE (CustomerName LIKE N'%" + safeTerm + "%' OR CustomerCode LIKE N'%" + safeTerm + "%')" + openClause + ' ORDER BY DaysOverdue DESC, RemainingBalance DESC'
+        : "SELECT TOP (25) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerCode, CustomerName, DeliveryAddress, SalesmanName, DRDate, InvoiceDate, DueDate, TotalAmount, InvoiceWithholdingTax, PaidTotal, WithholdingTotal, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices WHERE (CustomerName LIKE N'%" + safeTerm + "%' OR CustomerCode LIKE N'%" + safeTerm + "%')" + openClause + ' ORDER BY DaysOverdue DESC, InvoiceDate DESC';
+      const totalBal = round2(rows.reduce((s, r) => s + r.RemainingBalance, 0));
+      const totalInv = round2(rows.reduce((s, r) => s + r.TotalAmount, 0));
+      const summary = !rows.length
+        ? (wantsOpenOnly
+          ? (tl ? 'Walang natitirang balanse (utang) na nahanap para sa "' + safeTerm + '".' : 'No open unpaid balances were found for "' + safeTerm + '".')
+          : (tl ? 'Walang nahanap na invoice para sa "' + safeTerm + '".' : 'No invoices found matching "' + safeTerm + '".'))
+        : (wantsOpenOnly
+          ? (tl ? 'Ang "' + safeTerm + '" ay may ' + rows.length + ' open invoice na may kabuuang natitirang balanse (utang) na ' + fmtPhp(totalBal) + '. I-click ang row para buksan ang invoice.' : '"' + safeTerm + '" has ' + rows.length + ' open invoice(s) with a total remaining balance of ' + fmtPhp(totalBal) + '. Click any row to open.')
+          : (tl ? 'May ' + rows.length + ' invoice para sa "' + safeTerm + '" (Total: ' + fmtPhp(totalInv) + ', Natitirang Balanse: ' + fmtPhp(totalBal) + ').' : 'Found ' + rows.length + ' invoice(s) for "' + safeTerm + '" (Total Invoiced: ' + fmtPhp(totalInv) + ', Remaining Balance: ' + fmtPhp(totalBal) + ').'));
+      return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
+        { screen: 'receivables', label: 'Open Receivables & Aging' },
+        { screen: 'invoices', label: 'Open Issue & Print Invoices' },
+        { screen: 'customers', label: 'Open Customers' }
+      ]));
+    }
+
+    // Step 5.6: Smart Dynamic Salesman Lookup
+    let salesmanTerm = null;
+    if (/\bcarlo(?:\s+m\.?)?(?:\s+dela\s+cruz)?\b/i.test(ql)) salesmanTerm = 'Carlo';
+    else if (/\bjennylyn(?:\s+r\.?)?(?:\s+bautista)?\b/i.test(ql)) salesmanTerm = 'Jennylyn';
+    else {
+      const sm = q.match(/\b(?:salesman|agent)\s+(?:named\s+|is\s+|na\s+)?([a-z][a-z .-]{2,35})/i);
+      if (sm) salesmanTerm = sanitizeAiSearchTerm(sm[1]);
+    }
+    if (salesmanTerm) {
+      const smLow = salesmanTerm.toLowerCase();
+      if (/\b(order|orders)\b/i.test(ql) && aiHasView(role, 'vw_AI_Orders')) {
+        const rows = buildAiOrdersRows(st)
+          .filter((o) => String(o.SalesmanName || '').toLowerCase().includes(smLow))
+          .sort((a, b) => b.OrderDate.localeCompare(a.OrderDate))
+          .map((o) => ({
+            OrderID: o.OrderID, OrderNo: o.OrderNo, OrderDate: o.OrderDate, CustomerName: o.CustomerName,
+            FulfillmentType: o.FulfillmentType, OrderStatus: o.OrderStatus, DeliveryAddress: o.DeliveryAddress,
+            SalesmanName: o.SalesmanName, EstimatedSubtotal: o.EstimatedSubtotal, InvoiceNo: o.InvoiceNo
+          }));
+        const sql = "SELECT TOP (25) OrderID, OrderNo, OrderDate, CustomerName, FulfillmentType, OrderStatus, DeliveryAddress, SalesmanName, EstimatedSubtotal, InvoiceNo FROM dbo.vw_AI_Orders WHERE SalesmanName LIKE N'%" + salesmanTerm + "%' ORDER BY OrderDate DESC";
+        const summary = tl ? 'May ' + rows.length + ' customer order na hawak ng salesman "' + salesmanTerm + '".' : 'Found ' + rows.length + ' customer order(s) handled by salesman "' + salesmanTerm + '".';
+        return respondData(sql, rows, summary, { type: 'order', idField: 'OrderID' }, filterNavActions(role, [{ screen: 'orders', label: 'Open Customer Orders' }]));
+      }
+      if (aiHasView(role, 'vw_AI_Invoices')) {
+        const rows = getAllInvoiceBalances(st)
+          .filter((b) => String(b.SalesmanName || '').toLowerCase().includes(smLow))
+          .sort((a, b) => toIsoDate(b.InvoiceDate).localeCompare(toIsoDate(a.InvoiceDate)))
+          .map((b) => ({
+            InvoiceID: b.InvoiceID, InvoiceNo: b.InvoiceNo, DeliveryReceiptNo: b.DeliveryReceiptNo || null,
+            CustomerName: b.CustomerName, DeliveryAddress: b.DeliveryAddress || null, SalesmanName: b.SalesmanName,
+            InvoiceDate: toIsoDate(b.InvoiceDate), DueDate: toIsoDate(b.DueDate), TotalAmount: Number(b.TotalAmount),
+            RemainingBalance: b.RemainingBalance, PaymentStatus: b.PaymentStatus
+          }));
+        const sql = "SELECT TOP (25) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerName, DeliveryAddress, SalesmanName, InvoiceDate, DueDate, TotalAmount, RemainingBalance, PaymentStatus FROM dbo.vw_AI_Invoices WHERE SalesmanName LIKE N'%" + salesmanTerm + "%' ORDER BY InvoiceDate DESC";
+        const total = round2(rows.reduce((s, r) => s + r.TotalAmount, 0));
+        const summary = tl ? 'May ' + rows.length + ' Sales Invoice na naka-assign kay "' + salesmanTerm + '" (Total: ' + fmtPhp(total) + ').' : 'Found ' + rows.length + ' Sales Invoice(s) assigned to salesman "' + salesmanTerm + '" totaling ' + fmtPhp(total) + '.';
+        return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
+          { screen: 'invoices', label: 'Open Issue & Print Invoices' },
+          { screen: 'receivables', label: 'Open Receivables & Aging' }
+        ]));
+      }
+      return respondBlocked(tl
+        ? 'Paumanhin, ang salesman sales/invoice records ay hindi sakop ng ' + role + ' role.'
+        : 'Access restricted: Salesman order and invoice records are outside your ' + role + ' role scope.');
+    }
+
+    // Step 5.7: Billing Disputes & Memos
+    if (/\b(dispute|disputes|reklamo|complaint|credit\s+memo|debit\s+memo|adjustment\s+memo|memos?)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_AI_Disputes')) {
-        return refuse('Billing dispute query views are restricted to Accounting Staff and Admin / Management (your role: ' + role + ').');
+        return respondBlocked('Billing dispute and memo query views are restricted to Accounting Staff and Admin / Management (your role: ' + role + ').');
       }
       const onlyOpen = /\b(open|bukas|unresolved|pending|active)\b/i.test(ql);
-      rows = st.BillingDispute
+      const rows = st.BillingDispute
         .filter((d) => !onlyOpen || d.Status === 'Open')
         .sort((a, b) => toIsoDate(b.DateFiled).localeCompare(toIsoDate(a.DateFiled)) || b.DisputeID - a.DisputeID)
         .map((d) => {
@@ -905,20 +2149,65 @@
             DebitMemoTotal: round2(ms.filter((x) => x.MemoType === 'Debit').reduce((s, x) => s + Number(x.Amount || 0), 0))
           };
         });
-      sql = onlyOpen
+      const sql = onlyOpen
         ? "SELECT TOP (50) DisputeID, InvoiceID, InvoiceNo, CustomerName, DisputeType, [Description], DisputeStatus, DateFiled, LinkedMemoCount, CreditMemoTotal, DebitMemoTotal FROM dbo.vw_AI_Disputes WHERE DisputeStatus = N'Open' ORDER BY DateFiled DESC"
         : 'SELECT TOP (50) DisputeID, InvoiceID, InvoiceNo, CustomerName, DisputeType, [Description], DisputeStatus, DateFiled, DateResolved, LinkedMemoCount, CreditMemoTotal, DebitMemoTotal FROM dbo.vw_AI_Disputes ORDER BY DateFiled DESC';
-      summary = rows.length === 0
+      const summary = rows.length === 0
         ? (tl ? 'Walang nahanap na billing dispute.' : 'No matching billing disputes were found.')
         : (tl ? 'May ' + rows.length + ' billing dispute na nahanap. I-click ang row para buksan.' : 'Found ' + rows.length + ' billing dispute(s). Click any row to inspect details.');
-      linkTarget = { type: 'dispute', idField: 'DisputeID' };
-    } else if (/\b(payment|payments|ewt|withholding|2307|collection|collections|nakolekta|binayaran|nagbayad)\b/i.test(ql)) {
+      return respondData(sql, rows, summary, { type: 'dispute', idField: 'DisputeID' }, filterNavActions(role, [
+        { screen: 'disputes', label: 'Open Disputes & Memos' }
+      ]));
+    }
+
+    // Step 5.8: Payments, BIR 2307 EWT & Payment Methods
+    if (/\b(payment|payments|ewt|withholding|2307|collection|collections|nakolekta|binayaran|nagbayad|pdc|post[\s-]?dated|dated\s+check|gcash|maya|bank\s+transfer)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_AI_Payments')) {
-        return refuse('Payment and EWT collection views are restricted to Accounting Staff and Admin / Management (your role: ' + role + ').');
+        return respondBlocked('Payment and EWT collection views are restricted to Accounting Staff and Admin / Management (your role: ' + role + ').');
       }
-      const ewtOnly = /\b(ewt|withholding|2307)\b/i.test(ql);
-      rows = st.Payment
-        .filter((p) => !ewtOnly || Number(p.WithholdingTax || 0) > 0)
+      if (/\b(ewt|withholding|2307)\b/i.test(ql) && /\binvoices?\b/i.test(ql) && !/\b(payment|payments|collection)\b/i.test(ql) && aiHasView(role, 'vw_AI_Invoices')) {
+        const rows = getAllInvoiceBalances(st)
+          .filter((b) => b.WithholdingTotal > 0)
+          .sort((a, b) => toIsoDate(b.InvoiceDate).localeCompare(toIsoDate(a.InvoiceDate)))
+          .map((b) => ({
+            InvoiceID: b.InvoiceID, InvoiceNo: b.InvoiceNo, DeliveryReceiptNo: b.DeliveryReceiptNo || null,
+            CustomerName: b.CustomerName, SalesmanName: b.SalesmanName || null, InvoiceDate: toIsoDate(b.InvoiceDate),
+            DueDate: toIsoDate(b.DueDate), Subtotal: Number(b.Subtotal), TotalAmount: Number(b.TotalAmount),
+            InvoiceWithholdingTax: b.InvoiceWithholdingTax, PaymentWithholdingTotal: b.PaymentWithholdingTotal,
+            WithholdingTotal: b.WithholdingTotal, RemainingBalance: b.RemainingBalance, PaymentStatus: b.PaymentStatus
+          }));
+        const sql = 'SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerName, SalesmanName, InvoiceDate, DueDate, Subtotal, TotalAmount, InvoiceWithholdingTax, PaymentWithholdingTotal, WithholdingTotal, RemainingBalance, PaymentStatus FROM dbo.vw_AI_Invoices WHERE WithholdingTotal > 0 ORDER BY InvoiceDate DESC';
+        const ewtSum = round2(rows.reduce((s, r) => s + r.WithholdingTotal, 0));
+        const summary = tl
+          ? 'May ' + rows.length + ' Sales Invoice na may 1% EWT (BIR 2307) — kabuuang withholding tax: ' + fmtPhp(ewtSum) + '.'
+          : 'Found ' + rows.length + ' Sales Invoice(s) with 1% EWT (BIR 2307) totaling ' + fmtPhp(ewtSum) + '.';
+        return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
+          { screen: 'receivables', label: 'Open Receivables & Aging' },
+          { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+        ]));
+      }
+
+      let whereSql = '';
+      let pmFilterFn = () => true;
+      if (/\b(ewt|withholding|2307)\b/i.test(ql)) {
+        whereSql = "WHERE (WithholdingTax > 0 OR ReferenceNo LIKE N'%2307%' OR ReferenceNo LIKE N'%EWT%')";
+        pmFilterFn = (p) => Number(p.WithholdingTax || 0) > 0 || /2307|ewt/i.test(String(p.ReferenceNo || ''));
+      } else if (/\b(pdc|post[\s-]?dated)\b/i.test(ql)) {
+        whereSql = "WHERE PaymentMethod = N'PDC'";
+        pmFilterFn = (p) => p.PaymentMethod === 'PDC';
+      } else if (/\b(gcash|maya)\b/i.test(ql)) {
+        whereSql = "WHERE PaymentMethod = N'GCash/Maya'";
+        pmFilterFn = (p) => p.PaymentMethod === 'GCash/Maya';
+      } else if (/\bdated\s+check\b/i.test(ql)) {
+        whereSql = "WHERE PaymentMethod = N'Dated Check'";
+        pmFilterFn = (p) => p.PaymentMethod === 'Dated Check';
+      } else if (/\bbank\s+transfer\b/i.test(ql)) {
+        whereSql = "WHERE PaymentMethod = N'Bank Transfer'";
+        pmFilterFn = (p) => p.PaymentMethod === 'Bank Transfer';
+      }
+
+      const rows = st.Payment
+        .filter(pmFilterFn)
         .sort((a, b) => toIsoDate(b.PaymentDate).localeCompare(toIsoDate(a.PaymentDate)) || b.PaymentID - a.PaymentID)
         .map((p) => {
           const inv = st.Invoice.find((i) => i.InvoiceID === p.InvoiceID) || {};
@@ -930,18 +2219,21 @@
             PaymentMethod: p.PaymentMethod, ReferenceNo: p.ReferenceNo, RecordedByName: getUserName(st, p.RecordedBy)
           };
         });
-      sql = ewtOnly
-        ? 'SELECT TOP (50) PaymentID, PaymentDate, InvoiceID, InvoiceNo, CustomerName, AmountReceived, WithholdingTax, TotalApplied, PaymentMethod, ReferenceNo, RecordedByName FROM dbo.vw_AI_Payments WHERE WithholdingTax > 0 ORDER BY PaymentDate DESC, PaymentID DESC'
-        : 'SELECT TOP (50) PaymentID, PaymentDate, InvoiceID, InvoiceNo, CustomerName, AmountReceived, WithholdingTax, TotalApplied, PaymentMethod, ReferenceNo, RecordedByName FROM dbo.vw_AI_Payments ORDER BY PaymentDate DESC, PaymentID DESC';
-      const cashSum = rows.reduce((s, r) => s + r.AmountReceived, 0);
-      const ewtSum = rows.reduce((s, r) => s + r.WithholdingTax, 0);
-      summary = tl
+      const sql = 'SELECT TOP (50) PaymentID, PaymentDate, InvoiceID, InvoiceNo, CustomerName, AmountReceived, WithholdingTax, TotalApplied, PaymentMethod, ReferenceNo, RecordedByName FROM dbo.vw_AI_Payments ' + whereSql + ' ORDER BY PaymentDate DESC, PaymentID DESC';
+      const cashSum = round2(rows.reduce((s, r) => s + r.AmountReceived, 0));
+      const ewtSum = round2(rows.reduce((s, r) => s + r.WithholdingTax, 0));
+      const summary = tl
         ? 'May ' + rows.length + ' payment record — kabuuang natanggap: ' + fmtPhp(cashSum) + ', kabuuang EWT (BIR 2307): ' + fmtPhp(ewtSum) + '.'
         : 'Found ' + rows.length + ' payment record(s) totaling ' + fmtPhp(cashSum) + ' received plus ' + fmtPhp(ewtSum) + ' in BIR 2307 withholding tax.';
-      linkTarget = { type: 'invoice', idField: 'InvoiceID' };
-    } else if (/\b(aging|ageing|bucket|buckets)\b/i.test(ql)) {
+      return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
+        { screen: 'receivables', label: 'Open Receivables & Aging' }
+      ]));
+    }
+
+    // Step 5.9: Receivables Aging Breakdown by Bucket
+    if (/\b(aging|ageing|bucket|buckets)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_ReceivablesAging')) {
-        return refuse('Receivables aging report views are restricted to Accounting Staff and Admin / Management (your role: ' + role + ').');
+        return respondBlocked('Receivables aging report views are restricted to Accounting Staff and Admin / Management (your role: ' + role + ').');
       }
       const aging = getReceivablesAgingRows(st);
       const map = new Map();
@@ -951,286 +2243,316 @@
         e.InvoiceCount += 1;
         e.TotalRemainingBalance = round2(e.TotalRemainingBalance + r.RemainingBalance);
       }
-      rows = Array.from(map.values()).sort((a, b) => b.TotalRemainingBalance - a.TotalRemainingBalance);
-      sql = 'SELECT AgingBucket, COUNT(*) AS InvoiceCount, SUM(RemainingBalance) AS TotalRemainingBalance FROM dbo.vw_ReceivablesAging GROUP BY AgingBucket ORDER BY TotalRemainingBalance DESC';
+      const rows = Array.from(map.values()).sort((a, b) => b.TotalRemainingBalance - a.TotalRemainingBalance);
+      const sql = 'SELECT AgingBucket, COUNT(*) AS InvoiceCount, SUM(RemainingBalance) AS TotalRemainingBalance FROM dbo.vw_ReceivablesAging GROUP BY AgingBucket ORDER BY TotalRemainingBalance DESC';
       const total = round2(rows.reduce((s, r) => s + r.TotalRemainingBalance, 0));
-      summary = tl
+      const summary = tl
         ? 'Receivables aging summary sa ' + rows.length + ' bucket — kabuuang open balance: ' + fmtPhp(total) + '.'
         : 'Receivables aging breakdown across ' + rows.length + ' active bucket(s), totaling ' + fmtPhp(total) + ' in open receivables.';
-    } else if (extractDaysThreshold(ql) !== null || /\b(overdue|past\s*due|lampas|lagpas|delinquent|late\s+invoice|late\s+payment)\b/i.test(ql)) {
+      return respondData(sql, rows, summary, { type: null, idField: null }, filterNavActions(role, [
+        { screen: 'receivables', label: 'Open Receivables & Aging' }
+      ]));
+    }
+
+    // Step 5.10: Overdue Invoices / Utang na lampas N days
+    const dt = extractDaysThreshold(ql);
+    if (dt !== null || /\b(overdue|past\s*due|lampas|lagpas|delinquent|late\s+invoice|late\s+payment|pinakamatagal)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_AI_Invoices')) {
-        return refuse('Overdue invoice views are not authorized for role "' + role + '".');
+        return respondBlocked('Overdue invoice views are not authorized for role "' + role + '".');
       }
-      const dt = extractDaysThreshold(ql);
       const minDays = dt !== null ? dt : 0;
       const useAging = aiHasView(role, 'vw_ReceivablesAging');
       const sourceRows = useAging ? getReceivablesAgingRows(st) : getAllInvoiceBalances(st).filter((b) => b.RemainingBalance > 0);
-      rows = sourceRows
+      const rows = sourceRows
         .filter((b) => b.DaysOverdue > minDays)
         .sort((a, b) => b.DaysOverdue - a.DaysOverdue || b.RemainingBalance - a.RemainingBalance)
         .map((b) => {
-          const base = {
+          if (useAging) {
+            return {
+              InvoiceID: b.InvoiceID, InvoiceNo: b.InvoiceNo, DeliveryReceiptNo: b.DeliveryReceiptNo || null,
+              CustomerID: b.CustomerID, CustomerName: b.CustomerName, DRDate: b.DRDate ? toIsoDate(b.DRDate) : null,
+              DueDate: toIsoDate(b.DueDate), TotalAmount: Number(b.TotalAmount), WithholdingTotal: b.WithholdingTotal,
+              RemainingBalance: b.RemainingBalance, DaysOverdue: b.DaysOverdue, AgingBucket: b.AgingBucket, PaymentStatus: b.PaymentStatus
+            };
+          }
+          return {
             InvoiceID: b.InvoiceID, InvoiceNo: b.InvoiceNo, DeliveryReceiptNo: b.DeliveryReceiptNo || null,
-            CustomerID: b.CustomerID, CustomerName: b.CustomerName, DRDate: b.DRDate ? toIsoDate(b.DRDate) : null,
-            DueDate: toIsoDate(b.DueDate), TotalAmount: Number(b.TotalAmount), WithholdingTotal: b.WithholdingTotal,
-            RemainingBalance: b.RemainingBalance, DaysOverdue: b.DaysOverdue
+            CustomerID: b.CustomerID, CustomerName: b.CustomerName, SalesmanName: b.SalesmanName || null,
+            DRDate: b.DRDate ? toIsoDate(b.DRDate) : null, DueDate: toIsoDate(b.DueDate),
+            TotalAmount: Number(b.TotalAmount), WithholdingTotal: b.WithholdingTotal,
+            RemainingBalance: b.RemainingBalance, DaysOverdue: b.DaysOverdue, PaymentStatus: b.PaymentStatus
           };
-          if (useAging) base.AgingBucket = b.AgingBucket;
-          base.PaymentStatus = b.PaymentStatus;
-          return base;
         });
-      sql = useAging
+      const sql = useAging
         ? 'SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerName, DRDate, DueDate, TotalAmount, WithholdingTotal, RemainingBalance, DaysOverdue, AgingBucket, PaymentStatus FROM dbo.vw_ReceivablesAging WHERE DaysOverdue > ' + minDays + ' ORDER BY DaysOverdue DESC, RemainingBalance DESC'
-        : 'SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerName, DRDate, DueDate, TotalAmount, WithholdingTotal, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices WHERE RemainingBalance > 0 AND DaysOverdue > ' + minDays + ' ORDER BY DaysOverdue DESC, RemainingBalance DESC';
+        : 'SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerName, SalesmanName, DRDate, DueDate, TotalAmount, WithholdingTotal, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices WHERE RemainingBalance > 0 AND DaysOverdue > ' + minDays + ' ORDER BY DaysOverdue DESC, RemainingBalance DESC';
       const totalBal = round2(rows.reduce((s, r) => s + r.RemainingBalance, 0));
-      summary = rows.length === 0
+      const summary = rows.length === 0
         ? (tl ? 'Walang invoice na lampas ' + minDays + ' araw na overdue.' : 'No invoices found overdue by more than ' + minDays + ' day(s).')
         : (tl ? 'May ' + rows.length + ' overdue invoice' + (minDays > 0 ? ' na lampas ' + minDays + ' araw' : '') + ' na may kabuuang balance na ' + fmtPhp(totalBal) + '. I-click ang row para buksan ang invoice.' : 'Found ' + rows.length + ' overdue invoice(s)' + (minDays > 0 ? ' past ' + minDays + ' days' : '') + ' with a combined remaining balance of ' + fmtPhp(totalBal) + '. Click any row to open the invoice.');
-      linkTarget = { type: 'invoice', idField: 'InvoiceID' };
-    } else if (/\b(utang|unpaid|receivable|receivables|balanse|balance|collectible|hindi\s+pa\s+bayad|bayarin|partially\s+paid|open\s+invoice)\b/i.test(ql)) {
+      return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
+        { screen: 'receivables', label: 'Open Receivables & Aging' },
+        { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+      ]));
+    }
+
+    // Step 5.11: Unpaid Balances / Open Receivables
+    if (/\b(utang|unpaid|receivable|receivables|balanse|balance|collectible|hindi\s+pa\s+bayad|bayarin|partially\s+paid|open\s+invoice)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_AI_Invoices')) {
-        return refuse('Receivables and unpaid balance views are not authorized for role "' + role + '".');
+        return respondBlocked('Receivables and unpaid balance views are not authorized for role "' + role + '".');
       }
-      rows = getAllInvoiceBalances(st)
+      const rows = getAllInvoiceBalances(st)
         .filter((b) => b.RemainingBalance > 0)
         .sort((a, b) => b.DaysOverdue - a.DaysOverdue || b.RemainingBalance - a.RemainingBalance)
         .map((b) => ({
           InvoiceID: b.InvoiceID, InvoiceNo: b.InvoiceNo, DeliveryReceiptNo: b.DeliveryReceiptNo || null,
-          CustomerID: b.CustomerID, CustomerName: b.CustomerName, DRDate: b.DRDate ? toIsoDate(b.DRDate) : null,
-          InvoiceDate: toIsoDate(b.InvoiceDate), DueDate: toIsoDate(b.DueDate), TotalAmount: Number(b.TotalAmount),
-          InvoiceWithholdingTax: b.InvoiceWithholdingTax, PaidTotal: b.PaidTotal, WithholdingTotal: b.WithholdingTotal,
-          RemainingBalance: b.RemainingBalance, DaysOverdue: b.DaysOverdue, PaymentStatus: b.PaymentStatus
+          CustomerID: b.CustomerID, CustomerName: b.CustomerName, SalesmanName: b.SalesmanName || null,
+          DRDate: b.DRDate ? toIsoDate(b.DRDate) : null, InvoiceDate: toIsoDate(b.InvoiceDate), DueDate: toIsoDate(b.DueDate),
+          TotalAmount: Number(b.TotalAmount), InvoiceWithholdingTax: b.InvoiceWithholdingTax, PaidTotal: b.PaidTotal,
+          WithholdingTotal: b.WithholdingTotal, RemainingBalance: b.RemainingBalance, DaysOverdue: b.DaysOverdue, PaymentStatus: b.PaymentStatus
         }));
-      sql = 'SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerName, DRDate, InvoiceDate, DueDate, TotalAmount, InvoiceWithholdingTax, PaidTotal, WithholdingTotal, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices WHERE RemainingBalance > 0 ORDER BY DaysOverdue DESC, RemainingBalance DESC';
+      const sql = 'SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerName, SalesmanName, DRDate, InvoiceDate, DueDate, TotalAmount, InvoiceWithholdingTax, PaidTotal, WithholdingTotal, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices WHERE RemainingBalance > 0 ORDER BY DaysOverdue DESC, RemainingBalance DESC';
       const totalBal = round2(rows.reduce((s, r) => s + r.RemainingBalance, 0));
-      summary = tl
+      const summary = tl
         ? 'May ' + rows.length + ' invoice na may natitirang balanse (utang) — kabuuang balance: ' + fmtPhp(totalBal) + '.'
         : 'Found ' + rows.length + ' open invoice(s) with a total unpaid balance of ' + fmtPhp(totalBal) + '. Click any row to open the invoice.';
-      linkTarget = { type: 'invoice', idField: 'InvoiceID' };
-    } else if (/\b(price|prices|pricelist|price\s+list|presyo|halaga|per\s+kilo|per\s+kg|per\s+piece|per\s+pc|rate)\b/i.test(ql)) {
+      return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
+        { screen: 'receivables', label: 'Open Receivables & Aging' },
+        { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+      ]));
+    }
+
+    // Step 5.12: Current Steel Price List
+    if (/\b(price|prices|pricelist|price\s+list|presyo|halaga|per\s+kilo|per\s+kg|per\s+piece|per\s+pc|rate|weekly\s+price)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_CurrentPriceList')) {
-        return refuse('Approved Price List views are restricted to Admin / Management and Billing Clerk (your role: ' + role + ').');
+        return respondBlocked('Approved Price List views are restricted to Admin / Management and Billing Clerk (your role: ' + role + ').');
       }
-      rows = getCurrentPriceList(st).map((p) => ({
+      const rows = getCurrentPriceList(st).map((p) => ({
         ItemID: p.ItemID, ItemCode: p.ItemCode, ItemName: p.ItemName, CategoryName: p.CategoryName,
         BillingUnit: p.BillingUnit, NominalSize: p.NominalSize, ScheduleGauge: p.ScheduleGauge, EndType: p.EndType,
         UnitPrice: p.UnitPrice, EffectiveDate: toIsoDate(p.EffectiveDate), StockQty: p.StockQty, ApprovedByName: p.ApprovedByName
       }));
-      sql = 'SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, EndType, UnitPrice, EffectiveDate, StockQty, ApprovedByName FROM dbo.vw_CurrentPriceList ORDER BY CategoryName ASC, ItemCode ASC';
-      summary = tl
+      const sql = 'SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, EndType, UnitPrice, EffectiveDate, StockQty, ApprovedByName FROM dbo.vw_CurrentPriceList ORDER BY CategoryName ASC, ItemCode ASC';
+      const summary = tl
         ? 'Narito ang kasalukuyang aprubadong 12% VAT-inclusive unit prices (per Piece / per Kg) para sa ' + rows.length + ' aktibong produkto ng Mayer Steel.'
         : 'Showing current approved 12% VAT-inclusive unit prices (per Piece / per Kg) for ' + rows.length + ' active Mayer Steel product(s).';
-      linkTarget = { type: 'item', idField: 'ItemID' };
-    } else if (/\b(order|orders|pending|confirmed|verified|released|delivery|pickup|for\s+release|ready\s+to\s+invoice)\b/i.test(ql)) {
+      return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
+        { screen: 'price-list', label: 'Open Dynamic Price List' }
+      ]));
+    }
+
+    // Step 5.13: Pending / Customer Orders & Warehouse Releases
+    if (/\b(order|orders|pending|confirmed|verified|released|releases|delivery|pickup|for\s+release|waiting\s+for\s+release|ready\s+to\s+invoice)\b/i.test(ql)) {
       if (role === ROLES.WAREHOUSE) {
-        const pendingOrderIds = new Set(st.CustomerOrder.filter((o) => o.Status === 'Pending').map((o) => o.OrderID));
-        rows = st.SteelItem
-          .filter((s) => s.IsActive)
-          .map((s) => {
-            const cat = st.ItemCategory.find((c) => c.CategoryID === s.CategoryID) || {};
-            const activeB = st.StockBatch.filter((x) => x.ItemID === s.ItemID && Number(x.RemainingKg) > 0)
-              .sort((a, b) => String(a.DateRecorded).localeCompare(String(b.DateRecorded)));
-            const pendQty = round3(st.OrderItem.filter((oi) => oi.ItemID === s.ItemID && pendingOrderIds.has(oi.OrderID)).reduce((sum, oi) => sum + Number(oi.OrderedQty || 0), 0));
-            return {
-              ItemID: s.ItemID, ItemCode: s.ItemCode, ItemName: s.ItemName, CategoryName: cat.CategoryName || '',
-              BillingUnit: s.BillingUnit, NominalSize: s.NominalSize, StockQty: Number(s.StockQty),
-              ReorderLevel: Number(s.ReorderLevel), PendingOrderQty: pendQty, ActiveBatchCount: activeB.length,
-              OldestActiveBatchNo: activeB[0] ? activeB[0].BatchNo : null
-            };
-          })
+        const rows = buildAiInventoryRows(st, true)
           .filter((x) => x.PendingOrderQty > 0)
-          .sort((a, b) => b.PendingOrderQty - a.PendingOrderQty);
-        sql = 'SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, StockQty, ReorderLevel, PendingOrderQty, ActiveBatchCount, OldestActiveBatchNo FROM dbo.vw_AI_Warehouse WHERE PendingOrderQty > 0 ORDER BY PendingOrderQty DESC';
-        summary = tl
+          .sort((a, b) => b.PendingOrderQty - a.PendingOrderQty)
+          .map((x) => ({
+            ItemID: x.ItemID, ItemCode: x.ItemCode, ItemName: x.ItemName, CategoryName: x.CategoryName,
+            BillingUnit: x.BillingUnit, NominalSize: x.NominalSize, StockQty: x.StockQty, ReorderLevel: x.ReorderLevel,
+            PendingOrderQty: x.PendingOrderQty, ActiveBatchCount: x.ActiveBatchCount, OldestActiveBatchNo: x.OldestActiveBatchNo
+          }));
+        const sql = 'SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, StockQty, ReorderLevel, PendingOrderQty, ActiveBatchCount, OldestActiveBatchNo FROM dbo.vw_AI_Warehouse WHERE PendingOrderQty > 0 ORDER BY PendingOrderQty DESC';
+        const summary = tl
           ? 'May ' + rows.length + ' steel item na may pending order — kabuuang irerelease: ' + fmtDualUnitSummary(rows, 'PendingOrderQty') + '.'
           : 'Found ' + rows.length + ' steel item(s) with pending customer orders totaling ' + fmtDualUnitSummary(rows, 'PendingOrderQty') + '.';
-        linkTarget = { type: 'item', idField: 'ItemID' };
-      } else {
-        if (!aiHasView(role, 'vw_AI_Orders')) {
-          return refuse('Customer order pipeline views are restricted to Billing Clerk and Admin / Management (your role: ' + role + ').');
-        }
-        let statusFilter = null;
-        let whereClause = '';
-        if (/\bpending\b/i.test(ql)) { statusFilter = ['Pending']; whereClause = "WHERE OrderStatus = N'Pending'"; }
-        else if (/\breleased\b/i.test(ql)) { statusFilter = ['Released']; whereClause = "WHERE OrderStatus = N'Released'"; }
-        else if (/\bready\s+to\s+invoice\b/i.test(ql)) { statusFilter = ['Verified', 'Confirmed']; whereClause = "WHERE OrderStatus IN (N'Verified', N'Confirmed')"; }
-        else if (/\bverified\b/i.test(ql)) { statusFilter = ['Verified']; whereClause = "WHERE OrderStatus = N'Verified'"; }
-        else if (/\bconfirmed\b/i.test(ql)) { statusFilter = ['Confirmed']; whereClause = "WHERE OrderStatus = N'Confirmed'"; }
+        return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
+          { screen: 'inventory', label: 'Open Inventory & FIFO' }
+        ]));
+      }
+      if (!aiHasView(role, 'vw_AI_Orders')) {
+        return respondBlocked('Customer order pipeline views are restricted to Billing Clerk and Admin / Management (your role: ' + role + ').');
+      }
+      let statusFilter = null;
+      let whereClause = '';
+      if (/\bpending\b/i.test(ql)) { statusFilter = ['Pending']; whereClause = "WHERE OrderStatus = N'Pending'"; }
+      else if (/\breleased|releases\b/i.test(ql)) { statusFilter = ['Released']; whereClause = "WHERE OrderStatus = N'Released'"; }
+      else if (/\bready\s+to\s+invoice\b/i.test(ql)) { statusFilter = ['Verified', 'Confirmed']; whereClause = "WHERE OrderStatus IN (N'Verified', N'Confirmed')"; }
+      else if (/\bverified\b/i.test(ql)) { statusFilter = ['Verified']; whereClause = "WHERE OrderStatus = N'Verified'"; }
+      else if (/\bconfirmed\b/i.test(ql)) { statusFilter = ['Confirmed']; whereClause = "WHERE OrderStatus = N'Confirmed'"; }
 
-        rows = st.CustomerOrder
-          .filter((o) => !statusFilter || statusFilter.includes(o.Status))
-          .sort((a, b) => toIsoDate(b.OrderDate).localeCompare(toIsoDate(a.OrderDate)) || b.OrderID - a.OrderID)
-          .map((o) => {
-            const c = st.Customer.find((x) => x.CustomerID === o.CustomerID) || {};
-            const oItems = st.OrderItem.filter((oi) => oi.OrderID === o.OrderID);
-            const rels = st.WarehouseRelease.filter((w) => w.OrderID === o.OrderID);
-            const relItems = st.ReleaseItem.filter((ri) => rels.some((w) => w.ReleaseID === ri.ReleaseID));
-            const invs = st.Invoice.filter((i) => i.OrderID === o.OrderID);
-            const estGross = round2(oItems.reduce((sum, oi) => {
-              const p = st.PriceList.find((x) => x.PriceID === oi.PriceID);
-              const net = round2(Number(p ? p.UnitPrice : 0) * (1 - Number(oi.DiscountPct || 0) / 100));
-              return sum + round2(Number(oi.OrderedQty || 0) * net);
-            }, 0));
-            return {
-              OrderID: o.OrderID, OrderNo: o.OrderNo, OrderDate: toIsoDate(o.OrderDate),
-              CustomerName: c.CustomerName || '', FulfillmentType: o.FulfillmentType, OrderStatus: o.Status,
-              TotalOrderedQty: round3(oItems.reduce((s, x) => s + Number(x.OrderedQty || 0), 0)),
-              AvgDiscountPct: oItems.length ? round2(oItems.reduce((s, x) => s + Number(x.DiscountPct || 0), 0) / oItems.length) : 0,
-              EstimatedSubtotal: estGross,
-              ReleaseCount: rels.length,
-              TotalVerifiedQty: round3(relItems.reduce((s, x) => s + Number(x.VerifiedKg || 0), 0)),
-              FlaggedMismatchCount: relItems.filter((x) => x.IsFlagged).length,
-              InvoiceCount: invs.length,
-              InvoiceNo: invs.length ? invs.map((i) => i.InvoiceNo).join(', ') : null
-            };
-          });
-        sql = 'SELECT TOP (50) OrderID, OrderNo, OrderDate, CustomerName, FulfillmentType, OrderStatus, TotalOrderedQty, AvgDiscountPct, EstimatedSubtotal, ReleaseCount, TotalVerifiedQty, FlaggedMismatchCount, InvoiceCount, InvoiceNo FROM dbo.vw_AI_Orders ' + whereClause + ' ORDER BY OrderDate DESC, OrderID DESC';
-        summary = tl
-          ? 'May ' + rows.length + ' customer order na nahanap. I-click ang row para buksan ang order.'
-          : 'Found ' + rows.length + ' matching customer order(s). Click any row to open the order details.';
-        linkTarget = { type: 'order', idField: 'OrderID' };
-      }
-    } else if (/\b(benta|sales|sale|pos|walk[\s-]?in|receipt|kita|revenue|magkano)\b/i.test(ql)) {
+      const rows = buildAiOrdersRows(st)
+        .filter((o) => !statusFilter || statusFilter.includes(o.OrderStatus))
+        .sort((a, b) => b.OrderDate.localeCompare(a.OrderDate) || b.OrderID - a.OrderID)
+        .map((o) => ({
+          OrderID: o.OrderID, OrderNo: o.OrderNo, OrderDate: o.OrderDate, CustomerName: o.CustomerName,
+          FulfillmentType: o.FulfillmentType, OrderStatus: o.OrderStatus, DeliveryAddress: o.DeliveryAddress,
+          SalesmanName: o.SalesmanName, TotalOrderedQty: o.TotalOrderedQty, AvgDiscountPct: o.AvgDiscountPct,
+          EstimatedSubtotal: o.EstimatedSubtotal, ReleaseCount: o.ReleaseCount, TotalVerifiedQty: o.TotalVerifiedQty,
+          FlaggedMismatchCount: o.FlaggedMismatchCount, InvoiceCount: o.InvoiceCount, InvoiceNo: o.InvoiceNo
+        }));
+      const sql = 'SELECT TOP (50) OrderID, OrderNo, OrderDate, CustomerName, FulfillmentType, OrderStatus, DeliveryAddress, SalesmanName, TotalOrderedQty, AvgDiscountPct, EstimatedSubtotal, ReleaseCount, TotalVerifiedQty, FlaggedMismatchCount, InvoiceCount, InvoiceNo FROM dbo.vw_AI_Orders ' + whereClause + ' ORDER BY OrderDate DESC, OrderID DESC';
+      const summary = tl
+        ? 'May ' + rows.length + ' customer order na nahanap. I-click ang row para buksan ang order.'
+        : 'Found ' + rows.length + ' matching customer order(s). Click any row to open the order details.';
+      return respondData(sql, rows, summary, { type: 'order', idField: 'OrderID' }, filterNavActions(role, [
+        { screen: 'orders', label: 'Open Customer Orders' },
+        { screen: 'verify-quantity', label: 'Open Verify Releases' }
+      ]));
+    }
+
+    // Step 5.14: POS Sales & Revenue
+    if (/\b(benta|sales|sale|pos|walk[\s-]?in|receipt|kita|revenue|magkano)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_AI_Sales')) {
-        return refuse('Sales and POS views are restricted to Billing Clerk and Admin / Management (your role: ' + role + ').');
+        return respondBlocked('Sales and POS views are restricted to Billing Clerk and Admin / Management (your role: ' + role + ').');
       }
-      rows = st.Sale
-        .sort((a, b) => String(b.SaleDate).localeCompare(String(a.SaleDate)) || b.SaleID - a.SaleID)
-        .map((s) => {
-          const c = s.CustomerID ? st.Customer.find((x) => x.CustomerID === s.CustomerID) : null;
-          const items = st.SaleItem.filter((si) => si.SaleID === s.SaleID);
-          const inv = st.Invoice.find((i) => i.SaleID === s.SaleID);
-          return {
-            SaleID: s.SaleID, ReceiptNo: s.ReceiptNo, SaleDate: toIsoDate(s.SaleDate),
-            CustomerName: c ? c.CustomerName : 'Walk-In Customer', PaymentMethod: s.PaymentMethod,
-            TotalQty: round3(items.reduce((sum, x) => sum + Number(x.WeightKg || 0), 0)),
-            Subtotal: Number(s.Subtotal), VATAmount: Number(s.VATAmount),
-            WithholdingTax: Number(s.WithholdingTax || 0), TotalAmount: Number(s.TotalAmount),
-            LinkedInvoiceNo: inv ? inv.InvoiceNo : null
-          };
-        });
-      sql = 'SELECT TOP (50) SaleID, ReceiptNo, SaleDate, CustomerName, PaymentMethod, TotalQty, Subtotal, VATAmount, WithholdingTax, TotalAmount, LinkedInvoiceNo FROM dbo.vw_AI_Sales ORDER BY SaleDate DESC, SaleID DESC';
+      const wantsToday = /\b(today|ngayon)\b/i.test(ql);
+      const todayStr = todayIso();
+      const cutoff30 = addDaysIso(todayStr, -30);
+      const allSales = buildAiSalesRows(st)
+        .sort((a, b) => b.SaleDate.localeCompare(a.SaleDate) || b.SaleID - a.SaleID);
+      if (wantsToday && !/\bpos\b/i.test(ql)) {
+        const rows = allSales.filter((s) => s.SaleDate >= cutoff30).map((s) => ({
+          SaleID: s.SaleID, ReceiptNo: s.ReceiptNo, SaleDate: s.SaleDate, CustomerDisplayName: s.CustomerDisplayName,
+          SalesmanName: s.SalesmanName, PaymentMethod: s.PaymentMethod, TotalQty: s.TotalQty, Subtotal: s.Subtotal,
+          VATAmount: s.VATAmount, WithholdingTax: s.WithholdingTax, TotalAmount: s.TotalAmount, LinkedInvoiceNo: s.LinkedInvoiceNo
+        }));
+        const todayTotal = round2(rows.filter((r) => r.SaleDate === todayStr).reduce((s, r) => s + r.TotalAmount, 0));
+        const recentTotal = round2(rows.reduce((s, r) => s + r.TotalAmount, 0));
+        const sql = 'SELECT TOP (50) SaleID, ReceiptNo, SaleDate, CustomerDisplayName, SalesmanName, PaymentMethod, TotalQty, Subtotal, VATAmount, WithholdingTax, TotalAmount, LinkedInvoiceNo FROM dbo.vw_AI_Sales WHERE CAST(SaleDate AS DATE) >= DATEADD(DAY, -30, CAST(GETDATE() AS DATE)) ORDER BY SaleDate DESC';
+        const summary = tl
+          ? 'Benta ngayong araw: ' + fmtPhp(todayTotal) + '. Kabuuang POS sales sa nakaraang 30 araw (' + rows.length + ' transaksyon): ' + fmtPhp(recentTotal) + '.'
+          : "Today's POS sales: " + fmtPhp(todayTotal) + '. Recent 30-day POS sales across ' + rows.length + ' transaction(s): ' + fmtPhp(recentTotal) + '.';
+        return respondData(sql, rows, summary, { type: 'sale', idField: 'SaleID' }, filterNavActions(role, [
+          { screen: 'pos', label: 'Open Point of Sale (POS)' },
+          { screen: 'reports', label: 'Open Executive Reports' }
+        ]));
+      }
+      const rows = allSales.map((s) => ({
+        SaleID: s.SaleID, ReceiptNo: s.ReceiptNo, SaleDate: s.SaleDate, CustomerDisplayName: s.CustomerDisplayName,
+        SalesmanName: s.SalesmanName, PaymentMethod: s.PaymentMethod, TotalQty: s.TotalQty, Subtotal: s.Subtotal,
+        VATAmount: s.VATAmount, WithholdingTax: s.WithholdingTax, TotalAmount: s.TotalAmount, LinkedInvoiceNo: s.LinkedInvoiceNo
+      }));
+      const sql = 'SELECT TOP (50) SaleID, ReceiptNo, SaleDate, CustomerDisplayName, SalesmanName, PaymentMethod, TotalQty, Subtotal, VATAmount, WithholdingTax, TotalAmount, LinkedInvoiceNo FROM dbo.vw_AI_Sales ORDER BY SaleDate DESC, SaleID DESC';
       const total = round2(rows.reduce((s, r) => s + r.TotalAmount, 0));
-      summary = tl
-        ? 'May ' + rows.length + ' POS sale record na may kabuuang benta na ' + fmtPhp(total) + ' (VAT-inclusive).'
-        : 'Showing ' + rows.length + ' POS sale record(s) totaling ' + fmtPhp(total) + ' (VAT-inclusive).';
-      linkTarget = { type: 'sale', idField: 'SaleID' };
-    } else if (/\b(top\s+customer|customers?|kliyente|clients?|government|dpwh|peza|vat[\s-]?exempt)\b/i.test(ql)) {
+      const summary = tl
+        ? 'May ' + rows.length + ' POS Sales Invoice na may kabuuang benta na ' + fmtPhp(total) + ' (VAT-inclusive).'
+        : 'Showing ' + rows.length + ' POS Sales Invoice(s) totaling ' + fmtPhp(total) + ' (VAT-inclusive).';
+      return respondData(sql, rows, summary, { type: 'sale', idField: 'SaleID' }, filterNavActions(role, [
+        { screen: 'pos', label: 'Open Point of Sale (POS)' },
+        { screen: 'reports', label: 'Open Executive Reports' }
+      ]));
+    }
+
+    // Step 5.15: Top Customers / VAT-Exempt Government Projects
+    if (/\b(top\s+customer|customers?|kliyente|clients?|government|gov|peza|vat[\s-]?exempt)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_AI_Invoices')) {
-        return refuse('Customer billing summary views are not authorized for role "' + role + '".');
+        return respondBlocked('Customer billing summary views are not authorized for role "' + role + '".');
       }
-      const vatExemptOnly = /\b(government|dpwh|peza|vat[\s-]?exempt)\b/i.test(ql);
+      const vatExemptOnly = /\b(government|gov|peza|vat[\s-]?exempt)\b/i.test(ql);
       const balances = getAllInvoiceBalances(st);
-      if (vatExemptOnly && aiHasView(role, 'vw_AI_Admin')) {
-        rows = balances
-          .filter((b) => b.IsVATExempt)
+      if (vatExemptOnly) {
+        const useAdminView = aiHasView(role, 'vw_AI_Admin');
+        const rows = balances
+          .filter((b) => useAdminView ? b.IsVATExempt : Number(b.VATRate) === 0)
           .sort((a, b) => toIsoDate(b.InvoiceDate).localeCompare(toIsoDate(a.InvoiceDate)))
           .map((b) => ({
             InvoiceID: b.InvoiceID, InvoiceNo: b.InvoiceNo, DeliveryReceiptNo: b.DeliveryReceiptNo || null,
             CustomerID: b.CustomerID, CustomerCode: b.CustomerCode, CustomerName: b.CustomerName,
-            VATRate: Number(b.VATRate), TotalAmount: Number(b.TotalAmount),
+            SalesmanName: b.SalesmanName || null, VATRate: Number(b.VATRate), TotalAmount: Number(b.TotalAmount),
             InvoiceWithholdingTax: b.InvoiceWithholdingTax, RemainingBalance: b.RemainingBalance, PaymentStatus: b.PaymentStatus
           }));
-        sql = 'SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerCode, CustomerName, VATRate, TotalAmount, InvoiceWithholdingTax, RemainingBalance, PaymentStatus FROM dbo.vw_AI_Admin WHERE IsVATExempt = 1 ORDER BY InvoiceDate DESC';
-        summary = 'Found ' + rows.length + ' VAT-Exempt (Government / Exempt) invoice record(s). Click any row to inspect.';
-        linkTarget = { type: 'invoice', idField: 'InvoiceID' };
-      } else {
-        const custMap = new Map();
-        for (const b of balances) {
-          if (!custMap.has(b.CustomerID)) {
-            custMap.set(b.CustomerID, {
-              CustomerID: b.CustomerID, CustomerCode: b.CustomerCode, CustomerName: b.CustomerName,
-              InvoiceCount: 0, TotalInvoiced: 0, TotalPaid: 0, TotalRemainingBalance: 0
-            });
-          }
-          const e = custMap.get(b.CustomerID);
-          e.InvoiceCount += 1;
-          e.TotalInvoiced = round2(e.TotalInvoiced + Number(b.TotalAmount));
-          e.TotalPaid = round2(e.TotalPaid + b.PaidTotal);
-          e.TotalRemainingBalance = round2(e.TotalRemainingBalance + b.RemainingBalance);
-        }
-        rows = Array.from(custMap.values()).sort((a, b) => b.TotalInvoiced - a.TotalInvoiced);
-        sql = 'SELECT TOP (25) CustomerID, CustomerCode, CustomerName, COUNT(*) AS InvoiceCount, SUM(TotalAmount) AS TotalInvoiced, SUM(PaidTotal) AS TotalPaid, SUM(RemainingBalance) AS TotalRemainingBalance FROM dbo.vw_AI_Invoices GROUP BY CustomerID, CustomerCode, CustomerName ORDER BY TotalInvoiced DESC';
-        const total = round2(rows.reduce((s, r) => s + r.TotalInvoiced, 0));
-        summary = tl
-          ? 'Narito ang ' + rows.length + ' customer na naka-rank ayon sa kabuuang invoice (' + fmtPhp(total) + ').'
-          : 'Showing ' + rows.length + ' customer(s) ranked by total invoiced volume (' + fmtPhp(total) + '). Click any row to open customer details.';
-        linkTarget = { type: 'customer', idField: 'CustomerID' };
+        const sql = useAdminView
+          ? 'SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerCode, CustomerName, SalesmanName, VATRate, TotalAmount, InvoiceWithholdingTax, RemainingBalance, PaymentStatus FROM dbo.vw_AI_Admin WHERE IsVATExempt = 1 ORDER BY InvoiceDate DESC'
+          : 'SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerCode, CustomerName, SalesmanName, VATRate, TotalAmount, InvoiceWithholdingTax, RemainingBalance, PaymentStatus FROM dbo.vw_AI_Invoices WHERE VATRate = 0 ORDER BY InvoiceDate DESC';
+        const summary = useAdminView
+          ? 'Found ' + rows.length + ' VAT-Exempt (Government / Exempt) invoice record(s). Click any row to inspect.'
+          : 'Found ' + rows.length + ' VAT-Exempt (0% VAT) invoice record(s). Click any row to inspect.';
+        return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
+          { screen: 'reports', label: 'Open Executive Reports' },
+          { screen: 'customers', label: 'Open Customers' },
+          { screen: 'invoices', label: 'Open Issue & Print Invoices' }
+        ]));
       }
-    } else if (asksInventory) {
+      const custMap = new Map();
+      for (const b of balances) {
+        if (!custMap.has(b.CustomerID)) {
+          custMap.set(b.CustomerID, {
+            CustomerID: b.CustomerID, CustomerCode: b.CustomerCode, CustomerName: b.CustomerName,
+            InvoiceCount: 0, TotalInvoiced: 0, TotalPaid: 0, TotalRemainingBalance: 0
+          });
+        }
+        const e = custMap.get(b.CustomerID);
+        e.InvoiceCount += 1;
+        e.TotalInvoiced = round2(e.TotalInvoiced + Number(b.TotalAmount));
+        e.TotalPaid = round2(e.TotalPaid + b.PaidTotal);
+        e.TotalRemainingBalance = round2(e.TotalRemainingBalance + b.RemainingBalance);
+      }
+      const rows = Array.from(custMap.values()).sort((a, b) => b.TotalInvoiced - a.TotalInvoiced);
+      const sql = 'SELECT TOP (25) CustomerID, CustomerCode, CustomerName, COUNT(*) AS InvoiceCount, SUM(TotalAmount) AS TotalInvoiced, SUM(PaidTotal) AS TotalPaid, SUM(RemainingBalance) AS TotalRemainingBalance FROM dbo.vw_AI_Invoices GROUP BY CustomerID, CustomerCode, CustomerName ORDER BY TotalInvoiced DESC';
+      const total = round2(rows.reduce((s, r) => s + r.TotalInvoiced, 0));
+      const summary = tl
+        ? 'Narito ang ' + rows.length + ' customer na naka-rank ayon sa kabuuang invoice (' + fmtPhp(total) + ').'
+        : 'Showing ' + rows.length + ' customer(s) ranked by total invoiced volume (' + fmtPhp(total) + '). Click any row to open customer details.';
+      return respondData(sql, rows, summary, { type: 'customer', idField: 'CustomerID' }, filterNavActions(role, [
+        { screen: 'customers', label: 'Open Customers' },
+        { screen: 'receivables', label: 'Open Receivables & Aging' }
+      ]));
+    }
+
+    // Step 5.16: General Steel Inventory / Stock Levels
+    if (asksInventory) {
       const useWarehouseView = role === ROLES.WAREHOUSE;
-      const today = todayIso();
-      rows = st.SteelItem
-        .filter((s) => s.IsActive)
-        .sort((a, b) => Number(a.StockQty) - Number(b.StockQty))
-        .map((s) => {
-          const cat = st.ItemCategory.find((c) => c.CategoryID === s.CategoryID) || {};
-          const activeB = st.StockBatch.filter((x) => x.ItemID === s.ItemID && Number(x.RemainingKg) > 0)
-            .sort((a, b) => String(a.DateRecorded).localeCompare(String(b.DateRecorded)));
-          const status = Number(s.StockQty) <= Number(s.ReorderLevel) ? 'Low Stock' : 'In Stock';
-          if (useWarehouseView) {
-            return {
-              ItemID: s.ItemID, ItemCode: s.ItemCode, ItemName: s.ItemName, CategoryName: cat.CategoryName || '',
-              BillingUnit: s.BillingUnit, NominalSize: s.NominalSize, ScheduleGauge: s.ScheduleGauge,
-              EndType: s.EndType, LengthM: s.LengthM, StandardWeightKg: s.StandardWeightKg,
-              StockQty: Number(s.StockQty), ReorderLevel: Number(s.ReorderLevel), StockStatus: status,
-              ActiveBatchCount: activeB.length, OldestActiveBatchNo: activeB[0] ? activeB[0].BatchNo : null
-            };
+      const rows = buildAiInventoryRows(st, useWarehouseView)
+        .sort((a, b) => a.StockQty - b.StockQty)
+        .map((x) => useWarehouseView
+          ? {
+            ItemID: x.ItemID, ItemCode: x.ItemCode, ItemName: x.ItemName, CategoryName: x.CategoryName,
+            BillingUnit: x.BillingUnit, NominalSize: x.NominalSize, ScheduleGauge: x.ScheduleGauge,
+            EndType: x.EndType, LengthM: x.LengthM, StandardWeightKg: x.StandardWeightKg,
+            StockQty: x.StockQty, ReorderLevel: x.ReorderLevel, StockStatus: x.StockStatus,
+            ActiveBatchCount: x.ActiveBatchCount, OldestActiveBatchNo: x.OldestActiveBatchNo
           }
-          const pr = getActivePriceForDate(st, s.ItemID, today);
-          const rate = pr ? Number(pr.UnitPrice) : 0;
-          return {
-            ItemID: s.ItemID, ItemCode: s.ItemCode, ItemName: s.ItemName, CategoryName: cat.CategoryName || '',
-            BillingUnit: s.BillingUnit, NominalSize: s.NominalSize, ScheduleGauge: s.ScheduleGauge,
-            StockQty: Number(s.StockQty), ReorderLevel: Number(s.ReorderLevel), StockStatus: status,
-            ActiveBatchCount: activeB.length, CurrentUnitPrice: rate, EstimatedStockValue: round2(Number(s.StockQty) * rate)
-          };
-        });
-      sql = useWarehouseView
+          : {
+            ItemID: x.ItemID, ItemCode: x.ItemCode, ItemName: x.ItemName, CategoryName: x.CategoryName,
+            BillingUnit: x.BillingUnit, NominalSize: x.NominalSize, ScheduleGauge: x.ScheduleGauge,
+            StockQty: x.StockQty, ReorderLevel: x.ReorderLevel, StockStatus: x.StockStatus,
+            ActiveBatchCount: x.ActiveBatchCount, CurrentUnitPrice: x.CurrentUnitPrice, EstimatedStockValue: x.EstimatedStockValue
+          });
+      const sql = useWarehouseView
         ? 'SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, EndType, LengthM, StandardWeightKg, StockQty, ReorderLevel, StockStatus, ActiveBatchCount, OldestActiveBatchNo FROM dbo.vw_AI_Warehouse WHERE IsActive = 1 ORDER BY StockQty ASC'
         : 'SELECT TOP (50) ItemID, ItemCode, ItemName, CategoryName, BillingUnit, NominalSize, ScheduleGauge, StockQty, ReorderLevel, StockStatus, ActiveBatchCount, CurrentUnitPrice, EstimatedStockValue FROM dbo.vw_AI_Inventory WHERE IsActive = 1 ORDER BY StockQty ASC';
-      summary = tl
+      const summary = tl
         ? 'May ' + rows.length + ' aktibong steel item sa imbentaryo na may kabuuang stock na ' + fmtDualUnitSummary(rows, 'StockQty') + '.'
         : 'Showing ' + rows.length + ' active steel item(s) totaling ' + fmtDualUnitSummary(rows, 'StockQty') + ' on hand.';
-      linkTarget = { type: 'item', idField: 'ItemID' };
-    } else if (/\b(invoice|invoices|resibo|bill|billing|singil)\b/i.test(ql)) {
+      return respondData(sql, rows, summary, { type: 'item', idField: 'ItemID' }, filterNavActions(role, [
+        { screen: 'inventory', label: 'Open Inventory & FIFO' },
+        { screen: 'price-list', label: 'Open Dynamic Price List' }
+      ]));
+    }
+
+    // Step 5.17: General Invoices
+    if (/\b(invoice|invoices|resibo|bill|billing|singil)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_AI_Invoices')) {
-        return refuse('Invoice query views are not authorized for role "' + role + '".');
+        return respondBlocked('Invoice query views are not authorized for role "' + role + '".');
       }
-      rows = getAllInvoiceBalances(st)
+      const rows = getAllInvoiceBalances(st)
         .sort((a, b) => toIsoDate(b.InvoiceDate).localeCompare(toIsoDate(a.InvoiceDate)) || b.InvoiceID - a.InvoiceID)
         .map((b) => ({
           InvoiceID: b.InvoiceID, InvoiceNo: b.InvoiceNo, DeliveryReceiptNo: b.DeliveryReceiptNo || null,
-          CustomerID: b.CustomerID, CustomerName: b.CustomerName, DRDate: b.DRDate ? toIsoDate(b.DRDate) : null,
+          CustomerID: b.CustomerID, CustomerName: b.CustomerName, DeliveryAddress: b.DeliveryAddress || null,
+          SalesmanName: b.SalesmanName || null, DRDate: b.DRDate ? toIsoDate(b.DRDate) : null,
           InvoiceDate: toIsoDate(b.InvoiceDate), DueDate: toIsoDate(b.DueDate), TotalAmount: Number(b.TotalAmount),
-          InvoiceWithholdingTax: b.InvoiceWithholdingTax, PaidTotal: b.PaidTotal,
+          InvoiceWithholdingTax: b.InvoiceWithholdingTax, PaidTotal: b.PaidTotal, WithholdingTotal: b.WithholdingTotal,
           RemainingBalance: b.RemainingBalance, DaysOverdue: b.DaysOverdue, PaymentStatus: b.PaymentStatus
         }));
-      sql = 'SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerName, DRDate, InvoiceDate, DueDate, TotalAmount, InvoiceWithholdingTax, PaidTotal, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices ORDER BY InvoiceDate DESC, InvoiceID DESC';
+      const sql = 'SELECT TOP (50) InvoiceID, InvoiceNo, DeliveryReceiptNo, CustomerID, CustomerName, DeliveryAddress, SalesmanName, DRDate, InvoiceDate, DueDate, TotalAmount, InvoiceWithholdingTax, PaidTotal, WithholdingTotal, RemainingBalance, DaysOverdue, PaymentStatus FROM dbo.vw_AI_Invoices ORDER BY InvoiceDate DESC, InvoiceID DESC';
       const total = round2(rows.reduce((s, r) => s + r.TotalAmount, 0));
-      summary = tl
-        ? 'Narito ang ' + rows.length + ' invoice (kabuuang halaga: ' + fmtPhp(total) + '). I-click ang row para buksan.'
-        : 'Showing ' + rows.length + ' invoice(s) totaling ' + fmtPhp(total) + '. Click any row to open the invoice.';
-      linkTarget = { type: 'invoice', idField: 'InvoiceID' };
-    } else {
-      const queryId = logAIQuery(st, user.userId, q, null, false, null);
-      return resp(200, {
-        queryId,
-        blocked: false,
-        wasExecuted: false,
-        summary: tl
-          ? 'Paumanhin, hindi ko matukoy ang eksaktong read-only query para sa tanong na iyon sa ilalim ng role mo (' + role + '). Subukan ang isa sa mga starter question sa ibaba.'
-          : 'I could not safely map that question to an authorized read-only query for your role (' + role + '). Try one of the suggested starter questions for your role.',
-        sql: null,
-        columns: [],
-        rows: [],
-        linkTarget: { type: null, idField: null }
-      });
+      const summary = tl
+        ? 'Narito ang ' + rows.length + ' Sales Invoice (kabuuang halaga: ' + fmtPhp(total) + '). I-click ang row para buksan.'
+        : 'Showing ' + rows.length + ' Sales Invoice(s) totaling ' + fmtPhp(total) + '. Click any row to open.';
+      return respondData(sql, rows, summary, { type: 'invoice', idField: 'InvoiceID' }, filterNavActions(role, [
+        { screen: 'invoices', label: 'Open Issue & Print Invoices' },
+        { screen: 'receivables', label: 'Open Receivables & Aging' }
+      ]));
     }
 
-    const queryId = logAIQuery(st, user.userId, q, sql, true, rows.length);
-    const columns = rows.length ? Object.keys(rows[0]) : [];
-    return resp(200, { queryId, blocked: false, wasExecuted: true, summary, sql, columns, rows, rowCount: rows.length, linkTarget });
+    // Step 6: Zero Dead-End Role-Scoped Guidance Fallback
+    const starters = (AI_STARTERS[role] || AI_STARTERS[ROLES.ADMIN]).slice(0, 3);
+    const guidanceText = tl
+      ? 'Narito ang mga pwedeng kong maitulong sa iyo bilang ' + role + '. Maaari kang magtanong ng step-by-step guide (hal. "Paano...", "Saan...") o live data lookup tulad ng:\n• ' + starters.join('\n• ') + '\n\nO pumunta nang direkta sa mga screen mo gamit ang mga button sa ibaba:'
+      : 'Here is how I can help you as ' + role + '. You can ask step-by-step how-to questions ("How to...", "Where is...") or live data lookups such as:\n• ' + starters.join('\n• ') + '\n\nOr jump straight to your main workspaces below:';
+    return respondNav('role_guidance', guidanceText, getDefaultNavActionsForRole(role));
   }
 
   /* ---------- Main Request Dispatcher ---------- */
@@ -1937,7 +3259,7 @@
         const orders = allOrders.filter((o) => {
           if (statusFilter && o.Status !== statusFilter) return false;
           if (cid && o.CustomerID !== cid) return false;
-          if (q && !(o.OrderNo.toLowerCase().includes(q) || o.CustomerName.toLowerCase().includes(q) || o.CustomerCode.toLowerCase().includes(q) || String(o.InvoiceNo || '').toLowerCase().includes(q))) return false;
+          if (q && !(o.OrderNo.toLowerCase().includes(q) || o.CustomerName.toLowerCase().includes(q) || o.CustomerCode.toLowerCase().includes(q) || String(o.InvoiceNo || '').toLowerCase().includes(q) || String(o.DeliveryAddress || '').toLowerCase().includes(q) || String(o.SalesmanName || '').toLowerCase().includes(q))) return false;
           return true;
         });
         const counts = {
@@ -2094,6 +3416,8 @@
         if (!cust) return resp(400, { error: 'Active customer is required.' });
         const orderDate = cleanStr(pick(b, 'OrderDate', 'orderDate'), 10) || todayIso();
         const fulfillmentType = cleanStr(pick(b, 'FulfillmentType', 'fulfillmentType'), 10) || 'Delivery';
+        const deliveryAddress = cleanStr(pick(b, 'DeliveryAddress', 'deliveryAddress'), 255);
+        const salesmanName = cleanStr(pick(b, 'SalesmanName', 'salesmanName'), 100);
         if (!['Delivery', 'Pickup'].includes(fulfillmentType)) {
           return resp(400, { error: 'FulfillmentType must be Delivery or Pickup.' });
         }
@@ -2127,6 +3451,8 @@
           OrderDate: orderDate,
           FulfillmentType: fulfillmentType,
           Status: 'Pending',
+          DeliveryAddress: deliveryAddress,
+          SalesmanName: salesmanName,
           CreatedBy: user.userId,
           ConfirmedAt: null
         };
@@ -2181,7 +3507,7 @@
             ? 'Warning: Projected balance (PHP ' + projectedTotal.toLocaleString('en-PH', { minimumFractionDigits: 2 }) + ') exceeds credit limit (PHP ' + creditLimit.toLocaleString('en-PH', { minimumFractionDigits: 2 }) + ').'
             : null
         };
-        logAudit(st, user.userId, 'CustomerOrder', orderId, 'Insert', null, { OrderNo: orderNo, CustomerID: cid, OrderEstimate: orderEstimate, CreditLimitExceeded: exceeded });
+        logAudit(st, user.userId, 'CustomerOrder', orderId, 'Insert', null, { OrderNo: orderNo, CustomerID: cid, DeliveryAddress: deliveryAddress, SalesmanName: salesmanName, OrderEstimate: orderEstimate, CreditLimitExceeded: exceeded });
         saveState(st);
         return resp(201, {
           order: {
@@ -2689,7 +4015,7 @@
             if (cid && i.CustomerID !== cid) return false;
             if (stNorm === 'open' && i.RemainingBalance <= 0) return false;
             else if (exactStatus && i.PaymentStatus !== exactStatus) return false;
-            if (q && !(i.InvoiceNo.toLowerCase().includes(q) || i.CustomerName.toLowerCase().includes(q) || i.CustomerCode.toLowerCase().includes(q) || String(i.DeliveryReceiptNo || '').toLowerCase().includes(q) || String(i.OrderNo || '').toLowerCase().includes(q) || String(i.ReceiptNo || '').toLowerCase().includes(q))) return false;
+            if (q && !(i.InvoiceNo.toLowerCase().includes(q) || i.CustomerName.toLowerCase().includes(q) || i.CustomerCode.toLowerCase().includes(q) || String(i.DeliveryReceiptNo || '').toLowerCase().includes(q) || String(i.OrderNo || '').toLowerCase().includes(q) || String(i.ReceiptNo || '').toLowerCase().includes(q) || String(i.DeliveryAddress || '').toLowerCase().includes(q) || String(i.SalesmanName || '').toLowerCase().includes(q))) return false;
             return true;
           })
           .sort((a, b) => toIsoDate(a.DueDate).localeCompare(toIsoDate(b.DueDate)) || b.InvoiceID - a.InvoiceID);
@@ -2814,6 +4140,14 @@
 
         const cust = st.Customer.find((c) => c.CustomerID === order.CustomerID);
         const invoiceDate = cleanStr(pick(b, 'InvoiceDate', 'invoiceDate'), 10) || todayIso();
+        const rawDeliveryAddress = pick(b, 'deliveryAddress', 'DeliveryAddress');
+        const rawSalesmanName = pick(b, 'salesmanName', 'SalesmanName');
+        const deliveryAddress = rawDeliveryAddress !== undefined && rawDeliveryAddress !== null
+          ? cleanStr(rawDeliveryAddress, 255)
+          : (order.DeliveryAddress || null);
+        const salesmanName = rawSalesmanName !== undefined && rawSalesmanName !== null
+          ? cleanStr(rawSalesmanName, 100)
+          : (order.SalesmanName || null);
         const drDateStr = toIsoDate(wr.ReleaseDate);
         const dueDate = addDaysIso(drDateStr, cust.CreditTermDays || 0);
         const rawCharges = Array.isArray(pick(b, 'charges', 'Charges')) ? pick(b, 'charges', 'Charges') : [];
@@ -2902,6 +4236,8 @@
           DRDate: drDateStr,
           InvoiceDate: invoiceDate,
           DueDate: dueDate,
+          DeliveryAddress: deliveryAddress,
+          SalesmanName: salesmanName,
           Subtotal: vat.subtotal,
           ChargesTotal: chargesTotal,
           VATRate: vat.vatRate,
@@ -3350,12 +4686,16 @@
           const inv = st.Invoice.find((i) => i.SaleID === s.SaleID);
           const totalQty = round3(items.reduce((sum, x) => sum + Number(x.WeightKg || 0), 0));
           const wht = round2(Number(s.WithholdingTax || 0));
+          const customerDisplayName = c ? c.CustomerName : (s.WalkInCustomerName || 'Walk-In Customer');
           return {
             ...s,
+            WalkInCustomerName: s.WalkInCustomerName || null,
+            SalesmanName: s.SalesmanName || null,
             WithholdingTax: wht,
             NetDue: round2(Number(s.TotalAmount) - wht),
             CustomerCode: c ? c.CustomerCode : 'WALK-IN',
-            CustomerName: c ? c.CustomerName : 'Walk-In Customer',
+            CustomerName: customerDisplayName,
+            CustomerDisplayName: customerDisplayName,
             ProcessedByName: getUserName(st, s.ProcessedBy),
             ItemCount: items.length,
             TotalQty: totalQty,
@@ -3368,7 +4708,7 @@
             if (pmFilter && s.PaymentMethod !== pmFilter) return false;
             if (fromDate && toIsoDate(s.SaleDate) < fromDate) return false;
             if (toDate && toIsoDate(s.SaleDate) > toDate) return false;
-            if (q && !(s.ReceiptNo.toLowerCase().includes(q) || s.CustomerName.toLowerCase().includes(q) || s.CustomerCode.toLowerCase().includes(q) || String(s.LinkedInvoiceNo || '').toLowerCase().includes(q))) return false;
+            if (q && !(s.ReceiptNo.toLowerCase().includes(q) || s.CustomerName.toLowerCase().includes(q) || s.CustomerCode.toLowerCase().includes(q) || String(s.WalkInCustomerName || '').toLowerCase().includes(q) || String(s.SalesmanName || '').toLowerCase().includes(q) || String(s.LinkedInvoiceNo || '').toLowerCase().includes(q))) return false;
             return true;
           })
           .sort((a, b) => String(b.SaleDate).localeCompare(String(a.SaleDate)) || b.SaleID - a.SaleID);
@@ -3417,13 +4757,17 @@
           };
         });
         const wht = round2(Number(s.WithholdingTax || 0));
+        const customerDisplayName = c ? c.CustomerName : (s.WalkInCustomerName || 'Walk-In Customer');
         return resp(200, {
           sale: {
             ...s,
+            WalkInCustomerName: s.WalkInCustomerName || null,
+            SalesmanName: s.SalesmanName || null,
             WithholdingTax: wht,
             NetDue: round2(Number(s.TotalAmount) - wht),
             CustomerCode: c ? c.CustomerCode : 'WALK-IN',
-            CustomerName: c ? c.CustomerName : 'Walk-In Customer',
+            CustomerName: customerDisplayName,
+            CustomerDisplayName: customerDisplayName,
             CustomerAddress: c ? c.Address : null,
             CustomerTIN: c ? c.TIN : null,
             TIN: c ? c.TIN : null,
@@ -3498,11 +4842,17 @@
         }
 
         const saleId = nextId(st.Sale, 'SaleID');
-        const receiptNo = nextSeqCode(st.Sale, 'ReceiptNo', 'OR-' + today.slice(0, 4) + '-');
+        const receiptNo = nextSeqCode(st.Sale, 'ReceiptNo', 'SI-POS-' + today.slice(0, 4) + '-');
+        const walkInCustomerName = cleanStr(pick(b, 'walkInCustomerName', 'WalkInCustomerName'), 150);
+        const salesmanName = cleanStr(pick(b, 'salesmanName', 'SalesmanName'), 100);
+        const effectiveWalkInName = cust ? null : walkInCustomerName;
+        const customerDisplayName = cust ? cust.CustomerName : (effectiveWalkInName || 'Walk-In Customer');
         const sale = {
           SaleID: saleId,
           ReceiptNo: receiptNo,
           CustomerID: cid,
+          WalkInCustomerName: effectiveWalkInName,
+          SalesmanName: salesmanName,
           SaleDate: new Date().toISOString(),
           PaymentMethod: paymentMethod,
           PaymentReference: cleanStr(pick(b, 'PaymentReference', 'paymentReference'), 50),
@@ -3580,6 +4930,8 @@
             DRDate: null,
             InvoiceDate: today,
             DueDate: addDaysIso(today, cust.CreditTermDays || 0),
+            DeliveryAddress: null,
+            SalesmanName: salesmanName,
             Subtotal: vat.subtotal,
             ChargesTotal: 0,
             VATRate: vat.vatRate,
@@ -3611,7 +4963,10 @@
             ...sale,
             NetDue: netDue,
             CustomerCode: cust ? cust.CustomerCode : 'WALK-IN',
-            CustomerName: cust ? cust.CustomerName : 'Walk-In Customer',
+            CustomerName: customerDisplayName,
+            CustomerDisplayName: customerDisplayName,
+            WalkInCustomerName: effectiveWalkInName,
+            SalesmanName: salesmanName,
             CustomerAddress: cust ? cust.Address : null,
             CustomerTIN: cust ? cust.TIN : null,
             TIN: cust ? cust.TIN : null,
@@ -4163,7 +5518,7 @@
             DeliveryReceiptNo: null,
             DRDate: null,
             SaleDate: d,
-            CustomerName: c ? c.CustomerName : 'Walk-In Customer',
+            CustomerName: c ? c.CustomerName : (s.WalkInCustomerName || 'Walk-In Customer'),
             PaymentMethod: s.PaymentMethod,
             Subtotal: Number(s.Subtotal),
             ChargesTotal: 0,
@@ -4283,6 +5638,7 @@
         return resp(200, {
           role: user.roleName,
           allowedViews: ROLE_ALLOWED_VIEWS[user.roleName] || [],
+          allowedScreens: ROLE_ALLOWED_SCREENS[user.roleName] || [],
           starters: AI_STARTERS[user.roleName] || AI_STARTERS[ROLES.ADMIN],
           mode: 'static-bilingual'
         });

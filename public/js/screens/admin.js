@@ -91,17 +91,6 @@
 
     container.innerHTML = `
       <div id="price-list-screen">
-        <div class="screen-guide-bar guide-copper">
-          <div class="screen-guide-text">
-            <strong>Dynamic Price List (12% VAT-Inclusive · Weekly Price List · Sales Manager / Admin Approval):</strong>
-            All Mayer Steel pipes (<code>Piece</code>) and scrap/bulk steel (<code>Kg</code>) use versioned 12% VAT-inclusive rates in <code>dbo.PriceList</code> (V4, V7, V8). Click <strong>View Trend</strong> on any row to inspect historical price movements.
-          </div>
-          <div class="screen-guide-badges">
-            <span class="req-pill copper">V4 · V7 · V8 (12% VAT-Inc)</span>
-            <span class="req-pill">${isAdmin ? 'Admin: Approve & Override' : 'Billing: Read-Only (REQ089)'}</span>
-          </div>
-        </div>
-
         <div class="kpi-grid" id="pl-kpis"></div>
 
         <div class="tabs" id="pl-tabs">
@@ -191,15 +180,10 @@
 
       kb.openModal({
         title: 'Approve New Weekly Steel Price (12% VAT-Inclusive)',
-        subtitle: 'Creates a versioned dbo.PriceList entry · Sales Manager / Admin Approval (V4, V7, V8)',
+        subtitle: 'Publishes a new versioned weekly rate · Sales Manager / Admin Approval',
         size: 'md',
         bodyHtml: `
           <form id="approve-price-form" class="form-grid" novalidate>
-            <div class="info-callout">
-              <div class="info-callout-body">
-                All Mayer Steel list prices are <strong>12% VAT-Inclusive</strong> (V8) and updated weekly (V7). Approving a new rate appends a new <strong>PriceList</strong> record while preserving historical invoice rates.
-              </div>
-            </div>
             <div class="form-group">
               <label class="form-label" for="ap-item">Steel Item <span class="req">*</span></label>
               <select id="ap-item" class="form-control" required>${optionsHtml}</select>
@@ -465,7 +449,7 @@
                 <div class="card-header" style="padding:12px 16px;">
                   <div>
                     <div class="card-title" style="font-size:14px;">Complete Historical Price Ledger (${history.length})</div>
-                    <div class="card-subtitle">Archived versioned entries in <code>dbo.PriceList</code></div>
+                    <div class="card-subtitle">Versioned historical weekly rate revisions</div>
                   </div>
                 </div>
                 <div class="card-body no-pad">
@@ -717,12 +701,6 @@
       }
 
       bodyEl.innerHTML = `
-        <div class="info-callout callout-copper">
-          <div class="info-callout-body">
-            <div class="info-callout-title">Price Transition Override (REQ023)</div>
-            Admin / Management may assign any approved historical or newly effective <strong>PriceList</strong> rate to an uninvoiced order item. Every override records <code>PriceSelectedBy</code> and logs an immutable <code>AuditLog</code> entry.
-          </div>
-        </div>
         ${orders.map((o) => `
           <div class="card">
             <div class="card-header">
@@ -813,7 +791,7 @@
             await kb.api('PATCH', `/orders/${orderId}/items/${orderItemId}/override-price`, {
               priceId: newPriceId
             });
-            kb.toast('Order item price overridden and logged to AuditLog.', 'success');
+            kb.toast('Order item price overridden and logged.', 'success');
             await renderOverridesTab();
           } catch (err) {
             kb.toast(err.message, 'error');
@@ -837,7 +815,7 @@
 
   /* ==========================================================================
      EXECUTIVE REPORTS ('reports') — Admin / Management
-     Tab 1: Daily Sales Report (REQ051) | Tab 2: Inventory Summary (REQ061)
+     Tab 1: Daily Sales Report | Tab 2: Inventory Summary
      ========================================================================== */
   async function renderReportsScreen(container, params) {
     const kb = KB();
@@ -854,16 +832,6 @@
 
     container.innerHTML = `
       <div id="reports-screen">
-        <div class="screen-guide-bar">
-          <div class="screen-guide-text">
-            <strong>Executive Reports &amp; Exports:</strong> Analyze combined Daily Sales (BIR Order Invoices + POS Counter Receipts) and real-time FIFO Inventory Valuation. Export UTF-8 Excel-ready CSVs or print formatted A4 management summaries.
-          </div>
-          <div class="screen-guide-badges">
-            <span class="req-pill">REQ051 · Daily Sales</span>
-            <span class="req-pill copper">REQ061 · Inventory Summary</span>
-          </div>
-        </div>
-
         <div class="tabs" id="rep-tabs">
           <button type="button" class="tab-btn ${state.tab === 'daily-sales' ? 'active' : ''}" data-tab="daily-sales">
             Daily Sales Report (Invoiced + POS)
@@ -943,7 +911,7 @@
             <div class="kpi-card accent-success">
               <div class="kpi-label">POS Counter Sales</div>
               <div class="kpi-value num">${kb.fmtPeso(s.posSalesTotal)}</div>
-              <div class="kpi-sub">${s.posSaleCount || 0} walk-in POS receipt(s)</div>
+              <div class="kpi-sub">${s.posSaleCount || 0} walk-in POS sales invoice(s)</div>
             </div>
             <div class="kpi-card accent-info">
               <div class="kpi-label">BIR VAT Included (12%)</div>
@@ -978,7 +946,7 @@
             <div class="card-header">
               <div>
                 <div class="card-title">Itemized Sales Ledger (${rows.length})</div>
-                <div class="card-subtitle">Combined order invoices and walk-in POS receipts</div>
+                <div class="card-subtitle">Combined order invoices and walk-in POS sales invoices</div>
               </div>
             </div>
             <div class="card-body no-pad">
@@ -1442,16 +1410,6 @@
 
     container.innerHTML = `
       <div id="users-screen">
-        <div class="screen-guide-bar">
-          <div class="screen-guide-text">
-            <strong>Staff Accounts &amp; 4-Role Access Control:</strong> Manage Mayer Steel Pipe Corp. staff accounts across Admin, Billing, Accounting, and Warehouse roles. Accounts are <strong>deactivated—never deleted</strong>—to preserve 12-table financial &amp; audit history (REQ063).
-          </div>
-          <div class="screen-guide-badges">
-            <span class="req-pill">REQ062–REQ066</span>
-            <span class="req-pill success">PBKDF2-SHA512</span>
-          </div>
-        </div>
-
         <div class="kpi-grid" id="usr-kpis"></div>
         <div class="card">
           <div class="card-header">
@@ -1609,11 +1567,6 @@
         size: 'md',
         bodyHtml: `
           <form id="create-user-form" class="form-grid" novalidate>
-            <div class="info-callout">
-              <div class="info-callout-body">
-                New accounts are created with <strong>MustChangePassword = true</strong> so the staff member sets a private password on first login.
-              </div>
-            </div>
             <div class="form-group">
               <label class="form-label" for="cu-fullname">Full Name <span class="req">*</span></label>
               <input id="cu-fullname" type="text" class="form-control" placeholder="e.g. Marco A. Dela Cruz" required />
@@ -1688,9 +1641,9 @@
         size: 'sm',
         bodyHtml: `
           <form id="reset-pwd-form" class="form-grid" novalidate>
-            <div class="info-callout callout-amber">
-              <div class="info-callout-body">
-                Resetting password for <strong>${kb.esc(targetUser.Username)}</strong> immediately signs out any active sessions and requires a password change on next login.
+            <div class="alert alert-warning" style="margin-bottom:0;">
+              <div>
+                Resetting password for <strong>${kb.esc(targetUser.Username)}</strong> immediately signs out active sessions and requires a password change on next login.
               </div>
             </div>
             <div class="form-group">
@@ -1774,16 +1727,6 @@
 
     container.innerHTML = `
       <div id="audit-log-screen">
-        <div class="screen-guide-bar">
-          <div class="screen-guide-text">
-            <strong>Immutable Audit Trail:</strong> Every insert, update, price override, payment, memo, and stock adjustment is recorded in <code>dbo.AuditLog</code> and protected from tampering by SQL trigger <code>trg_AuditLog_PreventModify</code>.
-          </div>
-          <div class="screen-guide-badges">
-            <span class="req-pill">REQ067 · Append-Only</span>
-            <span class="req-pill copper">Trigger Protected</span>
-          </div>
-        </div>
-
         <div class="card">
           <div class="card-header">
             <div class="toolbar-group">
@@ -2132,11 +2075,87 @@
       return kb.esc(val);
     }
 
+    const ROLE_STARTERS = {
+      'Billing Clerk': [
+        'Paano gumawa ng Sales Invoice?',
+        'Magkano ang 2 inch GI pipe?',
+        'Sino pa ang may utang na lampas 30 days?',
+        'Show unverified warehouse releases',
+        'Saan makikita ang price list?'
+      ],
+      'Accounting Staff': [
+        'Paano mag-record ng bayad at EWT?',
+        'Sino pa ang may utang na lampas 30 days?',
+        'Show receivables aging breakdown by bucket',
+        'Show open billing disputes'
+      ],
+      'Warehouse Staff': [
+        'Paano mag-submit ng Warehouse Release?',
+        'Which steel items are low on stock?',
+        'May stock pa ba ng 4 inch black iron?',
+        'Show pending orders waiting for release'
+      ],
+      'Admin / Management': [
+        'Paano mag-update ng weekly price list?',
+        'Show top overdue customers',
+        'Magkano ang benta sa POS?',
+        'Which steel items are low on stock?'
+      ]
+    };
+
+    const SCREEN_ALIAS = {
+      releases: 'verify-quantity',
+      'verify-releases': 'verify-quantity',
+      verify: 'verify-quantity',
+      invoicing: 'invoices',
+      prices: 'price-list',
+      pricelist: 'price-list',
+      audit: 'audit-log',
+      auditlog: 'audit-log',
+      ai: 'ai-assistant'
+    };
+
+    function normalizeNavScreen(screenId) {
+      const raw = String(screenId || '').trim();
+      if (!raw) return 'dashboard';
+      return SCREEN_ALIAS[raw.toLowerCase()] || raw;
+    }
+
+    function formatAiAnswerHtml(rawText) {
+      const text = String(rawText || '').trim();
+      if (!text) return '';
+      const applyInlineBold = (escapedStr) =>
+        escapedStr.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+
+      const lines = text.split(/\r?\n/);
+      const htmlParts = [];
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const stepMatch = line.match(/^(\d+\.)\s+(.*)$/);
+        if (stepMatch) {
+          htmlParts.push(
+            `<div class="ai-answer-step"><span class="ai-step-marker">${kb.esc(stepMatch[1])}</span><span>${applyInlineBold(kb.esc(stepMatch[2]))}</span></div>`
+          );
+          continue;
+        }
+        const bulletMatch = line.match(/^[-•*]\s+(.*)$/);
+        if (bulletMatch) {
+          htmlParts.push(
+            `<div class="ai-answer-step"><span class="ai-step-marker">&bull;</span><span>${applyInlineBold(kb.esc(bulletMatch[1]))}</span></div>`
+          );
+          continue;
+        }
+        htmlParts.push(`<div class="ai-answer-line">${applyInlineBold(kb.esc(line))}</div>`);
+      }
+      return htmlParts.join('');
+    }
+
     const EMPTY_FEED_HTML = `
       <div class="card">
         <div class="card-body empty-state">
-          <div class="empty-state-title">Ready for your question</div>
-          <div class="empty-state-desc">Click any suggested question above or type your own query in English, Filipino, or Taglish. Every <code>SELECT</code> query is validated against your role's authorized views before running under <code>kilobill_ai_readonly</code>.</div>
+          <div class="empty-state-title">Ask KiloBill AI Assistant</div>
+          <div class="empty-state-desc">Click any suggested prompt above or type your own question in <strong>English</strong>, <strong>Filipino</strong>, or <strong>Taglish</strong> for step-by-step navigation help or live pricing, stock, order, and receivables lookup.</div>
         </div>
       </div>
     `;
@@ -2145,13 +2164,13 @@
       <div id="ai-assistant-screen">
         <div class="ai-banner">
           <div>
-            <div style="font-size:18px;font-weight:800;margin-bottom:4px;">Bilingual AI Billing &amp; Operations Assistant</div>
-            <div style="font-size:13px;color:#DBE5F1;">Ask natural questions in <strong>English</strong>, <strong>Filipino</strong>, or <strong>Taglish</strong> — e.g. <em>"Sino pa ang may utang na lampas 30 days?"</em></div>
+            <div style="font-size:18px;font-weight:800;margin-bottom:4px;">AI Billing &amp; Operations Assistant</div>
+            <div style="font-size:13px;color:#DBE5F1;">Ask how to use any module or look up live pricing, stock, and receivables in <strong>English</strong>, <strong>Filipino</strong>, or <strong>Taglish</strong>.</div>
           </div>
           <div class="flex flex-wrap gap-2 items-center">
             <span class="ai-readonly-badge">
               <span class="status-dot-live"></span>
-              <code>kilobill_ai_readonly</code> · ${kb.esc(roleName)}
+              Read-Only &middot; ${kb.esc(roleName)}
             </span>
             <span id="ai-views-count" class="badge badge-navy" style="background:rgba(255,255,255,0.14);color:#FFF;border-color:rgba(255,255,255,0.22);">Loading scope...</span>
             <button type="button" id="ai-clear-btn" class="btn welcome-btn-ghost btn-xs" title="Clear current conversation">Clear / New Chat</button>
@@ -2163,7 +2182,7 @@
             <div class="ai-starters" id="ai-starters-wrap"></div>
 
             <form id="ai-query-form" class="ai-input-bar">
-              <input id="ai-question-input" type="text" placeholder="Ask a question in English, Filipino, or Taglish (press Enter to send)..." autocomplete="off" />
+              <input id="ai-question-input" type="text" placeholder="Ask a question in English, Filipino, or Taglish (e.g. &quot;Paano gumawa ng Sales Invoice?&quot; or &quot;Magkano ang 2 inch GI pipe?&quot;)..." autocomplete="off" />
               <button type="submit" id="ai-submit-btn" class="btn btn-primary">Ask KiloBill AI</button>
             </form>
 
@@ -2174,7 +2193,7 @@
             <div class="card-header">
               <div>
                 <div class="card-title">Query History</div>
-                <div class="card-subtitle">Logged in <code>dbo.AIQueryLog</code></div>
+                <div class="card-subtitle">Recent assistant queries</div>
               </div>
               <button type="button" class="btn btn-ghost btn-xs" id="ai-hist-refresh">Refresh</button>
             </div>
@@ -2199,12 +2218,15 @@
         kb.api('GET', '/ai/starters'),
         kb.api('GET', '/ai/history')
       ]);
-      state.starters = (sRes && sRes.starters) || [];
+      const curatedStarters = ROLE_STARTERS[roleName];
+      state.starters = (curatedStarters && curatedStarters.length)
+        ? curatedStarters
+        : ((sRes && sRes.starters) || []);
       state.allowedViews = (sRes && sRes.allowedViews) || [];
       state.mode = (sRes && sRes.mode) || 'offline-bilingual';
       state.history = Array.isArray(hRes) ? hRes : (hRes.history || []);
 
-      viewsBadge.textContent = `${state.allowedViews.length} Authorized Read-Only Views`;
+      viewsBadge.textContent = `${state.allowedViews.length} Authorized Data Views`;
       viewsBadge.title = state.allowedViews.join(', ');
 
       startersEl.innerHTML = state.starters.map((q) => `
@@ -2227,15 +2249,21 @@
         histEl.innerHTML = `<div class="notif-empty">No past queries recorded yet.</div>`;
         return;
       }
-      histEl.innerHTML = state.history.slice(0, 20).map((h) => `
-        <div class="ai-history-item" data-rerun="${kb.esc(h.QuestionText)}">
-          <div class="ai-history-q">${kb.esc(h.QuestionText)}</div>
-          <div class="ai-history-meta">
-            <span>${h.WasExecuted ? `<span class="text-success font-semibold">${h.ResultRowCount ?? 0} rows</span>` : '<span class="text-danger font-semibold">Blocked / Refused</span>'}</span>
-            <span>${kb.fmtDateTime(h.AskedAt)}</span>
+      histEl.innerHTML = state.history.slice(0, 20).map((h) => {
+        const rowCnt = Number(h.ResultRowCount ?? 0);
+        const statusHtml = h.WasExecuted
+          ? `<span class="text-success font-semibold">${rowCnt > 0 ? `${rowCnt} row${rowCnt === 1 ? '' : 's'}` : 'Answered'}</span>`
+          : '<span class="text-danger font-semibold">Blocked / Refused</span>';
+        return `
+          <div class="ai-history-item" data-rerun="${kb.esc(h.QuestionText)}">
+            <div class="ai-history-q">${kb.esc(h.QuestionText)}</div>
+            <div class="ai-history-meta">
+              <span>${statusHtml}</span>
+              <span>${kb.fmtDateTime(h.AskedAt)}</span>
+            </div>
           </div>
-        </div>
-      `).join('');
+        `;
+      }).join('');
 
       histEl.querySelectorAll('.ai-history-item').forEach((item) => {
         item.addEventListener('click', () => {
@@ -2252,39 +2280,64 @@
         return;
       }
       feedEl.innerHTML = state.exchanges.map((ex, exIdx) => {
-        const res = ex.result;
+        const res = ex.result || {};
         const rows = Array.isArray(res.rows) ? res.rows : [];
         const cols = Array.isArray(res.columns) ? res.columns : (rows.length ? Object.keys(rows[0]) : []);
+        const answerText = res.answer || res.summary || '';
+        const rawSql = String(res.sql || res.generatedSql || '').trim();
+        const isNavOnly = res.responseType === 'navigation' || /^--\s*NAVIGATION/i.test(rawSql);
+        const isExecuted = Boolean(res.wasExecuted ?? res.executed);
+        const hasRealSql = Boolean(rawSql && !isNavOnly && !/^--/.test(rawSql));
+        const navActions = Array.isArray(res.navigationActions)
+          ? res.navigationActions.filter((a) => a && a.screen)
+          : [];
         const canLink = Boolean(
           rows.length && res.linkTarget && res.linkTarget.type && resolveRowNavigation(res.linkTarget, rows[0])
         );
+
+        const headerBadgeHtml = res.blocked
+          ? kb.statusBadge('Blocked')
+          : isNavOnly
+            ? '<span class="badge badge-navy">System Guide</span>'
+            : isExecuted
+              ? `<span class="badge badge-success">${rows.length} row${rows.length === 1 ? '' : 's'}</span>`
+              : '<span class="badge badge-warning">Not Executed</span>';
 
         return `
           <div class="ai-exchange">
             <div class="ai-q-header">
               <div class="ai-q-text">"${kb.esc(ex.question)}"</div>
-              <div>
-                ${res.blocked
-                  ? kb.statusBadge('Blocked')
-                  : res.wasExecuted
-                    ? `<span class="badge badge-success">${rows.length} row${rows.length === 1 ? '' : 's'} · kilobill_ai_readonly</span>`
-                    : `<span class="badge badge-warning">Not Executed</span>`}
-              </div>
+              <div>${headerBadgeHtml}</div>
             </div>
             <div class="ai-a-body">
               <div class="ai-summary ${res.blocked ? 'blocked' : ''}">
-                ${kb.esc(res.summary || '')}
+                ${formatAiAnswerHtml(answerText)}
               </div>
 
-              ${res.sql ? `
+              ${navActions.length ? `
+                <div class="ai-nav-actions">
+                  ${navActions.map((act, actIdx) => {
+                    const rawLbl = String(act.label || act.screen || 'Open Screen').trim();
+                    const hasArrow = /[→\u2192]$/.test(rawLbl);
+                    return `
+                      <button type="button" class="btn btn-primary btn-sm ai-nav-action-btn"
+                              data-ex="${exIdx}" data-act="${actIdx}" data-nav-screen="${kb.esc(act.screen)}">
+                        ${kb.esc(rawLbl)}${hasArrow ? '' : ' &rarr;'}
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+              ` : ''}
+
+              ${hasRealSql ? `
                 <details class="ai-sql-details">
                   <summary>View Validated SELECT SQL</summary>
-                  <pre class="ai-sql-code">${kb.esc(res.sql)}</pre>
+                  <pre class="ai-sql-code">${kb.esc(rawSql)}</pre>
                 </details>
               ` : ''}
 
               ${rows.length ? `
-                ${canLink ? `<div class="text-xs text-copper mb-1 font-semibold">Tip: Click any row below to jump directly to that ${kb.esc(res.linkTarget.type)} record (REQ070).</div>` : ''}
+                ${canLink ? `<div class="text-xs text-copper mb-1 font-semibold">Tip: Click any row below to open that ${kb.esc(res.linkTarget.type)} record.</div>` : ''}
                 <div class="table-wrap" style="max-height:360px;overflow:auto;border:1px solid var(--border);border-radius:8px;">
                   <table class="data-table">
                     <thead>
@@ -2305,7 +2358,22 @@
         `;
       }).join('');
 
-      // Wire row click-through navigation (REQ070)
+      // Wire clickable AI navigation action buttons
+      feedEl.querySelectorAll('.ai-nav-action-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const ex = state.exchanges[Number(btn.getAttribute('data-ex'))];
+          const act = ex && ex.result && Array.isArray(ex.result.navigationActions)
+            ? ex.result.navigationActions[Number(btn.getAttribute('data-act'))]
+            : null;
+          const targetScreen = normalizeNavScreen((act && act.screen) || btn.getAttribute('data-nav-screen'));
+          const navParams = (act && act.params && typeof act.params === 'object') ? act.params : {};
+          if (targetScreen) {
+            kb.navigateTo(targetScreen, navParams);
+          }
+        });
+      });
+
+      // Wire row click-through navigation
       feedEl.querySelectorAll('tr.row-clickable').forEach((tr) => {
         tr.addEventListener('click', () => {
           const ex = state.exchanges[Number(tr.getAttribute('data-ex'))];

@@ -632,7 +632,7 @@
     return modalEl;
   }
 
-  /* ---------- Print Engine (REQ081) ---------- */
+  /* ---------- Print Engine ---------- */
   function printHtml(title, bodyHtml, mode) {
     const printArea = document.getElementById('print-area');
     if (!printArea) {
@@ -666,8 +666,8 @@
       <div class="print-header">
         <div>
           <div class="print-company-name">MAYER STEEL PIPE CORPORATION</div>
-          <div class="print-company-meta">Valenzuela City, Metro Manila, Philippines</div>
-          <div class="print-company-meta">KiloBill Enterprise Billing &amp; Inventory System · VAT Reg. TIN: 000-418-290-000</div>
+          <div class="print-company-meta">333 T. Santiago St., Bo. Lingunan, Valenzuela City, Metro Manila</div>
+          <div class="print-company-meta">VAT Reg. TIN: 000-418-290-000 &middot; Steel Pipe Manufacturing &amp; Distribution</div>
         </div>
         <div class="print-doc-badge">
           <div class="print-doc-title">${esc(docTitle)}</div>
@@ -780,6 +780,7 @@
     buildCompanyHeaderHtml,
     downloadCsv,
     navigateTo,
+    navigate: navigateTo,
     refreshNotifications,
     registerScreen,
     getScreen,

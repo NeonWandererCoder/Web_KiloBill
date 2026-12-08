@@ -104,7 +104,7 @@ function handleError(res, err, fallbackMsg) {
 
 async function generateReceiptNo(tx) {
   const year = todayIsoDate().slice(0, 4);
-  const prefix = `OR-${year}-`;
+  const prefix = `SI-POS-${year}-`;
   const res = await tx.query(
     `
     SELECT ISNULL(MAX(
@@ -185,7 +185,10 @@ router.get(
           s.ReceiptNo,
           s.CustomerID,
           ISNULL(c.CustomerCode, N'WALK-IN') AS CustomerCode,
-          ISNULL(c.CustomerName, N'Walk-In Customer') AS CustomerName,
+          COALESCE(c.CustomerName, s.WalkInCustomerName, N'Walk-In Customer') AS CustomerName,
+          s.WalkInCustomerName,
+          COALESCE(c.CustomerName, s.WalkInCustomerName, N'Walk-In Customer') AS CustomerDisplayName,
+          s.SalesmanName,
           s.SaleDate,
           s.PaymentMethod,
           s.PaymentReference,
@@ -217,6 +220,8 @@ router.get(
             OR s.ReceiptNo LIKE N'%' + @Query + N'%'
             OR c.CustomerName LIKE N'%' + @Query + N'%'
             OR c.CustomerCode LIKE N'%' + @Query + N'%'
+            OR s.WalkInCustomerName LIKE N'%' + @Query + N'%'
+            OR s.SalesmanName LIKE N'%' + @Query + N'%'
             OR inv.InvoiceNo LIKE N'%' + @Query + N'%'
           )
         ORDER BY s.SaleDate DESC, s.SaleID DESC
@@ -264,7 +269,8 @@ router.get(
         SELECT
           s.*,
           ISNULL(c.CustomerCode, N'WALK-IN') AS CustomerCode,
-          ISNULL(c.CustomerName, N'Walk-In Customer') AS CustomerName,
+          COALESCE(c.CustomerName, s.WalkInCustomerName, N'Walk-In Customer') AS CustomerName,
+          COALESCE(c.CustomerName, s.WalkInCustomerName, N'Walk-In Customer') AS CustomerDisplayName,
           c.[Address] AS CustomerAddress,
           c.TIN AS CustomerTIN,
           c.TIN AS TIN,
@@ -360,6 +366,8 @@ router.post(
           : Number(rawCustomerId);
       const paymentMethod = cleanStr(pick(req.body, 'paymentMethod', 'PaymentMethod'), 25);
       const paymentReference = cleanStr(pick(req.body, 'paymentReference', 'PaymentReference'), 50);
+      const walkInCustomerName = cleanStr(pick(req.body, 'walkInCustomerName', 'WalkInCustomerName'), 150);
+      const salesmanName = cleanStr(pick(req.body, 'salesmanName', 'SalesmanName'), 100);
       const rawAmountTendered = pick(req.body, 'amountTendered', 'AmountTendered');
       const applyEwt = parseBool(pick(req.body, 'applyEwt', 'applyEWT', 'ApplyEWT'), false);
       const rawWht = pick(req.body, 'withholdingTax', 'WithholdingTax');
@@ -539,17 +547,23 @@ router.post(
         }
 
         const receiptNo = await generateReceiptNo(tx);
+        const effectiveWalkInName = customer ? null : walkInCustomerName;
+        const customerDisplayName = customer
+          ? customer.CustomerName
+          : effectiveWalkInName || 'Walk-In Customer';
 
         const saleInsert = await tx.query(
           `
           INSERT INTO dbo.Sale (
-            ReceiptNo, CustomerID, PaymentMethod, PaymentReference,
+            ReceiptNo, CustomerID, WalkInCustomerName, SalesmanName,
+            PaymentMethod, PaymentReference,
             Subtotal, VATRate, VATAmount, TotalAmount, WithholdingTax,
             AmountTendered, ChangeAmount, ProcessedBy
           )
           OUTPUT INSERTED.*, CONVERT(VARCHAR(10), CAST(INSERTED.SaleDate AS DATE), 23) AS SaleDateStr
           VALUES (
-            @ReceiptNo, @CustomerID, @PaymentMethod, @PaymentReference,
+            @ReceiptNo, @CustomerID, @WalkInCustomerName, @SalesmanName,
+            @PaymentMethod, @PaymentReference,
             CAST(@Subtotal AS DECIMAL(14,2)),
             CAST(@VATRate AS DECIMAL(5,2)),
             CAST(@VATAmount AS DECIMAL(14,2)),
@@ -563,6 +577,8 @@ router.post(
           {
             ReceiptNo: receiptNo,
             CustomerID: customer ? customer.CustomerID : null,
+            WalkInCustomerName: effectiveWalkInName,
+            SalesmanName: salesmanName,
             PaymentMethod: paymentMethod,
             PaymentReference: paymentReference,
             Subtotal: vat.subtotal,
@@ -641,7 +657,7 @@ router.post(
             `
             INSERT INTO dbo.Invoice (
               InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID,
-              DRDate, InvoiceDate, DueDate,
+              DRDate, InvoiceDate, DueDate, DeliveryAddress, SalesmanName,
               Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy
             )
             OUTPUT INSERTED.*
@@ -654,6 +670,8 @@ router.post(
               NULL,
               CAST(@SaleDate AS DATE),
               DATEADD(DAY, @CreditTermDays, CAST(@SaleDate AS DATE)),
+              NULL,
+              @SalesmanName,
               CAST(@Subtotal AS DECIMAL(14,2)),
               CAST(0.00 AS DECIMAL(14,2)),
               CAST(@VATRate AS DECIMAL(5,2)),
@@ -669,6 +687,7 @@ router.post(
               SaleID: sale.SaleID,
               SaleDate: saleDateStr,
               CreditTermDays: Number(customer.CreditTermDays || 0),
+              SalesmanName: salesmanName,
               Subtotal: vat.subtotal,
               VATRate: vat.vatRate,
               VATAmount: vat.vatAmount,
@@ -737,6 +756,8 @@ router.post(
               SaleID: sale.SaleID,
               ReceiptNo: sale.ReceiptNo,
               CustomerID: sale.CustomerID,
+              WalkInCustomerName: effectiveWalkInName,
+              SalesmanName: salesmanName,
               PaymentMethod: paymentMethod,
               TotalAmount: vat.totalAmount,
               WithholdingTax: withholdingTax,
@@ -752,7 +773,10 @@ router.post(
             ...sale,
             NetDue: netDue,
             CustomerCode: customer ? customer.CustomerCode : 'WALK-IN',
-            CustomerName: customer ? customer.CustomerName : 'Walk-In Customer',
+            CustomerName: customerDisplayName,
+            CustomerDisplayName: customerDisplayName,
+            WalkInCustomerName: effectiveWalkInName,
+            SalesmanName: salesmanName,
             CustomerAddress: customer ? customer.Address : null,
             CustomerTIN: customer ? customer.TIN : null,
             TIN: customer ? customer.TIN : null,

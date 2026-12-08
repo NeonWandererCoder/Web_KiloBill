@@ -33,30 +33,6 @@
     return Number(it?.StockQty ?? it?.StockKg ?? 0);
   }
 
-  function renderWorkflowStepper(activeStep) {
-    const steps = [
-      { num: 1, label: 'Customer Order' },
-      { num: 2, label: 'Warehouse Release (DR)' },
-      { num: 3, label: 'Verify DR Qty' },
-      { num: 4, label: 'VAT-Inc Invoice (Per DR)' },
-      { num: 5, label: 'Payment & Aging' }
-    ];
-    return `
-      <div class="workflow-stepper" aria-label="Order-to-Cash Workflow">
-        ${steps.map((s, idx) => {
-          const cls = s.num < activeStep ? 'is-done' : s.num === activeStep ? 'is-active' : '';
-          return `
-            ${idx > 0 ? '<span class="workflow-step-sep">&rarr;</span>' : ''}
-            <div class="workflow-step ${cls}">
-              <span class="step-num">${s.num < activeStep ? '&#10003;' : s.num}</span>
-              <span>${s.label}</span>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    `;
-  }
-
   /* ==========================================================================
      SCREEN 4: ORDERS & FULFILLMENT ('orders')
      ========================================================================== */
@@ -73,19 +49,6 @@
 
     container.innerHTML = `
       <div class="screen-section" id="orders-screen">
-        <div class="screen-guide-bar">
-          <div class="screen-guide-text">
-            <strong>Customer Orders, Negotiated Discounts &amp; Partial Deliveries:</strong>
-            Create dual-unit orders (<code>Piece</code> pipes &amp; <code>Kg</code> scrap) with weekly 12% VAT-inclusive rates, line-level negotiated discounts (V5/S5), live FIFO stock checks, and multi-DR partial delivery tracking (V15).
-          </div>
-          <div class="screen-guide-badges">
-            <span class="req-pill">V5 · V8 · V15</span>
-            <span class="req-pill copper">Step 1 of 5</span>
-          </div>
-        </div>
-
-        ${renderWorkflowStepper(1)}
-
         <div class="kpi-grid" id="orders-kpis"></div>
 
         <div class="card">
@@ -212,7 +175,10 @@
               <div class="font-semibold">${kb.esc(o.CustomerName)}</div>
               <div class="text-xs text-muted num">${kb.esc(o.CustomerCode || '')}</div>
             </td>
-            <td><span class="badge badge-neutral">${kb.esc(o.FulfillmentType)}</span></td>
+            <td>
+              <span class="badge badge-neutral">${kb.esc(o.FulfillmentType)}</span>
+              ${o.SalesmanName ? `<div class="text-xs text-muted mt-1">Salesman: ${kb.esc(o.SalesmanName)}</div>` : ''}
+            </td>
             <td class="text-right">
               <div class="num font-semibold">${Number(o.ItemCount || o.LineCount || 0)} line(s)</div>
               <div class="text-xs text-muted">
@@ -271,6 +237,7 @@
               <div class="text-xs text-muted">Order &amp; Fulfillment</div>
               <div style="font-weight:700;font-size:16px;color:#1B365D;margin-top:4px;" class="num">${kb.esc(o.OrderNo)}</div>
               <div class="text-xs" style="margin-top:4px;">Date: <span class="num">${kb.fmtDate(o.OrderDate)}</span> &bull; ${kb.esc(o.FulfillmentType)}</div>
+              <div class="text-xs" style="margin-top:4px;">Salesman / Agent: <strong>${kb.esc(o.SalesmanName || 'House Account')}</strong></div>
               <div style="margin-top:6px;">${kb.statusBadge(o.Status)}</div>
               ${o.ConfirmedAt ? `<div class="text-xs text-muted" style="margin-top:4px;">Confirmed: ${kb.fmtDateTime(o.ConfirmedAt)}</div>` : ''}
             </div>
@@ -283,6 +250,7 @@
                 ${o.IsVATExempt ? 'VAT-Exempt (Govt / Exempt)' : '12% VAT-Inclusive'}
               </div>
               <div class="text-xs text-muted mt-1">Credit Limit: <strong>${kb.fmtCreditLimit(o.CreditLimit)}</strong></div>
+              <div class="text-xs mt-1">Delivery Address: ${o.DeliveryAddress ? `<strong>${kb.esc(o.DeliveryAddress)}</strong>` : '<span class="text-muted">Same as billing address</span>'}</div>
             </div>
             <div class="card" style="padding:12px;background:#F8FAFC;margin:0;">
               <div class="text-xs text-muted">Order Estimate (12% VAT-Inclusive)</div>
@@ -568,11 +536,22 @@
             </div>
           </div>
 
+          <div class="form-grid-2" style="margin-bottom:14px;">
+            <div class="form-group">
+              <label for="no-delivery-addr">Delivery Address (if separate from billing)</label>
+              <input type="text" id="no-delivery-addr" class="form-control" maxlength="255" placeholder="Leave blank if same as billing address" />
+            </div>
+            <div class="form-group">
+              <label for="no-salesman">Salesman / Agent Name</label>
+              <input type="text" id="no-salesman" class="form-control" maxlength="100" placeholder="e.g. Carlo M. Dela Cruz" />
+            </div>
+          </div>
+
           <div id="no-customer-banner" style="margin-bottom:14px;"></div>
           <div id="no-credit-warning" style="margin-bottom:14px;"></div>
 
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-            <h4 style="margin:0;color:#1B365D;font-size:14px;">Order Line Items (12% VAT-Inclusive Weekly List · Negotiated Discount % per V5/S5)</h4>
+            <h4 style="margin:0;color:#1B365D;font-size:14px;">Order Line Items (12% VAT-Inclusive Weekly List · Negotiated Discount %)</h4>
             <button type="button" class="btn btn-sm btn-secondary" id="btn-add-order-line">+ Add Steel Item</button>
           </div>
 
@@ -609,6 +588,8 @@
             const custSel = modalEl.querySelector('#no-customer');
             const dateInp = modalEl.querySelector('#no-date');
             const fulfillSel = modalEl.querySelector('#no-fulfillment');
+            const deliveryAddrInp = modalEl.querySelector('#no-delivery-addr');
+            const salesmanInp = modalEl.querySelector('#no-salesman');
             const custBanner = modalEl.querySelector('#no-customer-banner');
             const creditWarnEl = modalEl.querySelector('#no-credit-warning');
             const linesTbody = modalEl.querySelector('#no-lines-tbody');
@@ -674,7 +655,7 @@
                 if (exceeded) {
                   creditWarnEl.innerHTML = `
                     <div class="alert alert-danger" style="font-size:13px;">
-                      <strong>Credit Limit Exceeded Warning (REQ004):</strong>
+                      <strong>Credit Limit Exceeded Warning:</strong>
                       Unpaid balance (<span class="num">${kb.fmtPeso(unpaid)}</span>)
                       + this order (<span class="num">${kb.fmtPeso(vat.totalAmount)}</span>)
                       = <strong class="num">${kb.fmtPeso(projected)}</strong>,
@@ -852,6 +833,8 @@
                   customerId,
                   orderDate: dateInp.value || todayIso(),
                   fulfillmentType: fulfillSel.value,
+                  deliveryAddress: deliveryAddrInp ? (deliveryAddrInp.value.trim() || null) : null,
+                  salesmanName: salesmanInp ? (salesmanInp.value.trim() || null) : null,
                   items: validItems
                 });
                 const orderNo = res.order?.OrderNo || res.OrderNo || 'New order';
@@ -950,28 +933,6 @@
 
     container.innerHTML = `
       <div class="screen-section" id="verify-screen">
-        <div class="screen-guide-bar guide-copper">
-          <div class="screen-guide-text">
-            <strong>Verify Released Steel Quantities (Per Delivery Receipt):</strong>
-            Reconcile <strong>Warehouse Reported qty</strong> (<code>pcs</code> / <code>kg</code>) against the signed <strong>Delivery Receipt (DR)</strong> before invoicing each DR (V15). Exact matches lock automatically; discrepancies raise a <code>WeightMismatch</code> alert and block invoicing until confirmed.
-          </div>
-          <div class="screen-guide-badges">
-            <span class="req-pill">REQ015–REQ019 · V15</span>
-            <span class="req-pill copper">Step 3 of 5</span>
-          </div>
-        </div>
-
-        ${renderWorkflowStepper(3)}
-
-        <div class="info-callout">
-          <div class="info-callout-icon">&#8505;</div>
-          <div class="info-callout-body">
-            <div class="info-callout-title">How Saving Verification Works (3-Way DR Reconciliation Gate)</div>
-            <strong>1. Exact Match (DR Qty = Reported Qty):</strong> Clicking <em>Save Verification</em> locks <code>Verified</code> qty and unlocks <strong>Issue Invoice for DR &rarr;</strong>.<br />
-            <strong>2. Qty/Weight Mismatch (DR &ne; Reported):</strong> Leave <em>Final Verified</em> blank to flag the variance &amp; alert Billing (blocking invoicing per REQ019), or enter the warehouse-confirmed qty to resolve &amp; proceed.
-          </div>
-        </div>
-
         <div class="kpi-grid" id="verify-kpis"></div>
 
         <div class="card" style="margin-bottom:16px;">
@@ -1046,7 +1007,7 @@
         <div class="kpi-card accent-success">
           <div class="kpi-label">Verified DRs Ready to Invoice</div>
           <div class="kpi-value num">${readyInvoiceCount}</div>
-          <div class="kpi-sub">1 Sales Invoice per DR (V15)</div>
+          <div class="kpi-sub">1 Sales Invoice per DR</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Total Releases Tracked</div>

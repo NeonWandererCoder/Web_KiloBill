@@ -21,30 +21,6 @@
     'Over 90 Days': '#DC2626'
   };
 
-  function renderWorkflowStepper(activeStep) {
-    const steps = [
-      { num: 1, label: 'Customer Order' },
-      { num: 2, label: 'Warehouse Release (FIFO)' },
-      { num: 3, label: 'Verify Weight' },
-      { num: 4, label: 'Immutable Invoice' },
-      { num: 5, label: 'Payment & Aging' }
-    ];
-    return `
-      <div class="workflow-stepper" aria-label="Order-to-Cash Workflow">
-        ${steps.map((s, idx) => {
-          const cls = s.num < activeStep ? 'is-done' : s.num === activeStep ? 'is-active' : '';
-          return `
-            ${idx > 0 ? '<span class="workflow-step-sep">&rarr;</span>' : ''}
-            <div class="workflow-step ${cls}">
-              <span class="step-num">${s.num < activeStep ? '&#10003;' : s.num}</span>
-              <span>${s.label}</span>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    `;
-  }
-
   function buildPrintableAgingHtml(customerRows, totals) {
     const kb = KB();
     const header = kb.buildCompanyHeaderHtml(
@@ -295,19 +271,6 @@
 
     container.innerHTML = `
       <div class="screen-section" id="receivables-screen">
-        <div class="screen-guide-bar guide-success">
-          <div class="screen-guide-text">
-            <strong>Receivables, 6-Channel Payments, EWT &amp; Aging:</strong>
-            Track live open balances from <code>vw_InvoiceBalance</code> (including Invoice EWT + Payment EWT), record settlements across <strong>Cash, Dated Check, PDC, Bank Transfer, GCash/Maya &amp; Other</strong> (V17/S4), analyze 5-bucket Aging, and print Customer SOAs.
-          </div>
-          <div class="screen-guide-badges">
-            <span class="req-pill success">V11 · V17 · S4</span>
-            <span class="req-pill copper">Step 5 of 5</span>
-          </div>
-        </div>
-
-        ${renderWorkflowStepper(5)}
-
         <div class="kpi-grid" id="rec-kpis"></div>
 
         <div class="tabs" id="rec-tabs">
@@ -376,7 +339,7 @@
       const invEwt = Number(inv.InvoiceWithholdingTax || 0);
       const payEwtPrior = Number(inv.PaymentWithholdingTotal || 0);
       const totalEwtPrior = Number(inv.WithholdingTotal ?? (invEwt + payEwtPrior));
-      // Subtotal in v2 is already VatableSales (Net of 12% VAT)
+      // Subtotal represents Vatable Sales (Net of 12% VAT)
       const preVatBase = Number(inv.Subtotal || 0);
       const ewt1 = Math.round(preVatBase * 0.01 * 100) / 100;
       const ewt2 = Math.round(preVatBase * 0.02 * 100) / 100;
@@ -404,7 +367,7 @@
 
         ${invEwt > 0 ? `
           <div class="alert alert-info" style="font-size:12.5px;margin-bottom:12px;">
-            <strong>Invoice EWT Already Applied (V11):</strong>
+            <strong>Invoice EWT Already Applied:</strong>
             This invoice already has <strong class="num">${kb.fmtPeso(invEwt)}</strong> in 1% EWT deducted on issuance (already reflected in Remaining Balance above). Leave Payment EWT at <strong>₱0.00</strong> unless additional withholding tax is deducted on collection.
           </div>
         ` : ''}
@@ -415,7 +378,7 @@
             <input type="date" name="paymentDate" class="form-control num" value="${kb.todayISO()}" required />
           </div>
           <div class="form-group">
-            <label>Payment Method (V17 / S4) <span class="req">*</span></label>
+            <label>Payment Method <span class="req">*</span></label>
             <select id="pay-method-sel" name="paymentMethod" class="form-control" required>
               <option value="Bank Transfer">Bank Transfer</option>
               <option value="Cash">Cash</option>
@@ -616,7 +579,7 @@
             <div>
               ${isAccounting
                 ? `<span class="badge badge-success">Accounting Settlement Enabled</span>`
-                : `<span class="badge badge-info">View-Only Receivables (REQ092)</span>`}
+                : `<span class="badge badge-info">View-Only Receivables</span>`}
             </div>
           </div>
           <div class="card-body no-pad">

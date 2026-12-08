@@ -29,30 +29,6 @@
     return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
   }
 
-  function renderWorkflowStepper(activeStep) {
-    const steps = [
-      { num: 1, label: 'Customer Order' },
-      { num: 2, label: 'Warehouse Release (DR)' },
-      { num: 3, label: 'Verify DR Qty' },
-      { num: 4, label: 'VAT-Inc Invoice (Per DR)' },
-      { num: 5, label: 'Payment & Aging' }
-    ];
-    return `
-      <div class="workflow-stepper" aria-label="Order-to-Cash Workflow">
-        ${steps.map((s, idx) => {
-          const cls = s.num < activeStep ? 'is-done' : s.num === activeStep ? 'is-active' : '';
-          return `
-            ${idx > 0 ? '<span class="workflow-step-sep">&rarr;</span>' : ''}
-            <div class="workflow-step ${cls}">
-              <span class="step-num">${s.num < activeStep ? '&#10003;' : s.num}</span>
-              <span>${s.label}</span>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    `;
-  }
-
   function summarizeLineUnits(lines) {
     const kb = KB();
     let pcs = 0;
@@ -90,13 +66,28 @@
         : inv.OrderID
           ? `Order #${inv.OrderID}`
           : `POS Sale #${inv.SaleID}`;
+    let termsLabel = 'Cash';
+    if (inv.CreditTermDays !== null && inv.CreditTermDays !== undefined && inv.CreditTermDays !== '') {
+      termsLabel = Number(inv.CreditTermDays) === 0 ? 'Cash (0 Days)' : `${Number(inv.CreditTermDays)} Days`;
+    } else if (inv.DueDate && (inv.DRDate || inv.InvoiceDate)) {
+      const startMs = new Date(`${String(inv.DRDate || inv.InvoiceDate).slice(0, 10)}T00:00:00`).getTime();
+      const dueMs = new Date(`${String(inv.DueDate).slice(0, 10)}T00:00:00`).getTime();
+      const diffDays = Number.isFinite(startMs) && Number.isFinite(dueMs) ? Math.round((dueMs - startMs) / 86400000) : 0;
+      termsLabel = diffDays > 0 ? `${diffDays} Days` : 'Cash';
+    }
+    const deliveryAddrText = inv.DeliveryAddress && String(inv.DeliveryAddress).trim()
+      ? String(inv.DeliveryAddress).trim()
+      : 'Same as Billing Address';
+    const salesmanText = inv.SalesmanName && String(inv.SalesmanName).trim()
+      ? String(inv.SalesmanName).trim()
+      : 'House Account';
 
     return `
       <div class="bir-invoice-doc" style="font-family:'Segoe UI',system-ui,sans-serif;color:#0F172A;max-width:780px;margin:0 auto;padding:24px;background:#FFF;">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #1B365D;padding-bottom:14px;margin-bottom:16px;">
           <div>
             <div style="font-size:20px;font-weight:800;color:#1B365D;letter-spacing:0.3px;">MAYER STEEL PIPE CORPORATION</div>
-            <div style="font-size:12px;color:#475569;margin-top:2px;">Valenzuela City, Metro Manila, Philippines</div>
+            <div style="font-size:12px;color:#475569;margin-top:2px;">333 T. Santiago St., Bo. Lingunan, Valenzuela City, Metro Manila</div>
             <div style="font-size:11px;color:#64748B;">VAT Reg. TIN: 000-418-290-000 &bull; Steel Pipe Manufacturing &amp; Distribution</div>
           </div>
           <div style="text-align:right;">
@@ -108,19 +99,21 @@
           </div>
         </div>
 
-        <div style="display:grid;grid-template-columns:1.4fr 1fr;gap:14px;margin-bottom:16px;padding:12px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;font-size:12px;">
+        <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:14px;margin-bottom:16px;padding:12px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;font-size:12px;">
           <div>
             <div style="font-size:10px;text-transform:uppercase;color:#64748B;font-weight:700;">Sold To</div>
             <div style="font-size:14px;font-weight:700;color:#1B365D;margin-top:2px;">${kb.esc(inv.CustomerName)}</div>
-            <div style="color:#334155;margin-top:2px;">${kb.esc(inv.Address || inv.CustomerAddress || 'Valenzuela / Metro Manila, Philippines')}</div>
-            <div style="color:#334155;margin-top:2px;">TIN: <strong>${kb.esc(inv.TIN || 'N/A')}</strong> &bull; Code: <strong>${kb.esc(inv.CustomerCode || '')}</strong></div>
+            <div style="color:#334155;margin-top:2px;"><strong>Billing Address:</strong> ${kb.esc(inv.Address || inv.CustomerAddress || 'Valenzuela / Metro Manila, Philippines')}</div>
+            <div style="color:#334155;margin-top:2px;"><strong>Delivery Address:</strong> ${kb.esc(deliveryAddrText)}</div>
+            <div style="color:#334155;margin-top:3px;">TIN: <strong>${kb.esc(inv.TIN || 'N/A')}</strong> &bull; Code: <strong>${kb.esc(inv.CustomerCode || '')}</strong></div>
           </div>
           <div style="border-left:1px solid #CBD5E1;padding-left:12px;">
             <div style="font-size:10px;text-transform:uppercase;color:#64748B;font-weight:700;">Billing Reference</div>
-            <div style="margin-top:3px;">Source: <strong>${kb.esc(sourceText)}</strong></div>
-            ${inv.DeliveryReceiptNo ? `<div style="margin-top:2px;">DR No: <strong style="font-variant-numeric:tabular-nums;">${kb.esc(inv.DeliveryReceiptNo)}</strong>${inv.DRDate ? ` (${kb.fmtDate(inv.DRDate)})` : ''}</div>` : ''}
+            <div style="margin-top:3px;">Salesman / Agent: <strong>${kb.esc(salesmanText)}</strong></div>
+            <div style="margin-top:2px;">Terms: <strong>${kb.esc(termsLabel)}</strong></div>
+            <div style="margin-top:2px;">Source: <strong>${kb.esc(sourceText)}</strong></div>
+            ${inv.DeliveryReceiptNo ? `<div style="margin-top:2px;">DR No.: <strong style="font-variant-numeric:tabular-nums;">${kb.esc(inv.DeliveryReceiptNo)}</strong>${inv.DRDate ? ` (${kb.fmtDate(inv.DRDate)})` : ''}</div>` : ''}
             <div style="margin-top:2px;">VAT Class: <strong>${isExempt ? '0% VAT-Exempt (Govt / Exempt)' : '12% VAT-Inclusive (BIR)'}</strong></div>
-            <div style="margin-top:2px;">Issued By: <strong>${kb.esc(inv.IssuedByName || 'Billing Department')}</strong></div>
           </div>
         </div>
 
@@ -176,9 +169,8 @@
 
         <div style="display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-top:16px;">
           <div style="flex:1;font-size:11px;color:#475569;padding:10px;border:1px dashed #94A3B8;border-radius:6px;background:#FFFDF9;">
-            <div style="font-weight:700;color:#1B365D;margin-bottom:3px;">IMMUTABILITY &amp; BIR COMPLIANCE NOTICE</div>
-            This Sales Invoice is an immutable official record of Mayer Steel Pipe Corporation (protected by SQL trigger <code>trg_Invoice_PreventUpdate</code>).
-            Prices are 12% VAT-inclusive (unless VAT-Exempt). Once issued, line items cannot be altered or deleted; post-invoice Credit/Debit Memos require Accounting / Management approval (V14).
+            <div style="font-weight:700;color:#1B365D;margin-bottom:3px;">IMPORTANT BILLING &amp; BIR NOTICE</div>
+            This Sales Invoice is an official record of Mayer Steel Pipe Corporation. Prices are 12% VAT-inclusive unless designated VAT-Exempt. Once issued, line items cannot be altered or deleted; post-invoice Credit or Debit Memo adjustments require Accounting or Management approval.
           </div>
           <div style="min-width:295px;border:1px solid #CBD5E1;border-radius:6px;padding:10px 14px;font-size:12px;background:#F8FAFC;">
             <div style="display:flex;justify-content:space-between;margin-bottom:4px;color:#475569;">
@@ -217,18 +209,22 @@
           </div>
         </div>
 
-        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:34px;font-size:11px;text-align:center;color:#475569;">
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:34px;font-size:10.5px;text-align:center;color:#475569;">
           <div>
-            <div style="border-bottom:1px solid #475569;height:24px;margin-bottom:4px;"></div>
-            <div>Prepared By (Billing Clerk)</div>
+            <div style="border-bottom:1px solid #475569;height:26px;margin-bottom:5px;display:flex;align-items:flex-end;justify-content:center;font-weight:600;color:#0F172A;font-size:11px;">${kb.esc(inv.IssuedByName || '')}</div>
+            <div style="font-weight:600;color:#1B365D;">Prepared By (Billing Clerk)</div>
           </div>
           <div>
-            <div style="border-bottom:1px solid #475569;height:24px;margin-bottom:4px;"></div>
-            <div>Authorized Signatory</div>
+            <div style="border-bottom:1px solid #475569;height:26px;margin-bottom:5px;"></div>
+            <div style="font-weight:600;color:#1B365D;">Checked By</div>
           </div>
           <div>
-            <div style="border-bottom:1px solid #475569;height:24px;margin-bottom:4px;"></div>
-            <div>Received By (Customer Signature)</div>
+            <div style="border-bottom:1px solid #475569;height:26px;margin-bottom:5px;"></div>
+            <div style="font-weight:600;color:#1B365D;">Approved By (Authorized Signatory)</div>
+          </div>
+          <div>
+            <div style="border-bottom:1px solid #475569;height:26px;margin-bottom:5px;"></div>
+            <div style="font-weight:600;color:#1B365D;">Received By (Customer Name &amp; Signature)</div>
           </div>
         </div>
       </div>
@@ -366,19 +362,6 @@
 
     container.innerHTML = `
       <div class="screen-section" id="invoices-screen">
-        <div class="screen-guide-bar">
-          <div class="screen-guide-text">
-            <strong>BIR Sales Invoicing (1 Invoice per Verified DR · 12% VAT-Inclusive · 1% EWT):</strong>
-            Issue immutable sales invoices per verified Delivery Receipt (partial-delivery billing per V15), auto-computing <strong>Due Date = DR Date + Credit Terms</strong> (V16), extracting <strong>12% VAT-Inclusive</strong> (V8), and recording optional <strong>1% EWT Goods (BIR Form 2307)</strong> (V11).
-          </div>
-          <div class="screen-guide-badges">
-            <span class="req-pill">V8 · V11 · V15 · V16</span>
-            <span class="req-pill copper">Step 4 of 5</span>
-          </div>
-        </div>
-
-        ${renderWorkflowStepper(4)}
-
         <div class="kpi-grid" id="inv-kpis"></div>
 
         <div class="tabs" id="inv-tabs">
@@ -455,7 +438,7 @@
           <div class="kpi-card accent-copper">
             <div class="kpi-label">Verified DRs Ready</div>
             <div class="kpi-value num">${state.readyReleases.length}</div>
-            <div class="kpi-sub">1 Sales Invoice per DR (V15)</div>
+            <div class="kpi-sub">1 Sales Invoice per DR</div>
           </div>
         ` : ''}
         <div class="kpi-card">
@@ -487,7 +470,7 @@
           tabBody.innerHTML = `
             <div class="empty-state">
               <div class="empty-state-title">No verified Delivery Receipts waiting for invoicing</div>
-              <div class="empty-state-desc">Delivery Receipts appear here once Warehouse Releases are verified without flagged mismatches (REQ019 · V15).</div>
+              <div class="empty-state-desc">Delivery Receipts appear here once Warehouse Releases are verified without flagged mismatches.</div>
             </div>`;
           return;
         }
@@ -637,31 +620,36 @@
       }, 0));
 
       const bodyHtml = `
-        <div class="info-callout callout-amber" style="margin-bottom:14px;">
-          <div class="info-callout-icon">&#9888;</div>
-          <div class="info-callout-body">
-            <div class="info-callout-title">Immutable Sales Invoice per Delivery Receipt (V15 · REQ032)</div>
-            This issues 1 immutable Sales Invoice for <strong>${kb.esc(rel.DeliveryReceiptNo || 'DR #' + rel.ReleaseID)}</strong> (Order ${kb.esc(rel.OrderNo)}). Once issued, line items cannot be altered or deleted; post-invoice Credit/Debit Memos require Accounting / Management approval (V14).
-          </div>
-        </div>
-
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:16px;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:14px;">
           <div class="card" style="padding:12px;background:#F8FAFC;margin:0;">
             <div class="text-xs text-muted">Verified Delivery Receipt</div>
             <div class="num" style="font-weight:700;font-size:15px;color:#1B365D;margin-top:3px;">${kb.esc(rel.DeliveryReceiptNo || 'DR #' + rel.ReleaseID)}</div>
             <div class="text-xs">${kb.esc(rel.OrderNo)} &bull; ${kb.esc(rel.CustomerName)}</div>
           </div>
           <div class="card" style="padding:12px;background:#F8FAFC;margin:0;">
-            <div class="text-xs text-muted">DR Date &rarr; Auto Due Date (${creditDays === 0 ? 'Cash' : `${creditDays}d`} · V16)</div>
+            <div class="text-xs text-muted">DR Date &rarr; Auto Due Date (${creditDays === 0 ? 'Cash' : `${creditDays}d`})</div>
             <div class="num" style="font-weight:700;font-size:14.5px;color:#C86D1F;margin-top:3px;">
               ${kb.fmtDate(drDateStr)} &rarr; ${kb.fmtDate(dueDateStr)}
             </div>
-            <div class="text-xs">${isVatExempt ? 'VAT-Exempt (Government / Exempt)' : '12% VAT-Inclusive Pricing (V8)'}</div>
+            <div class="text-xs">${isVatExempt ? 'VAT-Exempt (Government / Exempt)' : '12% VAT-Inclusive Pricing'}</div>
           </div>
           <div class="form-group" style="margin:0;">
             <label for="prep-inv-date">Invoice Issue Date <span class="req">*</span></label>
             <input type="date" id="prep-inv-date" class="form-control num" value="${todayIso()}" />
-            <div class="form-hint">Due Date is locked to DR Date + Terms (V16).</div>
+            <div class="form-hint">Due Date is computed from DR Date + Credit Terms.</div>
+          </div>
+        </div>
+
+        <div class="form-grid-2" style="margin-bottom:16px;">
+          <div class="form-group" style="margin:0;">
+            <label for="prep-delivery-addr">Delivery Address (if separate from billing)</label>
+            <input type="text" id="prep-delivery-addr" class="form-control" maxlength="255"
+              value="${kb.esc(rel.DeliveryAddress || '')}" placeholder="Same as Billing Address" />
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label for="prep-salesman">Salesman / Agent Name</label>
+            <input type="text" id="prep-salesman" class="form-control" maxlength="100"
+              value="${kb.esc(rel.SalesmanName || '')}" placeholder="e.g. Carlo M. Dela Cruz" />
           </div>
         </div>
 
@@ -707,7 +695,7 @@
 
         <details style="margin-bottom:16px;padding:10px 14px;background:#F8FAFC;border:1px dashed #CBD5E1;border-radius:8px;">
           <summary style="cursor:pointer;font-weight:700;color:#1B365D;font-size:13px;">
-            Optional Additional Charges <span class="text-muted font-normal" style="font-weight:400;">(Usually included in Mayer Steel VAT-inclusive price per V9)</span>
+            Optional Additional Charges <span class="text-muted font-normal" style="font-weight:400;">(Usually included in Mayer Steel VAT-inclusive price)</span>
           </summary>
           <div style="margin-top:10px;">
             <div style="display:flex;justify-content:flex-end;margin-bottom:8px;">
@@ -719,7 +707,7 @@
 
         <div style="display:grid;grid-template-columns:1fr minmax(320px,380px);gap:16px;align-items:start;">
           <div class="card" style="padding:14px;background:#F8FAFC;margin:0;border:1px solid #CBD8EB;">
-            <div class="font-bold text-navy mb-2" style="font-size:13.5px;">Withholding Tax / 1% EWT (Goods — BIR Form 2307 · V11)</div>
+            <div class="font-bold text-navy mb-2" style="font-size:13.5px;">Withholding Tax / 1% EWT (Goods — BIR Form 2307)</div>
             <label class="checkbox-row mb-2" style="font-size:13px;">
               <input type="checkbox" id="prep-apply-ewt" />
               <span><strong>Apply 1% EWT (Goods)</strong> computed on Vatable Sales</span>
@@ -745,6 +733,8 @@
         `,
         onMount: (modalEl) => {
           const dateInp = modalEl.querySelector('#prep-inv-date');
+          const deliveryAddrInp = modalEl.querySelector('#prep-delivery-addr');
+          const salesmanInp = modalEl.querySelector('#prep-salesman');
           const chargesWrap = modalEl.querySelector('#prep-charges-wrap');
           const ewtChk = modalEl.querySelector('#prep-apply-ewt');
           const ewtInp = modalEl.querySelector('#prep-ewt-amt');
@@ -917,6 +907,8 @@
                 releaseId: rel.ReleaseID,
                 orderId: rel.OrderID,
                 invoiceDate: dateInp.value || todayIso(),
+                deliveryAddress: deliveryAddrInp ? deliveryAddrInp.value.trim() : undefined,
+                salesmanName: salesmanInp ? salesmanInp.value.trim() : undefined,
                 charges: cleanCharges,
                 applyEwt: ewtChk.checked,
                 withholdingTax: ewtChk.checked ? calc.ewtAmt : 0
@@ -1005,26 +997,11 @@
 
     container.innerHTML = `
       <div class="screen-section" id="disputes-screen">
-        <div class="screen-guide-bar guide-copper">
-          <div class="screen-guide-text">
-            <strong>Billing Disputes &amp; Credit/Debit Adjustment Memos (V14 RBAC):</strong>
-            Log customer Quantity or Price disputes against immutable invoices. Per Mayer Steel policy (V14), <strong>Billing Clerks log dispute intake</strong> while <strong>Accounting Staff &amp; Admin / Management</strong> resolve disputes and issue auditable Credit (&minus;₱) or Debit (+₱) Memos.
+        ${isBillingOnly ? `
+          <div class="alert alert-warning" style="margin-bottom:16px;">
+            <div><strong>Policy Notice:</strong> Post-invoice Credit and Debit Memos require Accounting or Management approval. You may log new customer disputes via <strong>+ File Dispute</strong>.</div>
           </div>
-          <div class="screen-guide-badges">
-            <span class="req-pill">V14 · Accounting / Admin Approval</span>
-            <span class="req-pill copper">REQ032 · REQ040–REQ043</span>
-          </div>
-        </div>
-
-        <div class="info-callout ${isBillingOnly ? 'callout-amber' : 'callout-copper'}">
-          <div class="info-callout-icon">&#9878;</div>
-          <div class="info-callout-body">
-            <div class="info-callout-title">${isBillingOnly ? 'Mayer Steel Segregation of Duties Policy (V14)' : 'Why Memos Instead of Editing Invoices?'}</div>
-            ${isBillingOnly
-              ? 'Post-invoice Credit/Debit Memos are approved &amp; issued by <strong>Accounting / Management</strong> per Mayer Steel policy (V14). As Billing Clerk, you may view disputes/memos and log new customer dispute intake via <strong>+ File Dispute</strong>.'
-              : 'Issued invoices are <strong>immutable</strong> (blocked by SQL trigger <code>trg_Invoice_PreventUpdate</code> — REQ032). Accounting Staff &amp; Admin / Management resolve Open disputes and issue <strong>Credit Memos (&minus;₱)</strong> or <strong>Debit Memos (+₱)</strong> which update <code>vw_InvoiceBalance</code> automatically.'}
-          </div>
-        </div>
+        ` : ''}
 
         <div class="kpi-grid" id="disp-kpis"></div>
 
@@ -1049,7 +1026,7 @@
               ${canFileDispute ? `<button class="btn btn-secondary" id="btn-file-dispute">+ File Dispute</button>` : ''}
               ${canResolveAndMemo
                 ? `<button class="btn btn-primary" id="btn-issue-memo">+ Issue Credit / Debit Memo</button>`
-                : `<span class="badge badge-warning">Memo Approval: Accounting / Admin Only (V14)</span>`}
+                : `<span class="badge badge-warning">Memo Approval: Accounting / Admin Only</span>`}
             </div>
           </div>
 
@@ -1272,7 +1249,7 @@
       `;
 
       kb.openModal({
-        title: 'File Billing Dispute (REQ040)',
+        title: 'File Billing Dispute',
         size: 'md',
         bodyHtml,
         footerHtml: `
@@ -1313,14 +1290,6 @@
         || '';
 
       const bodyHtml = `
-        <div class="info-callout" style="margin-bottom:14px;">
-          <div class="info-callout-icon">&#8505;</div>
-          <div class="info-callout-body">
-            <strong>Credit Memo (&minus;₱)</strong> reduces the customer's open invoice balance.
-            <strong>Debit Memo (+₱)</strong> increases the balance for underbilled steel weight or missed charges.
-          </div>
-        </div>
-
         <form id="memo-form" style="display:flex;flex-direction:column;gap:14px;">
           <div class="form-group">
             <label for="memo-inv-sel">Target Invoice <span class="req">*</span></label>
@@ -1372,7 +1341,7 @@
       `;
 
       kb.openModal({
-        title: 'Issue Credit / Debit Adjustment Memo (REQ042)',
+        title: 'Issue Credit / Debit Adjustment Memo',
         size: 'lg',
         bodyHtml,
         footerHtml: `
@@ -1417,7 +1386,7 @@
                   <div class="balance-preview-col is-highlight">
                     <div class="balance-preview-label">Projected New Balance</div>
                     <div class="balance-preview-value num">—</div>
-                    <div class="balance-preview-sub">Live vw_InvoiceBalance preview</div>
+                    <div class="balance-preview-sub">Live balance preview</div>
                   </div>
                 </div>
               `;
@@ -1433,7 +1402,7 @@
                 <div class="balance-preview-col">
                   <div class="balance-preview-label">Current Remaining Balance</div>
                   <div class="balance-preview-value num">${kb.fmtPeso(cur)}</div>
-                  <div class="balance-preview-sub">${kb.esc(inv.InvoiceNo)} &bull; vw_InvoiceBalance</div>
+                  <div class="balance-preview-sub">${kb.esc(inv.InvoiceNo)}</div>
                 </div>
                 <div class="balance-preview-col">
                   <div class="balance-preview-label">${isCredit ? 'Credit Memo (&minus;₱)' : 'Debit Memo (+₱)'}</div>

@@ -174,6 +174,8 @@ router.get(
           COALESCE(b.DeliveryReceiptNo, o.OrderNo, s.ReceiptNo) AS SourceReferenceNo,
           b.InvoiceDate,
           b.DueDate,
+          b.DeliveryAddress,
+          b.SalesmanName,
           b.Subtotal,
           b.ChargesTotal,
           b.VATRate,
@@ -206,6 +208,8 @@ router.get(
             OR b.DeliveryReceiptNo LIKE N'%' + @Query + N'%'
             OR o.OrderNo LIKE N'%' + @Query + N'%'
             OR s.ReceiptNo LIKE N'%' + @Query + N'%'
+            OR b.DeliveryAddress LIKE N'%' + @Query + N'%'
+            OR b.SalesmanName LIKE N'%' + @Query + N'%'
           )
         ORDER BY b.DueDate ASC, b.InvoiceID DESC
         `,
@@ -286,6 +290,8 @@ async function handleReadyToInvoice(req, res) {
         o.FulfillmentType,
         o.[Status],
         o.[Status] AS OrderStatus,
+        o.DeliveryAddress,
+        o.SalesmanName,
         o.ConfirmedAt,
         o.CustomerID,
         c.CustomerCode,
@@ -608,6 +614,8 @@ router.post(
 
       const invoiceDate =
         cleanStr(pick(req.body, 'invoiceDate', 'InvoiceDate'), 10) || todayIsoDate();
+      const rawDeliveryAddress = pick(req.body, 'deliveryAddress', 'DeliveryAddress');
+      const rawSalesmanName = pick(req.body, 'salesmanName', 'SalesmanName');
       const rawCharges = pick(req.body, 'charges', 'Charges') || [];
       const applyEwt = parseBool(pick(req.body, 'applyEwt', 'applyEWT', 'ApplyEWT'), false);
       const rawWht = pick(req.body, 'withholdingTax', 'WithholdingTax');
@@ -755,6 +763,8 @@ router.post(
             o.OrderNo,
             o.CustomerID,
             o.[Status] AS OrderStatus,
+            o.DeliveryAddress AS OrderDeliveryAddress,
+            o.SalesmanName AS OrderSalesmanName,
             c.CustomerCode,
             c.CustomerName,
             c.CreditTermDays,
@@ -902,13 +912,21 @@ router.post(
 
         const drDateStr = relHeader.DRDateStr;
         const invoiceNo = await generateInvoiceNo(tx, invoiceDate);
+        const deliveryAddress =
+          rawDeliveryAddress !== undefined && rawDeliveryAddress !== null
+            ? cleanStr(rawDeliveryAddress, 255)
+            : relHeader.OrderDeliveryAddress || null;
+        const salesmanName =
+          rawSalesmanName !== undefined && rawSalesmanName !== null
+            ? cleanStr(rawSalesmanName, 100)
+            : relHeader.OrderSalesmanName || null;
 
         // V16: DueDate = DATEADD(DAY, CreditTermDays, DRDate)
         const invInsert = await tx.query(
           `
           INSERT INTO dbo.Invoice (
             InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID,
-            DRDate, InvoiceDate, DueDate,
+            DRDate, InvoiceDate, DueDate, DeliveryAddress, SalesmanName,
             Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy
           )
           OUTPUT INSERTED.*
@@ -921,6 +939,8 @@ router.post(
             CAST(@DRDate AS DATE),
             CAST(@InvoiceDate AS DATE),
             DATEADD(DAY, @CreditTermDays, CAST(@DRDate AS DATE)),
+            @DeliveryAddress,
+            @SalesmanName,
             CAST(@Subtotal AS DECIMAL(14,2)),
             CAST(@ChargesTotal AS DECIMAL(14,2)),
             CAST(@VATRate AS DECIMAL(5,2)),
@@ -938,6 +958,8 @@ router.post(
             DRDate: drDateStr,
             InvoiceDate: invoiceDate,
             CreditTermDays: Number(relHeader.CreditTermDays || 0),
+            DeliveryAddress: deliveryAddress,
+            SalesmanName: salesmanName,
             Subtotal: vat.subtotal,
             ChargesTotal: chargesTotal,
             VATRate: vat.vatRate,
@@ -1064,6 +1086,8 @@ router.post(
               ReleaseID: targetReleaseId,
               DeliveryReceiptNo: relHeader.DeliveryReceiptNo,
               DRDate: drDateStr,
+              DeliveryAddress: deliveryAddress,
+              SalesmanName: salesmanName,
               CustomerCode: relHeader.CustomerCode,
               Subtotal: vat.subtotal,
               ChargesTotal: chargesTotal,

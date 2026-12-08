@@ -93,7 +93,7 @@
         {
           id: 'pos',
           label: 'Point of Sale (POS)',
-          subtitle: 'Walk-in counter sales (pipes & scrap), scale & official receipts',
+          subtitle: 'Walk-in counter sales (pipes & scrap), scale & Sales Invoices',
           icon: ICONS.pos,
           roles: [ROLES.BILLING]
         },
@@ -119,7 +119,7 @@
         {
           id: 'disputes',
           label: 'Disputes & Memos',
-          subtitle: 'Dispute intake & Accounting/Admin Credit or Debit Memos (V14)',
+          subtitle: 'Dispute intake & Accounting/Admin Credit or Debit Memos',
           icon: ICONS.disputes,
           roles: [ROLES.BILLING, ROLES.ACCOUNTING, ROLES.ADMIN]
         }
@@ -169,7 +169,7 @@
         {
           id: 'ai-assistant',
           label: 'AI Billing Assistant',
-          subtitle: 'Bilingual English / Filipino / Taglish read-only SQL analytics',
+          subtitle: 'Bilingual English / Filipino / Taglish system guide & live data lookup',
           icon: ICONS.ai,
           roles: ALL_ROLES
         }
@@ -245,7 +245,7 @@
     if (form) form.reset();
   }
 
-  /* ---------- 15-Minute Inactivity Timer (REQ094) ---------- */
+  /* ---------- 15-Minute Inactivity Timer ---------- */
   function resetActivity() {
     lastActivityAt = Date.now();
     warningShown = false;
@@ -516,7 +516,7 @@
     }
   }
 
-  /* ---------- Self-Service Change Password Modal (REQ065) ---------- */
+  /* ---------- Self-Service Change Password Modal ---------- */
   function openChangePasswordModal() {
     KB().openModal({
       title: 'Change Password',
@@ -713,7 +713,7 @@
     let quickButtons = [];
 
     if (role === ROLES.ADMIN) {
-      roleSummary = 'Executive oversight of weekly VAT-inclusive pricing, dual-unit FIFO inventory, Disputes & Memos approval (V14), and immutable audit controls.';
+      roleSummary = 'Executive oversight of weekly VAT-inclusive pricing, dual-unit FIFO inventory, Disputes & Memos approval, and immutable audit controls.';
       quickButtons = [
         { label: 'Dynamic Price List', screen: 'price-list', primary: true },
         { label: 'Disputes & Memos', screen: 'disputes', primary: false },
@@ -947,7 +947,7 @@
                 </button>
                 <button type="button" class="quick-action-tile" data-nav="pos">
                   <span class="quick-action-title">Open POS Counter</span>
-                  <span class="quick-action-desc">Walk-in pipe &amp; scrap sale with Official Receipt</span>
+                  <span class="quick-action-desc">Walk-in pipe &amp; scrap sale with Sales Invoice</span>
                 </button>
                 <button type="button" class="quick-action-tile" data-nav="verify-quantity">
                   <span class="quick-action-title">Verify Warehouse Release</span>
@@ -1529,7 +1529,7 @@
     if (closeSidebarBtn) closeSidebarBtn.addEventListener('click', closeMobileSidebar);
     if (sidebarBackdrop) sidebarBackdrop.addEventListener('click', closeMobileSidebar);
 
-    // Client-side deliberate user activity listeners for 15-min inactivity timer (REQ094)
+    // Client-side deliberate user activity listeners for 15-min inactivity timer
     ['mousedown', 'keydown', 'touchstart', 'input', 'submit'].forEach((evtName) => {
       document.addEventListener(evtName, () => {
         if (kb.getToken()) resetActivity();

@@ -223,14 +223,16 @@ GO
 
 -- 7. CustomerOrder (2 FKs -> Customer, UserAccount)
 CREATE TABLE dbo.CustomerOrder (
-    OrderID         INT          IDENTITY(1,1) NOT NULL,
-    OrderNo         NVARCHAR(20)               NOT NULL,
-    CustomerID      INT                        NOT NULL,
-    OrderDate       DATE                       NOT NULL,
-    FulfillmentType NVARCHAR(10)               NOT NULL,
-    [Status]        NVARCHAR(15)               NOT NULL CONSTRAINT DF_CustomerOrder_Status DEFAULT (N'Pending'),
-    CreatedBy       INT                        NOT NULL,
-    ConfirmedAt     DATETIME2                  NULL,
+    OrderID         INT           IDENTITY(1,1) NOT NULL,
+    OrderNo         NVARCHAR(20)                NOT NULL,
+    CustomerID      INT                         NOT NULL,
+    OrderDate       DATE                        NOT NULL,
+    FulfillmentType NVARCHAR(10)                NOT NULL,
+    [Status]        NVARCHAR(15)                NOT NULL CONSTRAINT DF_CustomerOrder_Status DEFAULT (N'Pending'),
+    DeliveryAddress NVARCHAR(255)               NULL,
+    SalesmanName    NVARCHAR(100)               NULL,
+    CreatedBy       INT                         NOT NULL,
+    ConfirmedAt     DATETIME2                   NULL,
     CONSTRAINT PK_CustomerOrder                 PRIMARY KEY CLUSTERED (OrderID),
     CONSTRAINT UQ_CustomerOrder_OrderNo         UNIQUE (OrderNo),
     CONSTRAINT CK_CustomerOrder_FulfillmentType CHECK (FulfillmentType IN (N'Delivery', N'Pickup')),
@@ -406,10 +408,12 @@ GO
 --   VATRate = 12.00 -> Subtotal (VatableSales) = ROUND(Gross / 1.12, 2), VATAmount = Gross - Subtotal, TotalAmount = Gross.
 --   VATRate =  0.00 -> Subtotal = Gross, VATAmount = 0.00, TotalAmount = Gross.
 CREATE TABLE dbo.Sale (
-    SaleID           INT           IDENTITY(1,1) NOT NULL,
-    ReceiptNo        NVARCHAR(20)                NOT NULL,
-    CustomerID       INT                         NULL,
-    SaleDate         DATETIME2                   NOT NULL CONSTRAINT DF_Sale_SaleDate       DEFAULT (SYSDATETIME()),
+    SaleID             INT           IDENTITY(1,1) NOT NULL,
+    ReceiptNo          NVARCHAR(20)                NOT NULL,
+    CustomerID         INT                         NULL,
+    WalkInCustomerName NVARCHAR(150)               NULL,
+    SalesmanName       NVARCHAR(100)               NULL,
+    SaleDate           DATETIME2                   NOT NULL CONSTRAINT DF_Sale_SaleDate       DEFAULT (SYSDATETIME()),
     PaymentMethod    NVARCHAR(25)                NOT NULL,
     PaymentReference NVARCHAR(50)                NULL,
     Subtotal         DECIMAL(14,2)               NOT NULL,
@@ -471,16 +475,18 @@ GO
 -- CRITICAL: 12% VAT-Inclusive Math (V8) + 1% EWT Goods on Invoice (V11).
 -- CRITICAL: Immutable once issued via trg_Invoice_PreventUpdate.
 CREATE TABLE dbo.Invoice (
-    InvoiceID      INT           IDENTITY(1,1) NOT NULL,
-    InvoiceNo      NVARCHAR(20)                NOT NULL,
-    CustomerID     INT                         NOT NULL,
-    OrderID        INT                         NULL,
-    ReleaseID      INT                         NULL,
-    SaleID         INT                         NULL,
-    DRDate         DATE                        NULL,
-    InvoiceDate    DATE                        NOT NULL,
-    DueDate        DATE                        NOT NULL,
-    Subtotal       DECIMAL(14,2)               NOT NULL,
+    InvoiceID       INT           IDENTITY(1,1) NOT NULL,
+    InvoiceNo       NVARCHAR(20)                NOT NULL,
+    CustomerID      INT                         NOT NULL,
+    OrderID         INT                         NULL,
+    ReleaseID       INT                         NULL,
+    SaleID          INT                         NULL,
+    DRDate          DATE                        NULL,
+    InvoiceDate     DATE                        NOT NULL,
+    DueDate         DATE                        NOT NULL,
+    DeliveryAddress NVARCHAR(255)               NULL,
+    SalesmanName    NVARCHAR(100)               NULL,
+    Subtotal        DECIMAL(14,2)               NOT NULL,
     ChargesTotal   DECIMAL(14,2)               NOT NULL CONSTRAINT DF_Invoice_ChargesTotal   DEFAULT (0.00),
     VATRate        DECIMAL(5,2)                NOT NULL CONSTRAINT DF_Invoice_VATRate        DEFAULT (12.00),
     VATAmount      DECIMAL(14,2)               NOT NULL CONSTRAINT DF_Invoice_VATAmount      DEFAULT (0.00),
@@ -1170,7 +1176,9 @@ InvoiceCalc AS (
             + ISNULL(ma.DebitMemoTotal,   CAST(0.00 AS DECIMAL(14,2)))
             AS DECIMAL(14,2)
         )                                                                                 AS RemainingBalance,
-        i.IssuedBy
+        i.IssuedBy,
+        i.DeliveryAddress,
+        i.SalesmanName
     FROM dbo.Invoice AS i
     INNER JOIN dbo.Customer        AS c  ON c.CustomerID = i.CustomerID
     LEFT  JOIN dbo.WarehouseRelease AS wr ON wr.ReleaseID = i.ReleaseID
@@ -1217,7 +1225,9 @@ SELECT
             THEN N'Partially Paid'
         ELSE N'Unpaid'
     END AS PaymentStatus,
-    ic.IssuedBy
+    ic.IssuedBy,
+    ic.DeliveryAddress,
+    ic.SalesmanName
 FROM InvoiceCalc AS ic;
 GO
 
@@ -1389,7 +1399,9 @@ SELECT
     ISNULL(ra.TotalVerifiedQty, CAST(0.000 AS DECIMAL(12,3))) AS TotalVerifiedQty,
     ISNULL(ra.FlaggedMismatchCount, 0) AS FlaggedMismatchCount,
     ISNULL(ia.InvoiceCount, 0) AS InvoiceCount,
-    ia.InvoiceNo
+    ia.InvoiceNo,
+    o.DeliveryAddress,
+    o.SalesmanName
 FROM dbo.CustomerOrder AS o
 INNER JOIN dbo.Customer    AS c   ON c.CustomerID = o.CustomerID
 INNER JOIN dbo.UserAccount AS u   ON u.UserID     = o.CreatedBy
@@ -1415,7 +1427,10 @@ SELECT
     s.SaleDate,
     s.CustomerID,
     ISNULL(c.CustomerCode, N'WALK-IN') AS CustomerCode,
-    ISNULL(c.CustomerName, N'Walk-In Customer') AS CustomerName,
+    COALESCE(c.CustomerName, s.WalkInCustomerName, N'Walk-In Customer') AS CustomerName,
+    s.WalkInCustomerName,
+    COALESCE(c.CustomerName, s.WalkInCustomerName, N'Walk-In Customer') AS CustomerDisplayName,
+    s.SalesmanName,
     s.PaymentMethod,
     s.PaymentReference,
     ISNULL(sla.LineCount, 0) AS LineCount,
@@ -1477,7 +1492,9 @@ SELECT
     b.PaymentStatus,
     ISNULL(da.OpenDisputeCount, 0) AS OpenDisputeCount,
     ISNULL(da.TotalDisputeCount, 0) AS TotalDisputeCount,
-    u.FullName AS IssuedByName
+    u.FullName AS IssuedByName,
+    b.DeliveryAddress,
+    b.SalesmanName
 FROM dbo.vw_InvoiceBalance AS b
 LEFT  JOIN dbo.CustomerOrder AS o  ON o.OrderID   = b.OrderID
 LEFT  JOIN dbo.Sale          AS s  ON s.SaleID    = b.SaleID
@@ -1588,7 +1605,9 @@ SELECT
     inv.PaymentStatus,
     ISNULL(ag.AgingBucket, N'Settled') AS AgingBucket,
     inv.OpenDisputeCount,
-    inv.IssuedByName
+    inv.IssuedByName,
+    inv.DeliveryAddress,
+    inv.SalesmanName
 FROM dbo.vw_AI_Invoices AS inv
 INNER JOIN dbo.Customer AS c ON c.CustomerID = inv.CustomerID
 LEFT  JOIN dbo.vw_ReceivablesAging AS ag ON ag.InvoiceID = inv.InvoiceID;
@@ -1636,7 +1655,9 @@ SELECT
     o.InvoiceNo,
     oia.InvoicedTotalAmount,
     oia.InvoiceRemainingBalance,
-    oia.InvoicePaymentStatus
+    oia.InvoicePaymentStatus,
+    o.DeliveryAddress,
+    o.SalesmanName
 FROM dbo.vw_AI_Orders AS o
 LEFT JOIN OrderInvoiceAgg AS oia ON oia.OrderID = o.OrderID;
 GO
@@ -1689,7 +1710,9 @@ SELECT
     ISNULL(ag.BucketOver90,  CAST(0.00 AS DECIMAL(14,2))) AS BucketOver90,
     ISNULL(pc.PaymentCount, 0) AS PaymentCount,
     pc.LastPaymentDate,
-    inv.OpenDisputeCount
+    inv.OpenDisputeCount,
+    inv.DeliveryAddress,
+    inv.SalesmanName
 FROM dbo.vw_AI_Invoices AS inv
 INNER JOIN dbo.Customer AS c ON c.CustomerID = inv.CustomerID
 LEFT  JOIN dbo.vw_ReceivablesAging AS ag ON ag.InvoiceID = inv.InvoiceID
@@ -2071,8 +2094,8 @@ DECLARE @AdjMov1 INT = SCOPE_IDENTITY();
 DECLARE @PrimaryBatchID INT;
 
 -- ORDER 1 (Invoiced -> INV-2026-0001 | Paid in Full via Bank Transfer + 1% EWT on Invoice)
-INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
-VALUES (N'ORD-2026-0001', @Cust3, DATEADD(DAY, -62, @Today), N'Delivery', N'Invoiced', @UserBilling, DATEADD(DAY, -60, @Now));
+INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], DeliveryAddress, SalesmanName, CreatedBy, ConfirmedAt)
+VALUES (N'ORD-2026-0001', @Cust3, DATEADD(DAY, -62, @Today), N'Delivery', N'Invoiced', NULL, N'Carlo M. Dela Cruz', @UserBilling, DATEADD(DAY, -60, @Now));
 DECLARE @Ord1 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
@@ -2089,8 +2112,8 @@ VALUES (@Rel1, @OI1_1, @PrimaryBatchID, 100.000, 100.000, 100.000, 0);
 DECLARE @RI1_1 INT = SCOPE_IDENTITY();
 
 -- ORDER 2 (Invoiced -> INV-2026-0002 | Overdue 109d [90+ Days]; 5% Negotiated Discount; FIFO Multi-Batch Split!)
-INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
-VALUES (N'ORD-2026-0002', @Cust4, DATEADD(DAY, -140, @Today), N'Delivery', N'Invoiced', @UserBilling, DATEADD(DAY, -138, @Now));
+INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], DeliveryAddress, SalesmanName, CreatedBy, ConfirmedAt)
+VALUES (N'ORD-2026-0002', @Cust4, DATEADD(DAY, -140, @Today), N'Delivery', N'Invoiced', N'Jobsite: NLEX Valenzuela Warehouse Gate 4, Brgy. Canumay East, Valenzuela City', N'Jennylyn R. Bautista', @UserBilling, DATEADD(DAY, -138, @Now));
 DECLARE @Ord2 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
@@ -2117,8 +2140,8 @@ VALUES (@Rel2, @OI2_2, @PrimaryBatchID, 30.000, 30.000, 30.000, 0);
 DECLARE @RI2_2 INT = SCOPE_IDENTITY();
 
 -- ORDER 3 (Invoiced -> INV-2026-0003 | Government VAT-Exempt [V10], 1% EWT, Overdue 74d [61-90 Days], Resolved Dispute + Credit Memo)
-INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
-VALUES (N'ORD-2026-0003', @Cust5, DATEADD(DAY, -135, @Today), N'Delivery', N'Invoiced', @UserBilling, DATEADD(DAY, -133, @Now));
+INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], DeliveryAddress, SalesmanName, CreatedBy, ConfirmedAt)
+VALUES (N'ORD-2026-0003', @Cust5, DATEADD(DAY, -135, @Today), N'Delivery', N'Invoiced', N'DPWH Flood Control Staging Yard, Bocaue Riverfront, Bulacan', N'Carlo M. Dela Cruz', @UserBilling, DATEADD(DAY, -133, @Now));
 DECLARE @Ord3 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
@@ -2135,8 +2158,8 @@ VALUES (@Rel3, @OI3_1, @PrimaryBatchID, 40.000, 40.000, 40.000, 0);
 DECLARE @RI3_1 INT = SCOPE_IDENTITY();
 
 -- ORDER 4 (Invoiced -> INV-2026-0004 | Overdue 45d [31-60 Days], 2% Discount, Open Price Dispute)
-INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
-VALUES (N'ORD-2026-0004', @Cust3, DATEADD(DAY, -76, @Today), N'Delivery', N'Invoiced', @UserBilling, DATEADD(DAY, -74, @Now));
+INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], DeliveryAddress, SalesmanName, CreatedBy, ConfirmedAt)
+VALUES (N'ORD-2026-0004', @Cust3, DATEADD(DAY, -76, @Today), N'Delivery', N'Invoiced', NULL, N'Jennylyn R. Bautista', @UserBilling, DATEADD(DAY, -74, @Now));
 DECLARE @Ord4 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
@@ -2162,8 +2185,8 @@ VALUES (@Rel4, @OI4_2, @PrimaryBatchID, 50.000, 50.000, 50.000, 0);
 DECLARE @RI4_2 INT = SCOPE_IDENTITY();
 
 -- ORDER 5 (Invoiced -> INV-2026-0005 | Overdue 13d [1-30 Days], Debit Memo; drops GI-LG-015-S40 to LowStock #1 in pcs!)
-INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
-VALUES (N'ORD-2026-0005', @Cust2, DATEADD(DAY, -29, @Today), N'Pickup', N'Invoiced', @UserBilling, DATEADD(DAY, -27, @Now));
+INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], DeliveryAddress, SalesmanName, CreatedBy, ConfirmedAt)
+VALUES (N'ORD-2026-0005', @Cust2, DATEADD(DAY, -29, @Today), N'Pickup', N'Invoiced', NULL, N'Carlo M. Dela Cruz', @UserBilling, DATEADD(DAY, -27, @Now));
 DECLARE @Ord5 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
@@ -2183,8 +2206,8 @@ DECLARE @RI5_1 INT = SCOPE_IDENTITY();
 -- ORDER 6 (Confirmed — PARTIAL DELIVERY DEMO [V15]: TWO WarehouseReleases on ONE Order!)
 --   DR #1 (DR-2026-0006A): Already invoiced as INV-2026-0006 (Current, Partially Paid + 1% EWT)
 --   DR #2 (DR-2026-0006B): Verified & READY to invoice as a 2nd Sales Invoice on ORD-2026-0006!
-INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
-VALUES (N'ORD-2026-0006', @Cust6, DATEADD(DAY, -17, @Today), N'Delivery', N'Confirmed', @UserBilling, DATEADD(DAY, -15, @Now));
+INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], DeliveryAddress, SalesmanName, CreatedBy, ConfirmedAt)
+VALUES (N'ORD-2026-0006', @Cust6, DATEADD(DAY, -17, @Today), N'Delivery', N'Confirmed', N'Jobsite: QC Commonwealth Commercial Complex, Gate 2, Quezon City', N'Jennylyn R. Bautista', @UserBilling, DATEADD(DAY, -15, @Now));
 DECLARE @Ord6 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
@@ -2224,8 +2247,8 @@ INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, Delive
 VALUES (@Rel6B, @OI6_2, @PrimaryBatchID, 20.000, 20.000, 20.000, 0);
 
 -- ORDER 7 (Confirmed — Verified & Ready for Invoice Generation)
-INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
-VALUES (N'ORD-2026-0007', @Cust4, DATEADD(DAY, -4, @Today), N'Delivery', N'Confirmed', @UserBilling, DATEADD(DAY, -2, @Now));
+INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], DeliveryAddress, SalesmanName, CreatedBy, ConfirmedAt)
+VALUES (N'ORD-2026-0007', @Cust4, DATEADD(DAY, -4, @Today), N'Delivery', N'Confirmed', N'Jobsite: NLEX Valenzuela Warehouse Gate 4', N'Carlo M. Dela Cruz', @UserBilling, DATEADD(DAY, -2, @Now));
 DECLARE @Ord7 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
@@ -2241,8 +2264,8 @@ INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, Delive
 VALUES (@Rel7, @OI7_1, @PrimaryBatchID, 35.000, 35.000, 35.000, 0);
 
 -- ORDER 8 (Verified — Kg Scrap Order Verified, Awaiting Billing Confirmation)
-INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
-VALUES (N'ORD-2026-0008', @Cust6, DATEADD(DAY, -3, @Today), N'Pickup', N'Verified', @UserBilling, NULL);
+INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], DeliveryAddress, SalesmanName, CreatedBy, ConfirmedAt)
+VALUES (N'ORD-2026-0008', @Cust6, DATEADD(DAY, -3, @Today), N'Pickup', N'Verified', NULL, N'Jennylyn R. Bautista', @UserBilling, NULL);
 DECLARE @Ord8 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
@@ -2258,8 +2281,8 @@ INSERT INTO dbo.ReleaseItem (ReleaseID, OrderItemID, BatchID, ReportedKg, Delive
 VALUES (@Rel8, @OI8_1, @PrimaryBatchID, 450.000, 450.000, 450.000, 0);
 
 -- ORDER 9 (Released — FLAGGED QUANTITY MISMATCH + WeightMismatch Notification for Billing Clerk!)
-INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
-VALUES (N'ORD-2026-0009', @Cust2, DATEADD(DAY, -2, @Today), N'Delivery', N'Released', @UserBilling, NULL);
+INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], DeliveryAddress, SalesmanName, CreatedBy, ConfirmedAt)
+VALUES (N'ORD-2026-0009', @Cust2, DATEADD(DAY, -2, @Today), N'Delivery', N'Released', NULL, N'Carlo M. Dela Cruz', @UserBilling, NULL);
 DECLARE @Ord9 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
@@ -2286,8 +2309,8 @@ VALUES (
 );
 
 -- ORDER 10 (Pending — Awaiting Warehouse Release)
-INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], CreatedBy, ConfirmedAt)
-VALUES (N'ORD-2026-0010', @Cust3, @Today, N'Delivery', N'Pending', @UserBilling, NULL);
+INSERT INTO dbo.CustomerOrder (OrderNo, CustomerID, OrderDate, FulfillmentType, [Status], DeliveryAddress, SalesmanName, CreatedBy, ConfirmedAt)
+VALUES (N'ORD-2026-0010', @Cust3, @Today, N'Delivery', N'Pending', N'Warehouse Annex B, Gov. Fortunato Halili Ave., Sta. Maria, Bulacan', N'Jennylyn R. Bautista', @UserBilling, NULL);
 DECLARE @Ord10 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.OrderItem (OrderID, ItemID, OrderedQty, DiscountPct, PriceID, PriceSelectedBy)
@@ -2299,36 +2322,36 @@ VALUES
 -- 7.9 Seed POS Sales & SaleItems (12% VAT-Inclusive; Piece Pipe + Kg Scrap + Credit POS)
 -- ----------------------------------------------------------------------------
 
--- SALE 1: Cash POS Sale to Individual Buyer (10 pcs BI-HG-020-S40 @ 1,570.00 = 15,700.00 VAT-inc)
-INSERT INTO dbo.Sale (ReceiptNo, CustomerID, SaleDate, PaymentMethod, PaymentReference, Subtotal, VATRate, VATAmount, TotalAmount, WithholdingTax, AmountTendered, ChangeAmount, ProcessedBy)
-VALUES (N'POS-2026-0001', @Cust7, DATEADD(DAY, -8, @Now), N'Cash', NULL, 14017.86, 12.00, 1682.14, 15700.00, 0.00, 16000.00, 300.00, @UserBilling);
+-- SALE 1: Cash POS Walk-In Sales Invoice (10 pcs BI-HG-020-S40 @ 1,570.00 = 15,700.00 VAT-inc)
+INSERT INTO dbo.Sale (ReceiptNo, CustomerID, WalkInCustomerName, SalesmanName, SaleDate, PaymentMethod, PaymentReference, Subtotal, VATRate, VATAmount, TotalAmount, WithholdingTax, AmountTendered, ChangeAmount, ProcessedBy)
+VALUES (N'SI-POS-2026-0001', NULL, N'Engr. Marco Villanueva', N'Carlo M. Dela Cruz', DATEADD(DAY, -8, @Now), N'Cash', NULL, 14017.86, 12.00, 1682.14, 15700.00, 0.00, 16000.00, 300.00, @UserBilling);
 DECLARE @Sale1 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item9, 10.000, N'Sale', N'POS-2026-0001', @UserBilling, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item9, 10.000, N'Sale', N'SI-POS-2026-0001', @UserBilling, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.SaleItem (SaleID, ItemID, BatchID, PriceID, WeightKg, UnitPrice, LineTotal)
 VALUES (@Sale1, @Item9, @PrimaryBatchID, @Price9Cur, 10.000, 1570.00, 15700.00);
 
--- SALE 2: GCash/Maya POS Sale of Kg Scrap (350 kg SCR-GI-002 @ 54.00 = 18,900.00 VAT-inc)
+-- SALE 2: GCash/Maya POS Sales Invoice of Kg Scrap (350 kg SCR-GI-002 @ 54.00 = 18,900.00 VAT-inc)
 -- Drops SCR-GI-002 from 680.000 kg -> 330.000 kg <= 400.000 kg reorder => triggers LowStock #2 in kg!
-INSERT INTO dbo.Sale (ReceiptNo, CustomerID, SaleDate, PaymentMethod, PaymentReference, Subtotal, VATRate, VATAmount, TotalAmount, WithholdingTax, AmountTendered, ChangeAmount, ProcessedBy)
-VALUES (N'POS-2026-0002', @Cust1, DATEADD(DAY, -6, @Now), N'GCash/Maya', N'GCASH-2026-883412', 16875.00, 12.00, 2025.00, 18900.00, 0.00, 18900.00, 0.00, @UserBilling);
+INSERT INTO dbo.Sale (ReceiptNo, CustomerID, WalkInCustomerName, SalesmanName, SaleDate, PaymentMethod, PaymentReference, Subtotal, VATRate, VATAmount, TotalAmount, WithholdingTax, AmountTendered, ChangeAmount, ProcessedBy)
+VALUES (N'SI-POS-2026-0002', @Cust1, NULL, N'Jennylyn R. Bautista', DATEADD(DAY, -6, @Now), N'GCash/Maya', N'GCASH-2026-883412', 16875.00, 12.00, 2025.00, 18900.00, 0.00, 18900.00, 0.00, @UserBilling);
 DECLARE @Sale2 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item12, 350.000, N'Sale', N'POS-2026-0002', @UserBilling, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item12, 350.000, N'Sale', N'SI-POS-2026-0002', @UserBilling, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.SaleItem (SaleID, ItemID, BatchID, PriceID, WeightKg, UnitPrice, LineTotal)
 VALUES (@Sale2, @Item12, @PrimaryBatchID, @Price12Cur, 350.000, 54.00, 18900.00);
 
--- SALE 3: Credit POS Sale (Mixed Piece + Kg Cart -> Linked to INV-2026-0007 via SaleID with 1% EWT!)
+-- SALE 3: Credit POS Sales Invoice (Mixed Piece + Kg Cart -> Linked to INV-2026-0007 via SaleID with 1% EWT!)
 -- 20 pcs GFT-020-S20 (32,600.00) + 200 kg SCR-BLK-001 (9,600.00) = 42,200.00 VAT-inc
-INSERT INTO dbo.Sale (ReceiptNo, CustomerID, SaleDate, PaymentMethod, PaymentReference, Subtotal, VATRate, VATAmount, TotalAmount, WithholdingTax, AmountTendered, ChangeAmount, ProcessedBy)
-VALUES (N'POS-2026-0003', @Cust2, DATEADD(DAY, -5, @Now), N'Credit', N'CR-AUTH-2026-03', 37678.57, 12.00, 4521.43, 42200.00, 376.79, NULL, NULL, @UserBilling);
+INSERT INTO dbo.Sale (ReceiptNo, CustomerID, WalkInCustomerName, SalesmanName, SaleDate, PaymentMethod, PaymentReference, Subtotal, VATRate, VATAmount, TotalAmount, WithholdingTax, AmountTendered, ChangeAmount, ProcessedBy)
+VALUES (N'SI-POS-2026-0003', @Cust2, NULL, N'Carlo M. Dela Cruz', DATEADD(DAY, -5, @Now), N'Credit', N'CR-AUTH-2026-03', 37678.57, 12.00, 4521.43, 42200.00, 376.79, NULL, NULL, @UserBilling);
 DECLARE @Sale3 INT = SCOPE_IDENTITY();
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item1, 20.000, N'Sale', N'POS-2026-0003', @UserBilling, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item1, 20.000, N'Sale', N'SI-POS-2026-0003', @UserBilling, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.SaleItem (SaleID, ItemID, BatchID, PriceID, WeightKg, UnitPrice, LineTotal)
 VALUES (@Sale3, @Item1, @PrimaryBatchID, @Price1Cur, 20.000, 1630.00, 32600.00);
 
-INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item11, 200.000, N'Sale', N'POS-2026-0003', @UserBilling, @PrimaryBatchID OUTPUT;
+INSERT INTO @FifoTrace EXEC dbo.sp_DeductStockFIFO @Item11, 200.000, N'Sale', N'SI-POS-2026-0003', @UserBilling, @PrimaryBatchID OUTPUT;
 INSERT INTO dbo.SaleItem (SaleID, ItemID, BatchID, PriceID, WeightKg, UnitPrice, LineTotal)
 VALUES (@Sale3, @Item11, @PrimaryBatchID, @Price11Cur, 200.000, 48.00, 9600.00);
 
@@ -2340,16 +2363,16 @@ VALUES (@Sale3, @Item11, @PrimaryBatchID, @Price11Cur, 200.000, 48.00, 9600.00);
 -- ----------------------------------------------------------------------------
 
 -- INV-2026-0001 (Ord1 / DR-2026-0001 | Cust3, 30d, 12% VAT-Inc, 1% EWT | Paid)
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
-VALUES (N'INV-2026-0001', @Cust3, @Ord1, @Rel1, NULL, DATEADD(DAY, -61, @Today), DATEADD(DAY, -60, @Today), DATEADD(DAY, -31, @Today), 139285.71, 0.00, 12.00, 16714.29, 156000.00, 1392.86, @UserBilling);
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, DeliveryAddress, SalesmanName, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0001', @Cust3, @Ord1, @Rel1, NULL, DATEADD(DAY, -61, @Today), DATEADD(DAY, -60, @Today), DATEADD(DAY, -31, @Today), NULL, N'Carlo M. Dela Cruz', 139285.71, 0.00, 12.00, 16714.29, 156000.00, 1392.86, @UserBilling);
 DECLARE @Inv1 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
 VALUES (@Inv1, @Item1, @RI1_1, @Price1Old, 100.000, 1560.00, 156000.00);
 
 -- INV-2026-0002 (Ord2 / DR-2026-0002 | Cust4, 30d, 12% VAT-Inc, 5% Discount on Line 1 | Overdue 109d [90+ Days])
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
-VALUES (N'INV-2026-0002', @Cust4, @Ord2, @Rel2, NULL, DATEADD(DAY, -139, @Today), DATEADD(DAY, -138, @Today), DATEADD(DAY, -109, @Today), 193589.29, 2500.00, 12.00, 23230.71, 216820.00, 0.00, @UserBilling);
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, DeliveryAddress, SalesmanName, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0002', @Cust4, @Ord2, @Rel2, NULL, DATEADD(DAY, -139, @Today), DATEADD(DAY, -138, @Today), DATEADD(DAY, -109, @Today), N'Jobsite: NLEX Valenzuela Warehouse Gate 4, Brgy. Canumay East, Valenzuela City', N'Jennylyn R. Bautista', 193589.29, 2500.00, 12.00, 23230.71, 216820.00, 0.00, @UserBilling);
 DECLARE @Inv2 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
@@ -2361,16 +2384,16 @@ INSERT INTO dbo.InvoiceCharge (InvoiceID, ChargeType, [Description], Amount)
 VALUES (@Inv2, N'Handling', N'Overhead crane loading and steel bundle strapping', 2500.00);
 
 -- INV-2026-0003 (Ord3 / DR-2026-0003 | Cust5 DPWH Government 0% VAT-Exempt, 60d, 1% EWT | Overdue 74d [61-90 Days])
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
-VALUES (N'INV-2026-0003', @Cust5, @Ord3, @Rel3, NULL, DATEADD(DAY, -134, @Today), DATEADD(DAY, -133, @Today), DATEADD(DAY, -74, @Today), 242000.00, 0.00, 0.00, 0.00, 242000.00, 2420.00, @UserBilling);
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, DeliveryAddress, SalesmanName, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0003', @Cust5, @Ord3, @Rel3, NULL, DATEADD(DAY, -134, @Today), DATEADD(DAY, -133, @Today), DATEADD(DAY, -74, @Today), N'DPWH Flood Control Staging Yard, Bocaue Riverfront, Bulacan', N'Carlo M. Dela Cruz', 242000.00, 0.00, 0.00, 0.00, 242000.00, 2420.00, @UserBilling);
 DECLARE @Inv3 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
 VALUES (@Inv3, @Item7, @RI3_1, @Price7Old, 40.000, 6050.00, 242000.00);
 
 -- INV-2026-0004 (Ord4 / DR-2026-0004 | Cust3, 30d, 12% VAT-Inc, 2% Discount on Line 1 | Overdue 45d [31-60 Days], Open Dispute)
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
-VALUES (N'INV-2026-0004', @Cust3, @Ord4, @Rel4, NULL, DATEADD(DAY, -75, @Today), DATEADD(DAY, -74, @Today), DATEADD(DAY, -45, @Today), 155630.36, 0.00, 12.00, 18675.64, 174306.00, 0.00, @UserBilling);
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, DeliveryAddress, SalesmanName, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0004', @Cust3, @Ord4, @Rel4, NULL, DATEADD(DAY, -75, @Today), DATEADD(DAY, -74, @Today), DATEADD(DAY, -45, @Today), NULL, N'Jennylyn R. Bautista', 155630.36, 0.00, 12.00, 18675.64, 174306.00, 0.00, @UserBilling);
 DECLARE @Inv4 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
@@ -2379,8 +2402,8 @@ VALUES
     (@Inv4, @Item3, @RI4_2, @Price3Old, 50.000, 1140.00,  57000.00);
 
 -- INV-2026-0005 (Ord5 / DR-2026-0005 | Cust2, 15d, 12% VAT-Inc | Overdue 13d [1-30 Days], Debit Memo)
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
-VALUES (N'INV-2026-0005', @Cust2, @Ord5, @Rel5, NULL, DATEADD(DAY, -28, @Today), DATEADD(DAY, -27, @Today), DATEADD(DAY, -13, @Today), 90982.14, 1800.00, 12.00, 10917.86, 101900.00, 0.00, @UserBilling);
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, DeliveryAddress, SalesmanName, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0005', @Cust2, @Ord5, @Rel5, NULL, DATEADD(DAY, -28, @Today), DATEADD(DAY, -27, @Today), DATEADD(DAY, -13, @Today), NULL, N'Carlo M. Dela Cruz', 90982.14, 1800.00, 12.00, 10917.86, 101900.00, 0.00, @UserBilling);
 DECLARE @Inv5 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
@@ -2390,8 +2413,8 @@ INSERT INTO dbo.InvoiceCharge (InvoiceID, ChargeType, [Description], Amount)
 VALUES (@Inv5, N'Service', N'Custom pipe end threading and beveling', 1800.00);
 
 -- INV-2026-0006 (Ord6 / Partial DR #1 DR-2026-0006A | Cust6, 60d, 12% VAT-Inc, 3% Discount, 1% EWT | Current, Partially Paid)
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
-VALUES (N'INV-2026-0006', @Cust6, @Ord6, @Rel6A, NULL, DATEADD(DAY, -16, @Today), DATEADD(DAY, -15, @Today), DATEADD(DAY, 44, @Today), 153710.36, 0.00, 12.00, 18445.24, 172155.60, 1537.10, @UserBilling);
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, DeliveryAddress, SalesmanName, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0006', @Cust6, @Ord6, @Rel6A, NULL, DATEADD(DAY, -16, @Today), DATEADD(DAY, -15, @Today), DATEADD(DAY, 44, @Today), N'Jobsite: QC Commonwealth Commercial Complex, Gate 2, Quezon City', N'Jennylyn R. Bautista', 153710.36, 0.00, 12.00, 18445.24, 172155.60, 1537.10, @UserBilling);
 DECLARE @Inv6 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
@@ -2400,8 +2423,8 @@ VALUES
     (@Inv6, @Item10, @RI6A_2, @Price10Cur, 20.000, 4849.03, 96980.60);
 
 -- INV-2026-0007 (Sale3 Credit POS Sale | Cust2, 15d, 12% VAT-Inc, 1% EWT | Current, Unpaid; OrderID & ReleaseID NULL!)
-INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
-VALUES (N'INV-2026-0007', @Cust2, NULL, NULL, @Sale3, NULL, DATEADD(DAY, -5, @Today), DATEADD(DAY, 10, @Today), 37678.57, 0.00, 12.00, 4521.43, 42200.00, 376.79, @UserBilling);
+INSERT INTO dbo.Invoice (InvoiceNo, CustomerID, OrderID, ReleaseID, SaleID, DRDate, InvoiceDate, DueDate, DeliveryAddress, SalesmanName, Subtotal, ChargesTotal, VATRate, VATAmount, TotalAmount, WithholdingTax, IssuedBy)
+VALUES (N'INV-2026-0007', @Cust2, NULL, NULL, @Sale3, NULL, DATEADD(DAY, -5, @Today), DATEADD(DAY, 10, @Today), NULL, N'Carlo M. Dela Cruz', 37678.57, 0.00, 12.00, 4521.43, 42200.00, 376.79, @UserBilling);
 DECLARE @Inv7 INT = SCOPE_IDENTITY();
 
 INSERT INTO dbo.InvoiceLine (InvoiceID, ItemID, ReleaseItemID, PriceID, Quantity, UnitPrice, LineTotal)
