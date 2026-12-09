@@ -1528,7 +1528,7 @@ function resolveBuiltInDataIntent(question, roleName) {
   }
 
   // 2. Low-stock items / Reorder alerts (Admin, Billing, Warehouse)
-  if (/\b(low[\s-]?(?:on\s+)?stock|mababa|kulang|paubos|ubos|reorder|restock|kritikal)\b/i.test(q)) {
+  if (/\b(low[\s-]?(?:on\s+)?stocks?|mababa|kulang|paubos|ubos|reorder|restock|kritikal)\b/i.test(q)) {
     if (!hasView(roleName, 'vw_AI_Warehouse') && !hasView(roleName, 'vw_AI_Inventory')) {
       return {
         refused: true,
@@ -1966,77 +1966,575 @@ function resolveBuiltInDataIntent(question, roleName) {
 }
 
 // ============================================================================
-// OPTIONAL EXTERNAL SCHEMA-ONLY LLM SQL GENERATOR (ZERO ROWS SENT)
+// OPTIONAL EXTERNAL SCHEMA-ONLY LLM ENGINE (GROQ DEFAULT, ZERO ROWS SENT)
 // ============================================================================
-async function generateSqlViaExternalLLM(question, roleName) {
-  const apiKey = (process.env.AI_API_KEY || '').trim();
-  const provider = (process.env.AI_PROVIDER || '').trim().toLowerCase();
-  if (!apiKey || !provider) return null;
+const AI_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const AI_CACHE_MAX_ENTRIES = 100;
+const AI_FETCH_TIMEOUT_MS = 10000; // 10 seconds
 
-  const allowedViews = ROLE_ALLOWED_VIEWS[roleName] || [];
-  const schemaText = allowedViews
-    .map((v) => `- dbo.${v} (${VIEW_SCHEMAS[v] || ''})`)
+const aiResponseCache = new Map();
+let sessionTokensUsed = 0;
+let sessionGroqCalls = 0;
+
+const SCREEN_LABELS = {
+  dashboard: 'Open Dashboard',
+  customers: 'Open Customers',
+  orders: 'Open Orders',
+  'verify-quantity': 'Open Verify Releases',
+  invoices: 'Open Sales Invoices',
+  pos: 'Open Point of Sale',
+  'price-list': 'Open Price List',
+  receivables: 'Open Receivables',
+  disputes: 'Open Disputes',
+  inventory: 'Open Inventory',
+  reports: 'Open Reports',
+  users: 'Open Users',
+  'audit-log': 'Open Audit Log',
+  'ai-assistant': 'Open AI Assistant',
+};
+
+const SCREEN_SHORT_NAMES = {
+  dashboard: 'Dashboard',
+  customers: 'Customers',
+  orders: 'Orders',
+  'verify-quantity': 'Verify Releases',
+  invoices: 'Sales Invoices',
+  pos: 'Point of Sale',
+  'price-list': 'Price List',
+  receivables: 'Receivables & Payments',
+  disputes: 'Disputes & Memos',
+  inventory: 'Inventory, FIFO & Daily Stock Report',
+  reports: 'Sales, Inventory & Daily Stock Reports',
+  users: 'User Accounts',
+  'audit-log': 'Audit Log',
+  'ai-assistant': 'AI Assistant',
+};
+
+const SCREEN_ALIAS_MAP = {
+  releases: 'verify-quantity',
+  'verify-releases': 'verify-quantity',
+  verify: 'verify-quantity',
+  invoicing: 'invoices',
+  'sales-invoices': 'invoices',
+  prices: 'price-list',
+  pricelist: 'price-list',
+  audit: 'audit-log',
+  auditlog: 'audit-log',
+  ai: 'ai-assistant',
+};
+
+// Non-redundant role view subsets for compact LLM prompts (~220-430 tokens).
+// All ROLE_ALLOWED_VIEWS remain strictly whitelisted in validateReadOnlySql().
+const ROLE_PROMPT_VIEWS = {
+  [ROLES.ADMIN]: [
+    'vw_AI_Admin',
+    'vw_AI_Orders',
+    'vw_AI_Sales',
+    'vw_AI_Payments',
+    'vw_AI_Disputes',
+    'vw_AI_Inventory',
+    'vw_AI_StockBatches',
+    'vw_ReceivablesAging',
+  ],
+  [ROLES.BILLING]: [
+    'vw_AI_Billing',
+    'vw_AI_Orders',
+    'vw_AI_Invoices',
+    'vw_AI_Sales',
+    'vw_AI_Inventory',
+    'vw_CurrentPriceList',
+  ],
+  [ROLES.ACCOUNTING]: [
+    'vw_AI_Accounting',
+    'vw_AI_Payments',
+    'vw_AI_Disputes',
+    'vw_ReceivablesAging',
+  ],
+  [ROLES.WAREHOUSE]: [
+    'vw_AI_Warehouse',
+    'vw_AI_StockBatches',
+  ],
+};
+
+// Compact schema-only column names (100% aligned with VIEW_SCHEMAS — NEVER contains DB rows/PII)
+const COMPACT_VIEW_SCHEMAS = {
+  vw_AI_Admin:
+    'InvoiceID,InvoiceNo,CustomerID,CustomerName,DeliveryReceiptNo,InvoiceDate,DueDate,TotalAmount,PaidTotal,WithholdingTotal,RemainingBalance,DaysOverdue,PaymentStatus,AgingBucket,IsVATExempt,SalesmanName',
+  vw_AI_Billing:
+    'OrderID,OrderNo,OrderDate,FulfillmentType,OrderStatus,CustomerName,TotalOrderedQty,EstimatedSubtotal,TotalReportedQty,TotalVerifiedQty,FlaggedMismatchCount,InvoiceNo,InvoiceRemainingBalance,InvoicePaymentStatus',
+  vw_AI_Accounting:
+    'InvoiceID,InvoiceNo,CustomerID,CustomerName,InvoiceDate,DueDate,TotalAmount,PaidTotal,WithholdingTotal,CreditMemoTotal,DebitMemoTotal,RemainingBalance,DaysOverdue,PaymentStatus,AgingBucket,OpenDisputeCount',
+  vw_AI_Warehouse:
+    'ItemID,ItemCode,ItemName,CategoryName,BillingUnit,NominalSize,ScheduleGauge,StockQty,ReorderLevel,IsLowStock,StockStatus,ActiveBatchCount,OldestActiveBatchNo,PendingOrderQty,IsActive',
+  vw_AI_Invoices:
+    'InvoiceID,InvoiceNo,CustomerID,CustomerName,DeliveryReceiptNo,InvoiceDate,DueDate,TotalAmount,PaidTotal,WithholdingTotal,RemainingBalance,DaysOverdue,PaymentStatus,SalesmanName',
+  vw_AI_Orders:
+    'OrderID,OrderNo,OrderDate,FulfillmentType,OrderStatus,CustomerName,TotalOrderedQty,EstimatedSubtotal,TotalVerifiedQty,FlaggedMismatchCount,InvoiceNo',
+  vw_AI_Sales:
+    'SaleID,ReceiptNo,SaleDate,CustomerDisplayName,PaymentMethod,TotalQty,VATAmount,WithholdingTax,TotalAmount,SalesmanName',
+  vw_AI_Payments:
+    'PaymentID,PaymentDate,InvoiceNo,CustomerName,AmountReceived,WithholdingTax,TotalApplied,PaymentMethod,ReferenceNo',
+  vw_AI_Disputes:
+    'DisputeID,InvoiceNo,CustomerName,DisputeType,DisputeStatus,DateFiled,CreditMemoTotal,DebitMemoTotal',
+  vw_AI_Inventory:
+    'ItemID,ItemCode,ItemName,CategoryName,BillingUnit,NominalSize,ScheduleGauge,StockQty,ReorderLevel,StockStatus,CurrentUnitPrice,EstimatedStockValue,IsActive',
+  vw_AI_StockBatches:
+    'BatchID,BatchNo,ItemCode,ItemName,BillingUnit,SourceType,QuantityKg,RemainingKg,DateRecorded,BatchStatus',
+  vw_CurrentPriceList:
+    'ItemID,ItemCode,ItemName,BillingUnit,NominalSize,ScheduleGauge,UnitPrice,EffectiveDate,StockQty',
+  vw_ReceivablesAging:
+    'CustomerID,CustomerName,InvoiceNo,RemainingBalance,DaysOverdue,AgingBucket,CurrentBucket,Bucket1To30,Bucket31To60,Bucket61To90,BucketOver90',
+  vw_InvoiceBalance:
+    'InvoiceID,InvoiceNo,CustomerName,InvoiceDate,DueDate,TotalAmount,PaidTotal,RemainingBalance,DaysOverdue,PaymentStatus',
+};
+
+function getLiveAiConfig() {
+  const apiKey = (process.env.AI_API_KEY || '').trim();
+  const rawProvider = (process.env.AI_PROVIDER || '').trim().toLowerCase();
+  const supportedProviders = ['groq', 'openai', 'gemini'];
+  const provider = supportedProviders.includes(rawProvider) ? rawProvider : null;
+  const liveAiConfigured = Boolean(apiKey && provider);
+  let model = null;
+  if (liveAiConfigured) {
+    const envModel = (process.env.AI_MODEL || '').trim();
+    if (provider === 'groq') model = envModel || 'openai/gpt-oss-20b';
+    else if (provider === 'openai') model = envModel || 'gpt-4o-mini';
+    else if (provider === 'gemini') model = envModel || 'gemini-2.0-flash';
+  }
+  return { apiKey, provider, model, liveAiConfigured };
+}
+
+function buildAiMeta({ engine = 'offline', model = null, tokensUsed = 0, cached = false, cfg }) {
+  return {
+    engine,
+    provider: cfg.liveAiConfigured ? cfg.provider : null,
+    model: engine !== 'offline' ? model : null,
+    liveAiConfigured: cfg.liveAiConfigured,
+    tokensUsed: Number(tokensUsed || 0),
+    cached: Boolean(cached),
+    sessionTokensUsed,
+    sessionGroqCalls,
+  };
+}
+
+function screensToNavActions(roleName, rawScreens) {
+  const list = Array.isArray(rawScreens)
+    ? rawScreens
+    : typeof rawScreens === 'string' && rawScreens.trim()
+    ? [rawScreens.trim()]
+    : [];
+  const actions = list
+    .map((raw) => {
+      const key = String(raw || '').trim().toLowerCase();
+      const screen = SCREEN_ALIAS_MAP[key] || key;
+      if (!screen) return null;
+      return { screen, label: SCREEN_LABELS[screen] || `Open ${screen}` };
+    })
+    .filter(Boolean);
+  return filterNavActions(roleName, actions);
+}
+
+function getCachedAiDecision(cacheKey, cfg) {
+  const entry = aiResponseCache.get(cacheKey);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt || entry.provider !== cfg.provider || entry.model !== cfg.model) {
+    aiResponseCache.delete(cacheKey);
+    return null;
+  }
+  return entry.decision;
+}
+
+function setCachedAiDecision(cacheKey, cfg, decision) {
+  const now = Date.now();
+  for (const [k, v] of aiResponseCache.entries()) {
+    if (now > v.expiresAt) aiResponseCache.delete(k);
+  }
+  if (aiResponseCache.has(cacheKey)) {
+    aiResponseCache.delete(cacheKey);
+  }
+  while (aiResponseCache.size >= AI_CACHE_MAX_ENTRIES) {
+    const oldestKey = aiResponseCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    aiResponseCache.delete(oldestKey);
+  }
+  aiResponseCache.set(cacheKey, {
+    provider: cfg.provider,
+    model: cfg.model,
+    decision,
+    expiresAt: now + AI_CACHE_TTL_MS,
+  });
+}
+
+function buildCompactSystemPrompt(roleName, tl) {
+  const promptViews = ROLE_PROMPT_VIEWS[roleName] || ROLE_ALLOWED_VIEWS[roleName] || [];
+  const schemaLines = promptViews
+    .map((v) => `dbo.${v}(${COMPACT_VIEW_SCHEMAS[v] || VIEW_SCHEMAS[v] || ''})`)
     .join('\n');
 
-  const systemPrompt = [
-    'You are a T-SQL query generator for KiloBill (SQL Server).',
-    'Output ONLY a single valid T-SQL SELECT statement with TOP (50) and NO markdown fences, NO comments, and NO semicolons.',
-    `The user role is "${roleName}". You MUST ONLY query these exact dbo views:`,
-    schemaText,
-    'If the question cannot be answered using ONLY these views, reply with the exact token: UNSUPPORTED',
+  const allowedScreens = (ROLE_ALLOWED_SCREENS[roleName] || []).filter((s) => s !== 'ai-assistant');
+  const screensList = allowedScreens
+    .map((s) => `${s}:${SCREEN_SHORT_NAMES[s] || s}`)
+    .join(', ');
+
+  return [
+    `KiloBill AI (Mayer Steel Pipe Corp, SQL Server T-SQL). Role: ${roleName}.`,
+    `Screens: ${screensList}.`,
+    'Views (schema only, no rows):',
+    schemaLines,
+    `Reply ONLY valid JSON in ${tl ? 'Taglish' : 'English'} (no markdown):`,
+    '{"type":"sql","sql":"SELECT TOP (50) ... FROM dbo.vw_...","summary":"Short summary","screens":["id"]}',
+    'or {"type":"answer","answer":"Concise steps/info","screens":["id"]}',
+    'or {"type":"refused","answer":"Role/read-only refusal"}',
+    'Rules: T-SQL SELECT TOP (50) only (no LIMIT/CTE/WITH/semicolons/comments). Query ONLY listed dbo views & screen IDs.',
   ].join('\n');
+}
+
+async function fetchWithTimeout(url, options, timeoutMs = AI_FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseStructuredLlmResponse(rawText) {
+  if (typeof rawText !== 'string') return null;
+  const cleaned = rawText
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/```json/gi, '')
+    .replace(/```sql/gi, '')
+    .replace(/```/g, '')
+    .trim();
+  if (!cleaned || cleaned.toUpperCase() === 'UNSUPPORTED') return null;
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch (_) {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      try {
+        parsed = JSON.parse(cleaned.slice(start, end + 1));
+      } catch (_inner) {
+        parsed = null;
+      }
+    }
+  }
+
+  if (parsed && typeof parsed === 'object') {
+    const kind = String(parsed.type || '').trim().toLowerCase();
+    const screens = Array.isArray(parsed.screens)
+      ? parsed.screens
+      : typeof parsed.screens === 'string'
+      ? [parsed.screens]
+      : [];
+
+    if (kind === 'sql' && typeof parsed.sql === 'string' && parsed.sql.trim()) {
+      const cleanedSql = parsed.sql
+        .replace(/```sql/gi, '')
+        .replace(/```/g, '')
+        .trim();
+      return {
+        type: 'sql',
+        sql: cleanedSql,
+        summary: String(parsed.summary || '').trim(),
+        screens,
+      };
+    }
+    if (kind === 'answer' && typeof parsed.answer === 'string' && parsed.answer.trim()) {
+      return {
+        type: 'answer',
+        answer: parsed.answer.trim(),
+        screens,
+      };
+    }
+    if (kind === 'refused' && typeof parsed.answer === 'string' && parsed.answer.trim()) {
+      return {
+        type: 'refused',
+        answer: parsed.answer.trim(),
+        screens: [],
+      };
+    }
+    return null;
+  }
+
+  // Plain-text fallback if a model answered without JSON wrapper
+  if (/^SELECT\b/i.test(cleaned)) {
+    return { type: 'sql', sql: cleaned, summary: '', screens: [] };
+  }
+  if (!cleaned.startsWith('{') && cleaned.length >= 15) {
+    return { type: 'answer', answer: cleaned, screens: [] };
+  }
+  return null;
+}
+
+async function callExternalLLM({ question, roleName, tl, cfg }) {
+  if (!cfg.liveAiConfigured) return null;
+
+  const systemPrompt = buildCompactSystemPrompt(roleName, tl);
 
   try {
     let rawText = '';
-    if (provider === 'openai') {
-      const model = process.env.AI_MODEL || 'gpt-4o-mini';
-      const resp = await fetch('https://api.openai.com/v1/chat/completions', {
+    let tokensUsed = 0;
+
+    if (cfg.provider === 'groq' || cfg.provider === 'openai') {
+      const endpoint =
+        cfg.provider === 'groq'
+          ? 'https://api.groq.com/openai/v1/chat/completions'
+          : 'https://api.openai.com/v1/chat/completions';
+
+      const isGptOss = cfg.provider === 'groq' && /^openai\/gpt-oss/i.test(cfg.model);
+      const isReasoning = cfg.provider === 'groq' && (isGptOss || /^qwen\/qwen3/i.test(cfg.model));
+
+      const basePayload = {
+        model: cfg.model,
+        temperature: 0,
+        max_tokens: isReasoning ? 640 : 320,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: question },
+        ],
+      };
+
+      const structuredPayload = {
+        ...basePayload,
+        response_format: { type: 'json_object' },
+        ...(isGptOss ? { reasoning_effort: 'low' } : {}),
+      };
+
+      const headers = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cfg.apiKey}`,
+      };
+
+      let resp = await fetchWithTimeout(endpoint, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          temperature: 0,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: question },
-          ],
-        }),
+        headers,
+        body: JSON.stringify(structuredPayload),
       });
-      if (!resp.ok) return null;
+
+      // Safe plain-text fallback if a model rejects json_object or reasoning_effort (HTTP 400)
+      if (resp.status === 400) {
+        resp = await fetchWithTimeout(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(basePayload),
+        });
+      }
+
+      if (!resp.ok) {
+        console.warn(`[AI] ${cfg.provider} HTTP ${resp.status} — falling back to built-in offline engine.`);
+        return null;
+      }
+
       const data = await resp.json();
-      rawText = data.choices?.[0]?.message?.content || '';
-    } else if (provider === 'gemini') {
-      const model = process.env.AI_MODEL || 'gemini-2.0-flash';
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
+      rawText = data?.choices?.[0]?.message?.content || '';
+      tokensUsed = Number(
+        data?.usage?.total_tokens ??
+          ((data?.usage?.prompt_tokens || 0) + (data?.usage?.completion_tokens || 0))
+      );
+    } else if (cfg.provider === 'gemini') {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
+
+      const structuredBody = {
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: 'user', parts: [{ text: question }] }],
+        generationConfig: {
+          temperature: 0,
+          maxOutputTokens: 320,
+          responseMimeType: 'application/json',
+        },
+      };
+
+      let resp = await fetchWithTimeout(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(structuredBody),
+      });
+
+      // Safe plain-text fallback if model rejects responseMimeType
+      if (resp.status === 400) {
+        resp = await fetchWithTimeout(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\nQuestion: ${question}` }] }],
-            generationConfig: { temperature: 0 },
+            generationConfig: { temperature: 0, maxOutputTokens: 320 },
           }),
-        }
-      );
-      if (!resp.ok) return null;
+        });
+      }
+
+      if (!resp.ok) {
+        console.warn(`[AI] gemini HTTP ${resp.status} — falling back to built-in offline engine.`);
+        return null;
+      }
+
       const data = await resp.json();
-      rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      tokensUsed = Number(data?.usageMetadata?.totalTokenCount || 0);
     } else {
       return null;
     }
 
-    const cleaned = rawText
-      .replace(/```sql/gi, '')
-      .replace(/```/g, '')
-      .trim();
-    if (!cleaned || cleaned.toUpperCase() === 'UNSUPPORTED') return null;
-    return cleaned;
-  } catch (_) {
+    sessionTokensUsed += tokensUsed;
+    sessionGroqCalls += 1;
+
+    const decision = parseStructuredLlmResponse(rawText);
+    if (!decision) return null;
+
+    return { decision, tokensUsed };
+  } catch (err) {
+    const reason = err && err.name === 'AbortError' ? 'timeout (10s)' : (err && err.message) || 'network error';
+    console.warn(`[AI] External LLM call unavailable (${reason}) — falling back to built-in offline engine.`);
     return null;
   }
+}
+
+async function executeLiveLlmFlow({ question, roleName, tl, cfg, preferLive, userId }) {
+  if (!cfg.liveAiConfigured) return null;
+
+  const normalizedQuestion = question.toLowerCase().replace(/\s+/g, ' ').trim();
+  const cacheKey = `${roleName}::${normalizedQuestion}::${preferLive ? 'live' : 'smart'}`;
+
+  let decision = getCachedAiDecision(cacheKey, cfg);
+  let fromCache = Boolean(decision);
+  let tokensUsed = 0;
+
+  if (!decision) {
+    const llmOut = await callExternalLLM({ question, roleName, tl, cfg });
+    if (!llmOut || !llmOut.decision) return null;
+    decision = llmOut.decision;
+    tokensUsed = llmOut.tokensUsed || 0;
+  }
+
+  if (decision.type === 'refused') {
+    if (!fromCache) setCachedAiDecision(cacheKey, cfg, decision);
+    const logEntry = await insertQueryLog({
+      userId,
+      questionText: question,
+      generatedSql: null,
+      wasExecuted: false,
+      resultRowCount: null,
+    });
+    return {
+      queryId: logEntry.QueryID,
+      blocked: true,
+      executed: false,
+      wasExecuted: false,
+      responseType: 'blocked',
+      answer: decision.answer,
+      summary: decision.answer,
+      navigationActions: [],
+      sql: null,
+      generatedSql: null,
+      columns: [],
+      rows: [],
+      rowCount: 0,
+      linkTarget: { type: null, idField: null },
+      ...buildAiMeta({ engine: cfg.provider, model: cfg.model, tokensUsed, cached: fromCache, cfg }),
+    };
+  }
+
+  if (decision.type === 'answer') {
+    if (!fromCache) setCachedAiDecision(cacheKey, cfg, decision);
+    const guideTag = `-- AI_GUIDE: ${cfg.provider}`;
+    const logEntry = await insertQueryLog({
+      userId,
+      questionText: question,
+      generatedSql: guideTag,
+      wasExecuted: true,
+      resultRowCount: 0,
+    });
+    return {
+      queryId: logEntry.QueryID,
+      blocked: false,
+      executed: true,
+      wasExecuted: true,
+      responseType: 'navigation',
+      answer: decision.answer,
+      summary: decision.answer,
+      navigationActions: screensToNavActions(roleName, decision.screens),
+      sql: null,
+      generatedSql: guideTag,
+      columns: [],
+      rows: [],
+      rowCount: 0,
+      linkTarget: { type: null, idField: null },
+      ...buildAiMeta({ engine: cfg.provider, model: cfg.model, tokensUsed, cached: fromCache, cfg }),
+    };
+  }
+
+  if (decision.type === 'sql') {
+    // Strict SQL Guardrail (REQ095/REQ096) BEFORE executing under kilobill_ai_readonly
+    const validation = validateReadOnlySql(decision.sql, roleName);
+    if (!validation.valid) {
+      console.warn(`[AI] External LLM SQL failed validation (${validation.reason}) — falling back to built-in offline engine.`);
+      return null;
+    }
+
+    let rows;
+    try {
+      rows = await db.executeAIReadOnly(validation.sql);
+    } catch (sqlErr) {
+      console.warn(`[AI] External LLM SQL execution error (${sqlErr.message}) — falling back to built-in offline engine.`);
+      return null;
+    }
+
+    if (!fromCache) {
+      setCachedAiDecision(cacheKey, cfg, {
+        type: 'sql',
+        sql: validation.sql,
+        summary: decision.summary,
+        screens: decision.screens,
+      });
+    }
+
+    const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+    const linkTarget = columns.length > 0 ? inferLinkTargetFromColumns(columns) : { type: null, idField: null };
+    const navActions = screensToNavActions(roleName, decision.screens);
+
+    const logEntry = await insertQueryLog({
+      userId,
+      questionText: question,
+      generatedSql: validation.sql,
+      wasExecuted: true,
+      resultRowCount: rows.length,
+    });
+
+    const baseSummary = decision.summary
+      ? decision.summary.replace(/\.\s*$/, '')
+      : '';
+    const summary = baseSummary
+      ? rows.length === 0
+        ? `${baseSummary}. No matching records found.`
+        : `${baseSummary} (${rows.length} record${rows.length === 1 ? '' : 's'}).`
+      : rows.length === 0
+      ? 'Query executed cleanly and returned 0 matching records.'
+      : `Query executed cleanly under kilobill_ai_readonly and returned ${rows.length} record(s).`;
+
+    return {
+      queryId: logEntry.QueryID,
+      blocked: false,
+      executed: true,
+      wasExecuted: true,
+      responseType: 'data',
+      answer: summary,
+      summary,
+      navigationActions: navActions,
+      sql: validation.sql,
+      generatedSql: validation.sql,
+      columns,
+      rows,
+      rowCount: rows.length,
+      linkTarget,
+      ...buildAiMeta({ engine: cfg.provider, model: cfg.model, tokensUsed, cached: fromCache, cfg }),
+    };
+  }
+
+  return null;
 }
 
 function inferLinkTargetFromColumns(columns) {
@@ -2069,6 +2567,76 @@ async function insertQueryLog({ userId, questionText, generatedSql, wasExecuted,
   return res.recordset[0] || {};
 }
 
+async function executeOfflineDataIntent({ intent, question, roleName, userId, cfg }) {
+  const validation = validateReadOnlySql(intent.sql, roleName);
+  if (!validation.valid) {
+    const logEntry = await insertQueryLog({
+      userId,
+      questionText: question,
+      generatedSql: intent.sql,
+      wasExecuted: false,
+      resultRowCount: null,
+    });
+    const msg = `Query blocked by SQL security validator: ${validation.reason}`;
+    return {
+      queryId: logEntry.QueryID,
+      blocked: true,
+      executed: false,
+      wasExecuted: false,
+      responseType: 'blocked',
+      answer: msg,
+      summary: msg,
+      navigationActions: [],
+      sql: null,
+      generatedSql: null,
+      columns: [],
+      rows: [],
+      rowCount: 0,
+      linkTarget: { type: null, idField: null },
+      ...buildAiMeta({ engine: 'offline', cfg }),
+    };
+  }
+
+  const rows = await db.executeAIReadOnly(validation.sql);
+  const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+  let linkTarget = intent.linkTarget || { type: null, idField: null };
+  if (!linkTarget.type && columns.length > 0) {
+    linkTarget = inferLinkTargetFromColumns(columns);
+  }
+
+  const logEntry = await insertQueryLog({
+    userId,
+    questionText: question,
+    generatedSql: validation.sql,
+    wasExecuted: true,
+    resultRowCount: rows.length,
+  });
+
+  const summary = intent.summarize
+    ? intent.summarize(rows)
+    : rows.length === 0
+    ? 'Query executed cleanly and returned 0 matching records.'
+    : `Query executed cleanly under kilobill_ai_readonly and returned ${rows.length} record(s).`;
+
+  return {
+    queryId: logEntry.QueryID,
+    blocked: false,
+    executed: true,
+    wasExecuted: true,
+    responseType: 'data',
+    answer: summary,
+    summary,
+    navigationActions: intent.navigationActions || [],
+    sql: validation.sql,
+    generatedSql: validation.sql,
+    columns,
+    rows,
+    rowCount: rows.length,
+    linkTarget,
+    ...buildAiMeta({ engine: 'offline', cfg }),
+  };
+}
+
 // ============================================================================
 // ROUTES
 // ============================================================================
@@ -2076,12 +2644,18 @@ async function insertQueryLog({ userId, questionText, generatedSql, wasExecuted,
 // GET /api/ai/starters
 router.get('/starters', requireAuth, (req, res) => {
   const role = req.user.roleName;
+  const cfg = getLiveAiConfig();
   return res.json({
     role,
     allowedViews: ROLE_ALLOWED_VIEWS[role] || [],
     allowedScreens: ROLE_ALLOWED_SCREENS[role] || [],
     starters: ROLE_STARTERS[role] || [],
-    mode: process.env.AI_API_KEY && process.env.AI_PROVIDER ? 'hybrid-llm' : 'offline-bilingual',
+    mode: cfg.liveAiConfigured ? 'hybrid-llm' : 'offline-bilingual',
+    provider: cfg.liveAiConfigured ? cfg.provider : null,
+    model: cfg.liveAiConfigured ? cfg.model : null,
+    liveAiConfigured: cfg.liveAiConfigured,
+    sessionTokensUsed,
+    sessionGroqCalls,
   });
 });
 
@@ -2124,12 +2698,15 @@ router.post('/query', requireAuth, async (req, res, next) => {
     const question = String(req.body?.question || '').trim();
     const roleName = req.user.roleName;
     const tl = isTaglish(question);
+    const rawMode = String(req.body?.mode || 'smart').trim().toLowerCase();
+    const requestMode = ['smart', 'live', 'offline'].includes(rawMode) ? rawMode : 'smart';
+    const cfg = getLiveAiConfig();
 
     if (!question) {
       return res.status(400).json({ error: 'Please enter a question in English, Filipino, or Taglish.' });
     }
 
-    // Step 1: Immediate prompt-level SQL injection / write-attempt block
+    // Step 1: Immediate prompt-level SQL injection / write-attempt block (ALWAYS local, 0 tokens)
     if (MALICIOUS_QUESTION_REGEX.test(question)) {
       const logEntry = await insertQueryLog({
         userId: req.user.userId,
@@ -2157,10 +2734,11 @@ router.post('/query', requireAuth, async (req, res, next) => {
         rows: [],
         rowCount: 0,
         linkTarget: { type: null, idField: null },
+        ...buildAiMeta({ engine: 'offline', cfg }),
       });
     }
 
-    // Step 2: Direct Reference Number Lookup (INV-, ORD-, DR-, SI-POS-, B-) before generic navigation
+    // Step 2: Exact Reference Number Lookup (INV-, ORD-, DR-, SI-POS-, B-) — ALWAYS local at 0 tokens
     const refIntent = resolveReferenceLookup(question, roleName, tl);
     if (refIntent && refIntent.refused) {
       const logEntry = await insertQueryLog({
@@ -2185,47 +2763,67 @@ router.post('/query', requireAuth, async (req, res, next) => {
         rows: [],
         rowCount: 0,
         linkTarget: { type: null, idField: null },
+        ...buildAiMeta({ engine: 'offline', cfg }),
       });
     }
+    if (refIntent && refIntent.sql) {
+      const payload = await executeOfflineDataIntent({
+        intent: refIntent,
+        question,
+        roleName,
+        userId: req.user.userId,
+        cfg,
+      });
+      return res.json(payload);
+    }
 
-    // Step 3: Role-Aware Navigation & How-To Assistant (English / Filipino / Taglish)
-    if (!refIntent) {
-      const navResult = resolveNavigationIntent(question, roleName);
-      if (navResult) {
-        const navTag = `-- NAVIGATION_GUIDE: ${navResult.topic}`;
-        const logEntry = await insertQueryLog({
-          userId: req.user.userId,
-          questionText: question,
-          generatedSql: navTag,
-          wasExecuted: true,
-          resultRowCount: 0,
-        });
-        return res.json({
-          queryId: logEntry.QueryID,
-          blocked: false,
-          executed: true,
-          wasExecuted: true,
-          responseType: 'navigation',
-          answer: navResult.answer,
-          summary: navResult.answer,
-          navigationActions: navResult.navigationActions || [],
-          sql: null,
-          generatedSql: navTag,
-          columns: [],
-          rows: [],
-          rowCount: 0,
-          linkTarget: { type: null, idField: null },
-        });
+    // Step 3: Live Demo Mode — call live LLM directly (with automatic silent fallback to offline engine)
+    if (requestMode === 'live' && cfg.liveAiConfigured) {
+      const livePayload = await executeLiveLlmFlow({
+        question,
+        roleName,
+        tl,
+        cfg,
+        preferLive: true,
+        userId: req.user.userId,
+      });
+      if (livePayload) {
+        return res.json(livePayload);
       }
     }
 
-    // Step 4: Smart Dynamic Entity Lookup & Built-In Bilingual Data Intents
-    let candidateSql = null;
-    let linkTarget = { type: null, idField: null };
-    let summarizeFn = null;
-    let dataNavActions = [];
+    // Step 4: Role-Aware Navigation & How-To Assistant (English / Filipino / Taglish — 0 tokens)
+    const navResult = resolveNavigationIntent(question, roleName);
+    if (navResult) {
+      const navTag = `-- NAVIGATION_GUIDE: ${navResult.topic}`;
+      const logEntry = await insertQueryLog({
+        userId: req.user.userId,
+        questionText: question,
+        generatedSql: navTag,
+        wasExecuted: true,
+        resultRowCount: 0,
+      });
+      return res.json({
+        queryId: logEntry.QueryID,
+        blocked: false,
+        executed: true,
+        wasExecuted: true,
+        responseType: 'navigation',
+        answer: navResult.answer,
+        summary: navResult.answer,
+        navigationActions: navResult.navigationActions || [],
+        sql: null,
+        generatedSql: navTag,
+        columns: [],
+        rows: [],
+        rowCount: 0,
+        linkTarget: { type: null, idField: null },
+        ...buildAiMeta({ engine: 'offline', cfg }),
+      });
+    }
 
-    const intent = refIntent || resolveBuiltInDataIntent(question, roleName);
+    // Step 5: Built-In Bilingual Data Intents (0 tokens)
+    const intent = resolveBuiltInDataIntent(question, roleName);
     if (intent && intent.refused) {
       const logEntry = await insertQueryLog({
         userId: req.user.userId,
@@ -2249,120 +2847,67 @@ router.post('/query', requireAuth, async (req, res, next) => {
         rows: [],
         rowCount: 0,
         linkTarget: { type: null, idField: null },
+        ...buildAiMeta({ engine: 'offline', cfg }),
       });
     }
 
     if (intent && intent.sql) {
-      candidateSql = intent.sql;
-      linkTarget = intent.linkTarget || { type: null, idField: null };
-      summarizeFn = intent.summarize;
-      dataNavActions = intent.navigationActions || [];
-    } else {
-      const llmSql = await generateSqlViaExternalLLM(question, roleName);
-      if (llmSql) {
-        candidateSql = llmSql;
+      const payload = await executeOfflineDataIntent({
+        intent,
+        question,
+        roleName,
+        userId: req.user.userId,
+        cfg,
+      });
+      return res.json(payload);
+    }
+
+    // Step 6: Smart Mode — route unmatched / free-form / complex questions to live LLM (Groq/OpenAI/Gemini)
+    if (requestMode === 'smart' && cfg.liveAiConfigured) {
+      const livePayload = await executeLiveLlmFlow({
+        question,
+        roleName,
+        tl,
+        cfg,
+        preferLive: false,
+        userId: req.user.userId,
+      });
+      if (livePayload) {
+        return res.json(livePayload);
       }
     }
 
-    // Step 5: Zero Dead-End Role-Scoped Guidance Fallback (with clickable navigationActions!)
-    if (!candidateSql) {
-      const guidanceTag = `-- NAVIGATION_GUIDE: role_guidance`;
-      const starters = (ROLE_STARTERS[roleName] || []).slice(0, 3);
-      const guidanceText = tl
-        ? `Narito ang mga pwedeng kong maitulong sa iyo bilang ${roleName}. Maaari kang magtanong ng step-by-step guide (hal. "Paano...", "Saan...") o live data lookup tulad ng:\n• ${starters.join('\n• ')}\n\nO pumunta nang direkta sa mga screen mo gamit ang mga button sa ibaba:`
-        : `Here is how I can help you as ${roleName}. You can ask step-by-step how-to questions ("How to...", "Where is...") or live data lookups such as:\n• ${starters.join('\n• ')}\n\nOr jump straight to your main workspaces below:`;
-
-      const logEntry = await insertQueryLog({
-        userId: req.user.userId,
-        questionText: question,
-        generatedSql: guidanceTag,
-        wasExecuted: true,
-        resultRowCount: 0,
-      });
-
-      return res.json({
-        queryId: logEntry.QueryID,
-        blocked: false,
-        executed: true,
-        wasExecuted: true,
-        responseType: 'navigation',
-        answer: guidanceText,
-        summary: guidanceText,
-        navigationActions: getDefaultNavActionsForRole(roleName),
-        sql: null,
-        generatedSql: guidanceTag,
-        columns: [],
-        rows: [],
-        rowCount: 0,
-        linkTarget: { type: null, idField: null },
-      });
-    }
-
-    // Step 6: Strict SQL Validator before execution
-    const validation = validateReadOnlySql(candidateSql, roleName);
-    if (!validation.valid) {
-      const logEntry = await insertQueryLog({
-        userId: req.user.userId,
-        questionText: question,
-        generatedSql: candidateSql,
-        wasExecuted: false,
-        resultRowCount: null,
-      });
-      const msg = `Query blocked by SQL security validator: ${validation.reason}`;
-      return res.json({
-        queryId: logEntry.QueryID,
-        blocked: true,
-        executed: false,
-        wasExecuted: false,
-        responseType: 'blocked',
-        answer: msg,
-        summary: msg,
-        navigationActions: [],
-        sql: null,
-        generatedSql: null,
-        columns: [],
-        rows: [],
-        rowCount: 0,
-        linkTarget: { type: null, idField: null },
-      });
-    }
-
-    // Step 7: Execute strictly under kilobill_ai_readonly permissions
-    const rows = await db.executeAIReadOnly(validation.sql);
-    const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
-    if (!linkTarget.type && columns.length > 0) {
-      linkTarget = inferLinkTargetFromColumns(columns);
-    }
+    // Step 7: Zero Dead-End Role-Scoped Guidance Fallback (with clickable navigationActions!)
+    const guidanceTag = `-- NAVIGATION_GUIDE: role_guidance`;
+    const starters = (ROLE_STARTERS[roleName] || []).slice(0, 3);
+    const guidanceText = tl
+      ? `Narito ang mga pwedeng kong maitulong sa iyo bilang ${roleName}. Maaari kang magtanong ng step-by-step guide (hal. "Paano...", "Saan...") o live data lookup tulad ng:\n• ${starters.join('\n• ')}\n\nO pumunta nang direkta sa mga screen mo gamit ang mga button sa ibaba:`
+      : `Here is how I can help you as ${roleName}. You can ask step-by-step how-to questions ("How to...", "Where is...") or live data lookups such as:\n• ${starters.join('\n• ')}\n\nOr jump straight to your main workspaces below:`;
 
     const logEntry = await insertQueryLog({
       userId: req.user.userId,
       questionText: question,
-      generatedSql: validation.sql,
+      generatedSql: guidanceTag,
       wasExecuted: true,
-      resultRowCount: rows.length,
+      resultRowCount: 0,
     });
-
-    const summary = summarizeFn
-      ? summarizeFn(rows)
-      : rows.length === 0
-      ? 'Query executed cleanly and returned 0 matching records.'
-      : `Query executed cleanly under kilobill_ai_readonly and returned ${rows.length} record(s).`;
 
     return res.json({
       queryId: logEntry.QueryID,
       blocked: false,
       executed: true,
       wasExecuted: true,
-      responseType: 'data',
-      answer: summary,
-      summary,
-      navigationActions: dataNavActions,
-      sql: validation.sql,
-      generatedSql: validation.sql,
-      columns,
-      rows,
-      rowCount: rows.length,
-      linkTarget,
+      responseType: 'navigation',
+      answer: guidanceText,
+      summary: guidanceText,
+      navigationActions: getDefaultNavActionsForRole(roleName),
+      sql: null,
+      generatedSql: guidanceTag,
+      columns: [],
+      rows: [],
+      rowCount: 0,
+      linkTarget: { type: null, idField: null },
+      ...buildAiMeta({ engine: 'offline', cfg }),
     });
   } catch (err) {
     return next(err);

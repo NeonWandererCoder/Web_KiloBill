@@ -38,6 +38,765 @@
     }, 1250);
   }
 
+  /* ==========================================================================
+     SHARED MAYER STEEL DAILY STOCK REPORT MODULE
+     Used in Inventory -> Daily Stock Report (Warehouse & Admin)
+     AND Reports -> Daily Stock Report (Admin / Management)
+     ========================================================================== */
+  const PRINTER_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>';
+  const DOWNLOAD_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>';
+
+  function dsrIsoDaysAgo(days) {
+    const d = new Date(Date.now() - days * 86400000);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function dsrFirstOfMonthIso() {
+    const kb = KB();
+    const today = kb.todayISO();
+    return `${today.slice(0, 8)}01`;
+  }
+
+  function dsrFormatUpperLongDate(iso) {
+    if (!iso) return '';
+    const m = String(iso).trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(iso);
+    if (isNaN(d.getTime())) return String(iso).toUpperCase();
+    return d.toLocaleDateString('en-US', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric'
+    }).toUpperCase();
+  }
+
+  function dsrBuildSpecLine(row) {
+    const parts = [];
+    if (row.NominalSize && String(row.NominalSize).trim()) parts.push(String(row.NominalSize).trim());
+    if (row.ScheduleGauge && String(row.ScheduleGauge).trim()) parts.push(String(row.ScheduleGauge).trim());
+    if (row.LengthM !== null && row.LengthM !== undefined && Number(row.LengthM) > 0) {
+      parts.push(`${Number(row.LengthM).toFixed(2)}m`);
+    }
+    return parts.length ? parts.join(' · ') : formatSpecs(row);
+  }
+
+  function dsrFmtCellNum(val, billingUnit) {
+    const kb = KB();
+    return kb.fmtQtyPlain(Number(val || 0), billingUnit);
+  }
+
+  function dsrFmtCsvNum(val, billingUnit) {
+    const n = Number(val || 0);
+    if (KB().isPieceUnit(billingUnit)) {
+      return Math.abs(n - Math.round(n)) < 0.0005 ? String(Math.round(n)) : n.toFixed(3);
+    }
+    return n.toFixed(3);
+  }
+
+  function dsrUnitLabel(billingUnit) {
+    return KB().isPieceUnit(billingUnit) ? 'pcs' : 'kg';
+  }
+
+  function dsrBuildPrintHtml(data, opts) {
+    const kb = KB();
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    const totals = data.totals || {};
+    const pieceTot = totals.piece || { count: 0, beginning: 0, production: 0, returnIn: 0, outgoing: 0, ending: 0 };
+    const kgTot = totals.kg || { count: 0, beginning: 0, production: 0, returnIn: 0, outgoing: 0, ending: 0 };
+    const unitFilter = (opts && opts.unit) || data.unit || 'all';
+    const searchQ = (opts && opts.q) || data.query || '';
+
+    const reportDateUpper = dsrFormatUpperLongDate(data.toDate);
+    const sameDay = data.fromDate === data.toDate;
+    const periodLine = sameDay
+      ? reportDateUpper
+      : `${reportDateUpper}`;
+    const periodSub = sameDay
+      ? ''
+      : `PERIOD COVERED: ${dsrFormatUpperLongDate(data.fromDate)} TO ${dsrFormatUpperLongDate(data.toDate)}`;
+
+    const scopeParts = [];
+    if (unitFilter === 'Piece') scopeParts.push('Finished Pipes (Pieces)');
+    else if (unitFilter === 'Kg') scopeParts.push('Scrap & Bulk Steel (Kg)');
+    if (searchQ) scopeParts.push(`Filter: "${searchQ}"`);
+
+    const user = kb.getUser() || {};
+    const preparedName = data.preparedBy || user.fullName || 'Warehouse Staff';
+    const preparedRole = data.preparedByRole || user.roleName || 'Warehouse Staff';
+
+    const showPieceTotal = unitFilter === 'Piece' || (unitFilter === 'all' && pieceTot.count > 0);
+    const showKgTotal = unitFilter === 'Kg' || (unitFilter === 'all' && kgTot.count > 0);
+
+    const fmtPrintVal = (val, unit, dashIfZero) => {
+      const n = Number(val || 0);
+      if (dashIfZero && Math.abs(n) < 0.0005) return '<span style="color:#94A3B8;">—</span>';
+      return `${dsrFmtCellNum(n, unit)} <span style="font-size:9px;color:#475569;">${dsrUnitLabel(unit)}</span>`;
+    };
+
+    const bodyRowsHtml = rows.length
+      ? rows.map((r) => {
+          const specText = dsrBuildSpecLine(r);
+          const u = r.BillingUnit;
+          const adjNote = Number(r.OutgoingAdjust || 0) > 0
+            ? `<div style="font-size:8.5px;color:#64748B;">(incl. ${dsrFmtCellNum(r.OutgoingAdjust, u)} adj.)</div>`
+            : '';
+          return `
+            <tr>
+              <td>
+                <div style="font-weight:700;color:#0F172A;">${kb.esc(r.ItemCode)} &mdash; ${kb.esc(r.ItemName)}</div>
+                <div style="font-size:9.5px;color:#475569;">${kb.esc(specText)} &middot; ${kb.esc(r.CategoryName || '')}</div>
+              </td>
+              <td class="dsr-p-num">${fmtPrintVal(r.BeginningBalance, u, false)}</td>
+              <td class="dsr-p-num">${fmtPrintVal(r.IncomingProduction, u, true)}</td>
+              <td class="dsr-p-num">${fmtPrintVal(r.IncomingReturn, u, true)}</td>
+              <td class="dsr-p-num">${fmtPrintVal(r.OutgoingDelivery, u, true)}${adjNote}</td>
+              <td class="dsr-p-num" style="font-weight:700;color:#1B365D;">${fmtPrintVal(r.EndingBalance, u, false)}</td>
+            </tr>
+          `;
+        }).join('')
+      : `<tr><td colspan="6" style="text-align:center;padding:18px;color:#64748B;">No active steel items found for the selected filter.</td></tr>`;
+
+    const buildTotalRow = (label, t, unit) => `
+      <tr class="dsr-p-total-row">
+        <td style="font-weight:800;text-transform:uppercase;letter-spacing:0.03em;">${kb.esc(label)} <span style="font-weight:500;color:#475569;font-size:9.5px;">(${t.count} SKU${t.count === 1 ? '' : 's'})</span></td>
+        <td class="dsr-p-num"><strong>${dsrFmtCellNum(t.beginning, unit)} ${dsrUnitLabel(unit)}</strong></td>
+        <td class="dsr-p-num"><strong>${dsrFmtCellNum(t.production, unit)} ${dsrUnitLabel(unit)}</strong></td>
+        <td class="dsr-p-num"><strong>${dsrFmtCellNum(t.returnIn, unit)} ${dsrUnitLabel(unit)}</strong></td>
+        <td class="dsr-p-num"><strong>${dsrFmtCellNum(t.outgoing, unit)} ${dsrUnitLabel(unit)}</strong></td>
+        <td class="dsr-p-num" style="color:#1B365D;"><strong>${dsrFmtCellNum(t.ending, unit)} ${dsrUnitLabel(unit)}</strong></td>
+      </tr>
+    `;
+
+    return `
+      <div class="print-doc dsr-print-root">
+        <style>
+          .dsr-print-root { font-family: "Segoe UI", Arial, sans-serif; color: #0F172A; }
+          .dsr-p-masthead { text-align: center; border-bottom: 2.5px solid #1B365D; padding-bottom: 10px; margin-bottom: 12px; }
+          .dsr-p-company { font-size: 19px; font-weight: 800; color: #1B365D; letter-spacing: 0.05em; }
+          .dsr-p-addr { font-size: 11px; color: #334155; margin-top: 2px; }
+          .dsr-p-title { font-size: 14.5px; font-weight: 800; color: #0F172A; letter-spacing: 0.09em; margin-top: 8px; text-transform: uppercase; }
+          .dsr-p-date { font-size: 12px; font-weight: 700; color: #C86D1F; letter-spacing: 0.04em; margin-top: 3px; }
+          .dsr-p-sub { font-size: 10px; color: #475569; margin-top: 2px; font-weight: 600; }
+          .dsr-p-table { width: 100%; border-collapse: collapse; font-size: 10.5px; margin-top: 6px; }
+          .dsr-p-table th {
+            background: #1B365D !important;
+            color: #FFFFFF !important;
+            border: 1px solid #1B365D;
+            padding: 6px 7px;
+            font-size: 9.5px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+            text-align: center;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          .dsr-p-table th.dsr-p-subhdr {
+            background: #274978 !important;
+            font-size: 9px;
+          }
+          .dsr-p-table td {
+            border: 1px solid #94A3B8;
+            padding: 5.5px 7px;
+            vertical-align: middle;
+            line-height: 1.3;
+          }
+          .dsr-p-table tbody tr:nth-child(even) { background: #F8FAFC; }
+          .dsr-p-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+          .dsr-p-total-row td {
+            background: #EEF3F9 !important;
+            border-top: 2px solid #1B365D !important;
+            border-bottom: 1.5px solid #1B365D !important;
+            padding: 7px 7px;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          .dsr-p-sigs {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-end;
+            gap: 40px;
+            margin-top: 28px;
+            page-break-inside: avoid;
+          }
+          .dsr-p-sig-col { width: 250px; font-size: 11px; }
+          .dsr-p-sig-label { font-weight: 600; color: #334155; margin-bottom: 30px; }
+          .dsr-p-sig-line { border-top: 1px solid #0F172A; padding-top: 5px; font-weight: 700; color: #0F172A; }
+          .dsr-p-sig-role { font-size: 10px; color: #475569; margin-top: 1px; }
+          .dsr-p-foot {
+            margin-top: 14px;
+            padding-top: 6px;
+            border-top: 1px dashed #CBD5E1;
+            display: flex;
+            justify-content: space-between;
+            font-size: 9px;
+            color: #64748B;
+          }
+        </style>
+
+        <div class="dsr-p-masthead">
+          <div class="dsr-p-company">MAYER STEEL PIPE CORP.</div>
+          <div class="dsr-p-addr">333 T. Santiago St., Bo. Lingunan, Valenzuela City</div>
+          <div class="dsr-p-title">DAILY STOCK REPORT</div>
+          <div class="dsr-p-date">${kb.esc(periodLine)}</div>
+          ${periodSub ? `<div class="dsr-p-sub">${kb.esc(periodSub)}</div>` : ''}
+          ${scopeParts.length ? `<div class="dsr-p-sub">${kb.esc(scopeParts.join(' · '))}</div>` : ''}
+        </div>
+
+        <table class="dsr-p-table">
+          <thead>
+            <tr>
+              <th rowspan="2" style="text-align:left;width:38%;">ITEM / DESCRIPTION</th>
+              <th rowspan="2" style="width:13%;">BEGINNING BALANCE<br /><span style="font-weight:500;font-size:8.5px;opacity:0.9;">(${kb.esc(kb.fmtDate(data.fromDate))})</span></th>
+              <th colspan="2" style="width:22%;">INCOMING</th>
+              <th colspan="1" style="width:13%;">OUTGOING</th>
+              <th rowspan="2" style="width:14%;">ENDING BALANCE<br /><span style="font-weight:500;font-size:8.5px;opacity:0.9;">(${kb.esc(kb.fmtDate(data.toDate))})</span></th>
+            </tr>
+            <tr>
+              <th class="dsr-p-subhdr">PRODUCTION</th>
+              <th class="dsr-p-subhdr">RETURN</th>
+              <th class="dsr-p-subhdr">DELIVERY</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${bodyRowsHtml}
+          </tbody>
+          ${rows.length ? `
+            <tfoot>
+              ${showPieceTotal ? buildTotalRow('TOTAL (PIECES)', pieceTot, 'Piece') : ''}
+              ${showKgTotal ? buildTotalRow('TOTAL (SCRAP KG)', kgTot, 'Kg') : ''}
+            </tfoot>
+          ` : ''}
+        </table>
+
+        <div class="dsr-p-sigs">
+          <div class="dsr-p-sig-col">
+            <div class="dsr-p-sig-label">Prepared by:</div>
+            <div class="dsr-p-sig-line">${kb.esc(preparedName)} (${kb.esc(preparedRole)})</div>
+            <div class="dsr-p-sig-role">Signature over Printed Name</div>
+          </div>
+          <div class="dsr-p-sig-col">
+            <div class="dsr-p-sig-label">Checked / Noted by:</div>
+            <div class="dsr-p-sig-line">&nbsp;</div>
+            <div class="dsr-p-sig-role">Warehouse Supervisor / Operations Manager</div>
+          </div>
+        </div>
+
+        <div class="dsr-p-foot">
+          <span>Formula: Ending Balance = Beginning Balance + Production + Return &minus; Delivery</span>
+          <span>Generated via KiloBill &middot; ${kb.esc(kb.fmtDateTime(new Date().toISOString()))}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function mountDailyStockReport(targetEl, options) {
+    const kb = KB();
+    const opts = options && typeof options === 'object' ? options : {};
+    const st = opts.state || {
+      from: dsrFirstOfMonthIso(),
+      to: kb.todayISO(),
+      preset: 'mtd',
+      unit: 'all',
+      q: '',
+      data: null
+    };
+    if (!st.from) st.from = dsrFirstOfMonthIso();
+    if (!st.to) st.to = kb.todayISO();
+    if (!st.unit) st.unit = 'all';
+    if (st.q === undefined || st.q === null) st.q = '';
+
+    targetEl.innerHTML = `
+      <div class="dsr-module">
+        <style>
+          .dsr-table thead th {
+            position: static;
+            border: 1px solid var(--border-strong);
+            padding: 9px 12px;
+            vertical-align: middle;
+          }
+          .dsr-table thead tr.dsr-hdr-top th {
+            background: #1B365D;
+            color: #FFFFFF;
+            border-color: #2A4B7C;
+            font-size: 11px;
+            letter-spacing: 0.045em;
+          }
+          .dsr-table thead tr.dsr-hdr-sub th {
+            background: #EAF0F7;
+            color: #1B365D;
+            font-size: 10.5px;
+            padding: 7px 12px;
+          }
+          .dsr-table thead th .dsr-th-date {
+            display: block;
+            font-size: 10px;
+            font-weight: 500;
+            opacity: 0.85;
+            margin-top: 2px;
+            text-transform: none;
+            letter-spacing: 0;
+          }
+          .dsr-table tbody td {
+            border-right: 1px solid #EEF2F7;
+          }
+          .dsr-table tbody td:last-child {
+            border-right: none;
+          }
+          .dsr-table tfoot tr.dsr-total-piece td {
+            background: #EDF3FA;
+            border-top: 2px solid #1B365D;
+            color: #1B365D;
+          }
+          .dsr-table tfoot tr.dsr-total-kg td {
+            background: #FDF4EB;
+            border-top: 1.5px solid #C86D1F;
+            color: #9A4D0D;
+          }
+          .dsr-unit-tag {
+            font-size: 11px;
+            font-weight: 500;
+            color: var(--muted);
+            margin-left: 2px;
+          }
+          .dsr-card-footer {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            padding: 12px 18px;
+            background: #F8FAFC;
+            border-top: 1px solid var(--border);
+            font-size: 12px;
+            color: var(--text-secondary);
+          }
+        </style>
+
+        <div class="card">
+          <div class="card-body" style="padding:14px 18px;">
+            <div class="toolbar" style="margin-bottom:10px;">
+              <div class="toolbar-group">
+                <label class="form-label" for="dsr-from" style="margin:0;">From:</label>
+                <input type="date" id="dsr-from" class="form-control" style="width:auto;" value="${kb.esc(st.from)}" />
+                <label class="form-label" for="dsr-to" style="margin:0;">To:</label>
+                <input type="date" id="dsr-to" class="form-control" style="width:auto;" value="${kb.esc(st.to)}" />
+                <button type="button" class="btn btn-navy btn-sm" id="dsr-apply-btn">Generate</button>
+                <div class="filter-pills" id="dsr-preset-pills">
+                  <button type="button" class="pill-btn ${st.preset === 'today' ? 'active' : ''}" data-preset="today">Today</button>
+                  <button type="button" class="pill-btn ${st.preset === 'mtd' ? 'active' : ''}" data-preset="mtd">Month-to-Date</button>
+                  <button type="button" class="pill-btn ${st.preset === '30d' ? 'active' : ''}" data-preset="30d">Last 30 Days</button>
+                </div>
+              </div>
+              <div class="toolbar-group">
+                <button type="button" class="btn btn-outline btn-sm" id="dsr-csv-btn">${DOWNLOAD_ICON_SVG} Export CSV</button>
+                <button type="button" class="btn btn-primary btn-sm" id="dsr-print-btn">${PRINTER_ICON_SVG} Print Daily Stock Report</button>
+              </div>
+            </div>
+
+            <div class="toolbar" style="margin-bottom:0;padding-top:10px;border-top:1px solid var(--border);">
+              <div class="toolbar-group">
+                <div class="filter-pills" id="dsr-unit-pills">
+                  <button type="button" class="pill-btn ${st.unit === 'all' ? 'active' : ''}" data-unit="all">All</button>
+                  <button type="button" class="pill-btn ${st.unit === 'Piece' ? 'active' : ''}" data-unit="Piece">Finished Pipes (pcs)</button>
+                  <button type="button" class="pill-btn ${st.unit === 'Kg' ? 'active' : ''}" data-unit="Kg">Scrap Steel (kg)</button>
+                </div>
+                <input type="text" id="dsr-search" class="search-input" style="min-width:250px;" value="${kb.esc(st.q)}" placeholder="Search item code, pipe name, size, schedule..." />
+              </div>
+              <div class="text-xs text-muted" id="dsr-scope-label"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="dsr-content">
+          <div class="loading-box"><div class="spinner"></div><span>Computing Daily Stock Report from live movement ledger...</span></div>
+        </div>
+      </div>
+    `;
+
+    const fromInp = targetEl.querySelector('#dsr-from');
+    const toInp = targetEl.querySelector('#dsr-to');
+    const applyBtn = targetEl.querySelector('#dsr-apply-btn');
+    const presetPills = targetEl.querySelector('#dsr-preset-pills');
+    const unitPills = targetEl.querySelector('#dsr-unit-pills');
+    const searchInp = targetEl.querySelector('#dsr-search');
+    const scopeLbl = targetEl.querySelector('#dsr-scope-label');
+    const csvBtn = targetEl.querySelector('#dsr-csv-btn');
+    const printBtn = targetEl.querySelector('#dsr-print-btn');
+    const contentEl = targetEl.querySelector('#dsr-content');
+
+    let reqSeq = 0;
+    let searchTimer = null;
+
+    function syncPresetActive() {
+      presetPills.querySelectorAll('.pill-btn').forEach((b) => {
+        b.classList.toggle('active', b.getAttribute('data-preset') === st.preset);
+      });
+    }
+
+    function syncUnitActive() {
+      unitPills.querySelectorAll('.pill-btn').forEach((b) => {
+        b.classList.toggle('active', b.getAttribute('data-unit') === st.unit);
+      });
+    }
+
+    async function loadReport() {
+      if (st.from && st.to && st.from > st.to) {
+        contentEl.innerHTML = `<div class="alert alert-danger">From Date (${kb.esc(st.from)}) cannot be later than To Date (${kb.esc(st.to)}).</div>`;
+        return;
+      }
+
+      const mySeq = ++reqSeq;
+      contentEl.innerHTML = `<div class="loading-box"><div class="spinner"></div><span>Loading Daily Stock Report (${kb.esc(kb.fmtDate(st.from))} &ndash; ${kb.esc(kb.fmtDate(st.to))})...</span></div>`;
+
+      try {
+        const qs = new URLSearchParams();
+        if (st.from) qs.set('from', st.from);
+        if (st.to) qs.set('to', st.to);
+        if (st.unit && st.unit !== 'all') qs.set('unit', st.unit);
+        if (st.q && st.q.trim()) qs.set('q', st.q.trim());
+
+        const data = await kb.api('GET', `/inventory/daily-stock-report?${qs.toString()}`);
+        if (mySeq !== reqSeq) return;
+        st.data = data;
+        renderReportData(data);
+      } catch (err) {
+        if (mySeq !== reqSeq) return;
+        contentEl.innerHTML = `<div class="alert alert-danger">${kb.esc(err.message)}</div>`;
+        kb.toast(err.message, 'error');
+      }
+    }
+
+    function renderReportData(data) {
+      const rows = Array.isArray(data.rows) ? data.rows : [];
+      const totals = data.totals || {};
+      const pieceTot = totals.piece || { count: 0, beginning: 0, production: 0, returnIn: 0, outgoing: 0, ending: 0, movementCount: 0 };
+      const kgTot = totals.kg || { count: 0, beginning: 0, production: 0, returnIn: 0, outgoing: 0, ending: 0, movementCount: 0 };
+
+      const totalMovements = Number(pieceTot.movementCount || 0) + Number(kgTot.movementCount || 0);
+      const sameDay = data.fromDate === data.toDate;
+      const periodText = sameDay
+        ? kb.fmtDate(data.toDate)
+        : `${kb.fmtDate(data.fromDate)} – ${kb.fmtDate(data.toDate)}`;
+
+      if (scopeLbl) {
+        scopeLbl.textContent = `${rows.length} active SKU${rows.length === 1 ? '' : 's'} · ${periodText}`;
+      }
+
+      const showPieceTotal = st.unit === 'Piece' || (st.unit === 'all' && pieceTot.count > 0);
+      const showKgTotal = st.unit === 'Kg' || (st.unit === 'all' && kgTot.count > 0);
+
+      const fmtValHtml = (val, unit, optsCell) => {
+        const n = Number(val || 0);
+        const o = optsCell || {};
+        if (o.mutedZero && Math.abs(n) < 0.0005) {
+          return '<span class="text-muted">0</span>';
+        }
+        const numStr = dsrFmtCellNum(n, unit);
+        const uLbl = dsrUnitLabel(unit);
+        const colorStyle = o.color ? ` style="color:${o.color};"` : '';
+        const prefix = o.prefix && n > 0 ? o.prefix : '';
+        return `<span class="num ${o.bold ? 'font-bold' : 'font-semibold'}"${colorStyle}>${prefix}${numStr}</span><span class="dsr-unit-tag">${uLbl}</span>`;
+      };
+
+      const renderFooterRow = (label, t, unit, rowCls) => `
+        <tr class="${rowCls}">
+          <td>
+            <strong>${kb.esc(label)}</strong>
+            <span class="text-xs text-muted" style="font-weight:500;margin-left:6px;">(${t.count} SKU${t.count === 1 ? '' : 's'})</span>
+          </td>
+          <td class="text-right num">${dsrFmtCellNum(t.beginning, unit)} <span class="dsr-unit-tag">${dsrUnitLabel(unit)}</span></td>
+          <td class="text-right num" style="color:#0F766E;">${t.production > 0 ? '+' : ''}${dsrFmtCellNum(t.production, unit)} <span class="dsr-unit-tag">${dsrUnitLabel(unit)}</span></td>
+          <td class="text-right num" style="color:#0F766E;">${t.returnIn > 0 ? '+' : ''}${dsrFmtCellNum(t.returnIn, unit)} <span class="dsr-unit-tag">${dsrUnitLabel(unit)}</span></td>
+          <td class="text-right num" style="color:#B91C1C;">${t.outgoing > 0 ? '-' : ''}${dsrFmtCellNum(t.outgoing, unit)} <span class="dsr-unit-tag">${dsrUnitLabel(unit)}</span></td>
+          <td class="text-right num"><strong>${dsrFmtCellNum(t.ending, unit)}</strong> <span class="dsr-unit-tag">${dsrUnitLabel(unit)}</span></td>
+        </tr>
+      `;
+
+      const user = kb.getUser() || {};
+      const preparedBy = data.preparedBy || user.fullName || 'Staff';
+      const preparedByRole = data.preparedByRole || user.roleName || '';
+
+      contentEl.innerHTML = `
+        <div class="kpi-grid">
+          <div class="kpi-card accent-navy">
+            <div class="kpi-label">Items Shown</div>
+            <div class="kpi-value num">${rows.length}</div>
+            <div class="kpi-sub">${pieceTot.count} Finished Pipe${pieceTot.count === 1 ? '' : 's'} &bull; ${kgTot.count} Scrap SKU${kgTot.count === 1 ? '' : 's'}</div>
+          </div>
+          <div class="kpi-card accent-copper">
+            <div class="kpi-label">Total Pipes Ending Stock</div>
+            <div class="kpi-value num">${kb.fmtQty(pieceTot.ending, 'Piece')}</div>
+            <div class="kpi-sub">Beg ${dsrFmtCellNum(pieceTot.beginning, 'Piece')} &middot; +In ${dsrFmtCellNum(pieceTot.production + pieceTot.returnIn, 'Piece')} &middot; -Out ${dsrFmtCellNum(pieceTot.outgoing, 'Piece')} pcs</div>
+          </div>
+          <div class="kpi-card accent-info">
+            <div class="kpi-label">Total Scrap Ending Stock</div>
+            <div class="kpi-value num">${kb.fmtQty(kgTot.ending, 'Kg')}</div>
+            <div class="kpi-sub">Beg ${dsrFmtCellNum(kgTot.beginning, 'Kg')} &middot; +In ${dsrFmtCellNum(kgTot.production + kgTot.returnIn, 'Kg')} &middot; -Out ${dsrFmtCellNum(kgTot.outgoing, 'Kg')} kg</div>
+          </div>
+          <div class="kpi-card accent-success">
+            <div class="kpi-label">Period Movements</div>
+            <div class="kpi-value num">${totalMovements}</div>
+            <div class="kpi-sub">${kb.esc(periodText)}</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">MAYER STEEL PIPE CORP. &mdash; Daily Stock Report</div>
+              <div class="card-subtitle">333 T. Santiago St., Bo. Lingunan, Valenzuela City &bull; Report Date: <strong>${kb.esc(dsrFormatUpperLongDate(data.toDate))}</strong>${sameDay ? '' : ` (Period: ${kb.esc(periodText)})`}</div>
+            </div>
+            <div class="toolbar-group">
+              <span class="badge badge-navy">Prepared by: ${kb.esc(preparedBy)}</span>
+            </div>
+          </div>
+          <div class="card-body no-pad">
+            <div class="table-wrap">
+              <table class="data-table dsr-table">
+                <thead>
+                  <tr class="dsr-hdr-top">
+                    <th rowspan="2" style="text-align:left;min-width:270px;">ITEM / DESCRIPTION</th>
+                    <th rowspan="2" class="text-right" style="min-width:125px;">
+                      BEGINNING BALANCE
+                      <span class="dsr-th-date">(${kb.esc(kb.fmtDate(data.fromDate))})</span>
+                    </th>
+                    <th colspan="2" class="text-center">INCOMING</th>
+                    <th colspan="1" class="text-center">OUTGOING</th>
+                    <th rowspan="2" class="text-right" style="min-width:125px;">
+                      ENDING BALANCE
+                      <span class="dsr-th-date">(${kb.esc(kb.fmtDate(data.toDate))})</span>
+                    </th>
+                  </tr>
+                  <tr class="dsr-hdr-sub">
+                    <th class="text-right" style="min-width:115px;" title="Production output and received stock-in batches">PRODUCTION</th>
+                    <th class="text-right" style="min-width:115px;" title="Positive stock adjustments, customer returns, and reclassified scrap">RETURN</th>
+                    <th class="text-right" style="min-width:125px;" title="Warehouse deliveries/releases, POS counter sales, and outgoing adjustments">DELIVERY</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${rows.length ? rows.map((r) => {
+                    const u = r.BillingUnit;
+                    const specText = dsrBuildSpecLine(r);
+                    const isLow = Number(r.EndingBalance) <= Number(r.ReorderLevel);
+                    const outRel = Number(r.OutgoingReleaseSale || 0);
+                    const outAdj = Number(r.OutgoingAdjust || 0);
+                    const outTip = Number(r.OutgoingDelivery || 0) > 0
+                      ? `Deliveries & POS Sales: ${dsrFmtCellNum(outRel, u)} ${dsrUnitLabel(u)} | Outgoing Adjustments / QA Write-offs: ${dsrFmtCellNum(outAdj, u)} ${dsrUnitLabel(u)}`
+                      : 'No outgoing deliveries or adjustments in this period';
+                    const retTip = Number(r.IncomingReturn || 0) > 0
+                      ? `Positive adjustment / reclassified stock: +${dsrFmtCellNum(r.IncomingReturn, u)} ${dsrUnitLabel(u)}`
+                      : 'No returns or positive adjustments in this period';
+                    const prodTip = Number(r.IncomingProduction || 0) > 0
+                      ? `Produced / Received stock-in: +${dsrFmtCellNum(r.IncomingProduction, u)} ${dsrUnitLabel(u)}`
+                      : 'No production or stock-in batches in this period';
+
+                    return `
+                      <tr class="${isLow ? 'row-low-stock' : ''}">
+                        <td>
+                          <div class="flex items-center gap-2 flex-wrap">
+                            <span class="font-bold text-navy">${kb.esc(r.ItemCode)}</span>
+                            ${kb.unitBadge(u)}
+                            ${isLow ? '<span class="badge badge-warning" style="font-size:10px;padding:1px 6px;">Low Stock</span>' : ''}
+                          </div>
+                          <div class="text-sm font-semibold" style="margin-top:2px;">${kb.esc(r.ItemName)}</div>
+                          <div class="text-xs text-muted">${kb.esc(specText)} &middot; ${kb.esc(r.CategoryName || '')}</div>
+                        </td>
+                        <td class="text-right">${fmtValHtml(r.BeginningBalance, u)}</td>
+                        <td class="text-right" title="${kb.esc(prodTip)}">
+                          ${fmtValHtml(r.IncomingProduction, u, { mutedZero: true, color: '#0F766E', prefix: '+' })}
+                        </td>
+                        <td class="text-right" title="${kb.esc(retTip)}">
+                          ${fmtValHtml(r.IncomingReturn, u, { mutedZero: true, color: '#0F766E', prefix: '+' })}
+                        </td>
+                        <td class="text-right" title="${kb.esc(outTip)}">
+                          <div>${fmtValHtml(r.OutgoingDelivery, u, { mutedZero: true, color: '#DC2626', prefix: '-' })}</div>
+                          ${outAdj > 0 ? `<div class="text-xs text-muted" style="font-size:10.5px;">incl. ${dsrFmtCellNum(outAdj, u)} adj.</div>` : ''}
+                        </td>
+                        <td class="text-right">
+                          ${fmtValHtml(r.EndingBalance, u, { bold: true, color: isLow ? '#DC2626' : '#1B365D' })}
+                        </td>
+                      </tr>
+                    `;
+                  }).join('') : `
+                    <tr>
+                      <td colspan="6"><div class="empty-state">No active steel items match your current filter.</div></td>
+                    </tr>
+                  `}
+                </tbody>
+                ${rows.length ? `
+                  <tfoot>
+                    ${showPieceTotal ? renderFooterRow('TOTAL (PIECES)', pieceTot, 'Piece', 'dsr-total-piece') : ''}
+                    ${showKgTotal ? renderFooterRow('TOTAL (SCRAP KG)', kgTot, 'Kg', 'dsr-total-kg') : ''}
+                  </tfoot>
+                ` : ''}
+              </table>
+            </div>
+          </div>
+          <div class="dsr-card-footer">
+            <div><strong>Prepared by:</strong> ${kb.esc(preparedBy)}${preparedByRole ? ` (${kb.esc(preparedByRole)})` : ''}</div>
+            <div class="text-muted">Computed live from FIFO warehouse movement ledger &bull; Beginning + Production + Return &minus; Delivery = Ending Balance</div>
+          </div>
+        </div>
+      `;
+    }
+
+    function applyDateInputs() {
+      st.from = fromInp.value || st.from;
+      st.to = toInp.value || st.to;
+      st.preset = null;
+      syncPresetActive();
+      loadReport();
+    }
+
+    applyBtn.addEventListener('click', applyDateInputs);
+    fromInp.addEventListener('change', applyDateInputs);
+    toInp.addEventListener('change', applyDateInputs);
+
+    presetPills.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-preset]');
+      if (!btn) return;
+      const preset = btn.getAttribute('data-preset');
+      const today = kb.todayISO();
+      st.preset = preset;
+      st.to = today;
+      if (preset === 'today') {
+        st.from = today;
+      } else if (preset === 'mtd') {
+        st.from = dsrFirstOfMonthIso();
+      } else if (preset === '30d') {
+        st.from = dsrIsoDaysAgo(30);
+      }
+      fromInp.value = st.from;
+      toInp.value = st.to;
+      syncPresetActive();
+      loadReport();
+    });
+
+    unitPills.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('button[data-unit]');
+      if (!btn) return;
+      st.unit = btn.getAttribute('data-unit');
+      syncUnitActive();
+      loadReport();
+    });
+
+    searchInp.addEventListener('input', () => {
+      st.q = searchInp.value;
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        loadReport();
+      }, 250);
+    });
+
+    csvBtn.addEventListener('click', () => {
+      if (!st.data) {
+        kb.toast('Daily Stock Report is still loading.', 'info');
+        return;
+      }
+      const data = st.data;
+      const rows = Array.isArray(data.rows) ? data.rows : [];
+      const totals = data.totals || {};
+      const pieceTot = totals.piece || { count: 0, beginning: 0, production: 0, returnIn: 0, outgoing: 0, outgoingReleaseSale: 0, outgoingAdjust: 0, ending: 0 };
+      const kgTot = totals.kg || { count: 0, beginning: 0, production: 0, returnIn: 0, outgoing: 0, outgoingReleaseSale: 0, outgoingAdjust: 0, ending: 0 };
+
+      const csvRows = rows.map((r) => [
+        r.ItemCode,
+        r.ItemName,
+        r.CategoryName || '',
+        r.BillingUnit,
+        dsrBuildSpecLine(r),
+        dsrFmtCsvNum(r.BeginningBalance, r.BillingUnit),
+        dsrFmtCsvNum(r.IncomingProduction, r.BillingUnit),
+        dsrFmtCsvNum(r.IncomingReturn, r.BillingUnit),
+        dsrFmtCsvNum(r.OutgoingDelivery, r.BillingUnit),
+        dsrFmtCsvNum(r.OutgoingReleaseSale, r.BillingUnit),
+        dsrFmtCsvNum(r.OutgoingAdjust, r.BillingUnit),
+        dsrFmtCsvNum(r.EndingBalance, r.BillingUnit),
+        dsrFmtCsvNum(r.ReorderLevel, r.BillingUnit),
+        r.IsLowStock ? 'Low Stock' : 'In Stock'
+      ]);
+
+      const showPieceTotal = st.unit === 'Piece' || (st.unit === 'all' && pieceTot.count > 0);
+      const showKgTotal = st.unit === 'Kg' || (st.unit === 'all' && kgTot.count > 0);
+
+      if (showPieceTotal) {
+        csvRows.push([
+          'TOTAL (PIECES)',
+          `${pieceTot.count} Finished Pipe SKU(s)`,
+          '',
+          'Piece',
+          '',
+          dsrFmtCsvNum(pieceTot.beginning, 'Piece'),
+          dsrFmtCsvNum(pieceTot.production, 'Piece'),
+          dsrFmtCsvNum(pieceTot.returnIn, 'Piece'),
+          dsrFmtCsvNum(pieceTot.outgoing, 'Piece'),
+          dsrFmtCsvNum(pieceTot.outgoingReleaseSale, 'Piece'),
+          dsrFmtCsvNum(pieceTot.outgoingAdjust, 'Piece'),
+          dsrFmtCsvNum(pieceTot.ending, 'Piece'),
+          '',
+          ''
+        ]);
+      }
+      if (showKgTotal) {
+        csvRows.push([
+          'TOTAL (SCRAP KG)',
+          `${kgTot.count} Scrap Steel SKU(s)`,
+          '',
+          'Kg',
+          '',
+          dsrFmtCsvNum(kgTot.beginning, 'Kg'),
+          dsrFmtCsvNum(kgTot.production, 'Kg'),
+          dsrFmtCsvNum(kgTot.returnIn, 'Kg'),
+          dsrFmtCsvNum(kgTot.outgoing, 'Kg'),
+          dsrFmtCsvNum(kgTot.outgoingReleaseSale, 'Kg'),
+          dsrFmtCsvNum(kgTot.outgoingAdjust, 'Kg'),
+          dsrFmtCsvNum(kgTot.ending, 'Kg'),
+          '',
+          ''
+        ]);
+      }
+
+      kb.downloadCsv(
+        `MayerSteel_DailyStockReport_${data.fromDate}_to_${data.toDate}.csv`,
+        [
+          'Item Code',
+          'Item / Description',
+          'Category',
+          'Unit',
+          'Size / Specs',
+          `Beginning Balance (${data.fromDate})`,
+          'Incoming Production',
+          'Incoming Return / Reclassified',
+          'Outgoing Delivery / POS / Adj',
+          'Outgoing Releases & POS',
+          'Outgoing Adjustments',
+          `Ending Balance (${data.toDate})`,
+          'Reorder Level',
+          'Stock Status'
+        ],
+        csvRows
+      );
+      kb.toast(`Daily Stock Report CSV downloaded (${rows.length} item${rows.length === 1 ? '' : 's'}).`, 'success');
+    });
+
+    printBtn.addEventListener('click', () => {
+      if (!st.data) {
+        kb.toast('Daily Stock Report is still loading.', 'info');
+        return;
+      }
+      const html = dsrBuildPrintHtml(st.data, { unit: st.unit, q: st.q });
+      kb.printHtml(`Mayer Steel Pipe Corp. - Daily Stock Report (${st.data.toDate})`, html, 'a4');
+    });
+
+    loadReport();
+    return { reload: loadReport, state: st };
+  }
+
+  window.KiloBill.mountDailyStockReport = mountDailyStockReport;
+
   function renderInventoryScreen(container, params) {
     const kb = KB();
     const isWarehouse = kb.hasRole('Warehouse Staff');
@@ -46,6 +805,7 @@
       tab: (params?.tab === 'releases' && isWarehouse) ? 'releases'
         : params?.tab === 'batches' ? 'batches'
         : params?.tab === 'movements' ? 'movements'
+        : params?.tab === 'daily-report' ? 'daily-report'
         : 'items',
       categories: [],
       items: [],
@@ -59,7 +819,15 @@
       batchItemFilter: 'all',
       batchActiveOnly: true,
       movItemFilter: 'all',
-      movTypeFilter: 'all'
+      movTypeFilter: 'all',
+      dailyReportState: {
+        from: dsrFirstOfMonthIso(),
+        to: kb.todayISO(),
+        preset: 'mtd',
+        unit: 'all',
+        q: '',
+        data: null
+      }
     };
 
     container.innerHTML = `
@@ -90,6 +858,7 @@
           <button class="tab-btn ${state.tab === 'batches' ? 'active' : ''}" data-tab="batches">FIFO Stock Batches &amp; Stock In</button>
           ${isWarehouse ? `<button class="tab-btn ${state.tab === 'releases' ? 'active' : ''}" data-tab="releases" id="tab-btn-releases">Submit Warehouse Release</button>` : ''}
           <button class="tab-btn ${state.tab === 'movements' ? 'active' : ''}" data-tab="movements">Stock Adjustments &amp; Ledger</button>
+          <button class="tab-btn ${state.tab === 'daily-report' ? 'active' : ''}" data-tab="daily-report">Daily Stock Report</button>
         </div>
 
         <div id="invt-tab-body">
@@ -1765,11 +2534,16 @@
       if (adjBtn) adjBtn.addEventListener('click', () => openAdjustModal());
     }
 
+    function renderDailyReportTab() {
+      mountDailyStockReport(tabBody, { state: state.dailyReportState });
+    }
+
     function renderActiveTab() {
       tabsEl.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
       if (state.tab === 'items') renderItemsTab();
       else if (state.tab === 'batches') renderBatchesTab();
       else if (state.tab === 'releases' && isWarehouse) renderReleasesTab();
+      else if (state.tab === 'daily-report') renderDailyReportTab();
       else renderMovementsTab();
     }
 

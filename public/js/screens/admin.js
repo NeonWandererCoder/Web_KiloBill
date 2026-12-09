@@ -815,19 +815,30 @@
 
   /* ==========================================================================
      EXECUTIVE REPORTS ('reports') — Admin / Management
-     Tab 1: Daily Sales Report | Tab 2: Inventory Summary
+     Tab 1: Daily Sales Report | Tab 2: Inventory Summary | Tab 3: Daily Stock Report
      ========================================================================== */
   async function renderReportsScreen(container, params) {
     const kb = KB();
     const kc = KC();
+    const todayIso = kb.todayISO();
 
     const state = {
-      tab: (params && params.tab === 'inventory') ? 'inventory' : 'daily-sales',
+      tab: (params && params.tab === 'inventory') ? 'inventory'
+        : (params && (params.tab === 'daily-report' || params.tab === 'daily-stock')) ? 'daily-report'
+        : 'daily-sales',
       from: isoDaysAgo(180),
-      to: kb.todayISO(),
+      to: todayIso,
       activePreset: 180,
       salesData: null,
-      invData: null
+      invData: null,
+      dailyReportState: {
+        from: `${todayIso.slice(0, 8)}01`,
+        to: todayIso,
+        preset: 'mtd',
+        unit: 'all',
+        q: '',
+        data: null
+      }
     };
 
     container.innerHTML = `
@@ -838,6 +849,9 @@
           </button>
           <button type="button" class="tab-btn ${state.tab === 'inventory' ? 'active' : ''}" data-tab="inventory">
             Inventory Summary &amp; Reorder Report
+          </button>
+          <button type="button" class="tab-btn ${state.tab === 'daily-report' ? 'active' : ''}" data-tab="daily-report">
+            Daily Stock Report
           </button>
         </div>
         <div id="rep-tab-body"></div>
@@ -1389,6 +1403,12 @@
     async function renderTab() {
       if (state.tab === 'inventory') {
         await renderInventorySummaryTab();
+      } else if (state.tab === 'daily-report') {
+        if (typeof kb.mountDailyStockReport === 'function') {
+          kb.mountDailyStockReport(bodyEl, { state: state.dailyReportState });
+        } else {
+          bodyEl.innerHTML = `<div class="alert alert-danger">Daily Stock Report module is unavailable.</div>`;
+        }
       } else {
         await renderDailySalesTab();
       }
@@ -1982,9 +2002,37 @@
       starters: [],
       allowedViews: [],
       mode: 'offline-bilingual',
+      liveAiConfigured: false,
+      provider: null,
+      model: null,
+      queryMode: 'smart',
+      sessionTokensUsed: 0,
+      sessionGroqCalls: 0,
       history: [],
       exchanges: []
     };
+
+    function formatProviderLabel(provider) {
+      const p = String(provider || '').trim().toLowerCase();
+      if (p === 'groq') return 'Groq';
+      if (p === 'openai') return 'OpenAI';
+      if (p === 'gemini') return 'Gemini';
+      return 'Live AI';
+    }
+
+    function formatEngineMetaTag(res) {
+      const eng = String(res && res.engine ? res.engine : 'offline').trim().toLowerCase();
+      const tokens = Number(res && res.tokensUsed ? res.tokensUsed : 0);
+      const cached = Boolean(res && res.cached);
+      if (eng !== 'offline') {
+        const label = `${formatProviderLabel(eng)} AI`;
+        if (cached) {
+          return `<span class="badge" style="background:#ECFEFF;color:#0E7490;border:1px solid #A5F3FC;font-size:11px;font-weight:600;" title="Served from 5-minute response cache (0 tokens consumed)">${kb.esc(label)} &middot; Cached (0 tokens)</span>`;
+        }
+        return `<span class="badge" style="background:#EEF2FF;color:#3730A3;border:1px solid #C7D2FE;font-size:11px;font-weight:600;" title="Live ${kb.esc(label)} response${res && res.model ? ` (${kb.esc(res.model)})` : ''}">${kb.esc(label)} &middot; ${tokens.toLocaleString('en-PH')} tokens</span>`;
+      }
+      return `<span class="badge" style="background:var(--surface);color:var(--muted);border:1px solid var(--border);font-size:11px;font-weight:600;" title="Handled locally at 0 external API tokens">Local Engine &middot; 0 tokens</span>`;
+    }
 
     function resolveRowNavigation(linkTarget, row) {
       if (!linkTarget || !linkTarget.type || !linkTarget.idField) return null;
@@ -2025,6 +2073,104 @@
       return null;
     }
 
+    const AI_HEADER_LABELS = {
+      itemcode: 'Item Code',
+      itemname: 'Item Name',
+      categoryname: 'Category',
+      billingunit: 'Unit',
+      nominalsize: 'Size',
+      schedulegauge: 'Schedule / Gauge',
+      endtype: 'End Type',
+      lengthm: 'Length',
+      standardweightkg: 'Std. Wt (kg/pc)',
+      stockqty: 'Stock Qty',
+      reorderlevel: 'Reorder Level',
+      stockstatus: 'Status',
+      activebatchcount: 'Batches',
+      oldestactivebatchno: 'Oldest Batch',
+      oldestactivebatchremainingqty: 'Batch Rem.',
+      oldestactivebatchdate: 'Batch Date',
+      pendingorderqty: 'Pending Qty',
+      currentunitprice: 'Unit Price',
+      unitprice: 'Unit Price',
+      estimatedstockvalue: 'Est. Stock Value',
+      customercode: 'Code',
+      customername: 'Customer',
+      customerdisplayname: 'Customer',
+      walkincustomername: 'Walk-In Buyer',
+      salesmanname: 'Salesman',
+      deliveryaddress: 'Delivery Address',
+      invoiceno: 'Invoice No.',
+      orderno: 'Order No.',
+      receiptno: 'Counter SI No.',
+      deliveryreceiptno: 'DR No.',
+      batchno: 'Batch No.',
+      invoicedate: 'Invoice Date',
+      drdate: 'DR Date',
+      duedate: 'Due Date',
+      orderdate: 'Order Date',
+      saledate: 'Sale Date',
+      paymentdate: 'Payment Date',
+      effectivedate: 'Effective Date',
+      invoicecount: 'Invoices',
+      linecount: 'Lines',
+      releasecount: 'DRs',
+      paymentcount: 'Payments',
+      opendisputecount: 'Open Disputes',
+      totalinvoiced: 'Total Invoiced',
+      totalpaid: 'Total Paid',
+      paidtotal: 'Paid Total',
+      totalremainingbalance: 'Remaining Balance',
+      remainingbalance: 'Remaining Balance',
+      totalamount: 'Total Amount',
+      subtotal: 'Vatable Sales',
+      vatamount: '12% VAT',
+      vatrate: 'VAT %',
+      withholdingtax: '1% EWT',
+      withholdingtotal: 'Total EWT',
+      invoicewithholdingtax: 'Invoice EWT',
+      creditmemototal: 'Credit Memos',
+      debitmemototal: 'Debit Memos',
+      amountreceived: 'Amount Paid',
+      daysoverdue: 'Days Overdue',
+      paymentstatus: 'Status',
+      orderstatus: 'Status',
+      disputestatus: 'Status',
+      batchstatus: 'Status',
+      agingbucket: 'Aging Bucket',
+      paymentmethod: 'Payment Method',
+      fulfillmenttype: 'Fulfillment',
+      credittermdays: 'Terms (d)',
+      creditlimit: 'Credit Limit',
+      isvat_exempt: 'VAT Exempt',
+      isvatexempt: 'VAT Exempt',
+      quantitykg: 'Batch Qty',
+      remainingkg: 'Remaining',
+      consumedkg: 'Consumed',
+      sourcetype: 'Source'
+    };
+
+    const AI_HIDDEN_PK_COLS = new Set([
+      'itemid', 'customerid', 'invoiceid', 'orderid', 'saleid', 'disputeid', 'batchid', 'paymentid', 'releaseid', 'categoryid', 'priceid'
+    ]);
+
+    function formatAiHeader(col) {
+      const k = String(col || '').trim().toLowerCase();
+      if (AI_HEADER_LABELS[k]) return AI_HEADER_LABELS[k];
+      return String(col || '')
+        .replace(/([a-z])([A-Z])/g, '$1 $2')
+        .replace(/_/g, ' ')
+        .replace(/\b\w/g, (m) => m.toUpperCase());
+    }
+
+    function aiCellClass(col) {
+      const c = String(col || '').toLowerCase();
+      if (/(itemname|customername|customerdisplayname|categoryname|description|deliveryaddress|reason)/.test(c)) {
+        return 'ai-col-wide';
+      }
+      return 'ai-col-nowrap';
+    }
+
     function formatAiCell(col, val, row) {
       const c = String(col).toLowerCase();
       if (val === null || val === undefined || val === '') {
@@ -2044,7 +2190,11 @@
         if (/discountpct|pct$/i.test(c)) {
           return `<span class="num">${kb.fmtNum(val, 2)}%</span>`;
         }
-        if (/(amount|total|balance|price|subtotal|vat|ewt|withholding|credit|debit|value|limit|bucket|received|tendered|change|invoiced|paid)/i.test(c) && !/(count|days|id|kg|qty|rate|pct)/i.test(c)) {
+        if (
+          /(amount|total|balance|price|subtotal|vat|ewt|withholding|credit|debit|value|limit|bucket|received|tendered|change|invoiced|paid)/i.test(c) &&
+          !/(count|days|kg|qty|rate|pct)$/i.test(c) &&
+          !AI_HIDDEN_PK_COLS.has(c)
+        ) {
           return `<span class="num font-semibold">${kb.fmtPeso(val)}</span>`;
         }
         if (/stockqty|reorderlevel|orderedqty|remainingqty|batchremainingqty|pendingorderqty|quantity$/i.test(c)) {
@@ -2163,22 +2313,34 @@
     container.innerHTML = `
       <div id="ai-assistant-screen">
         <div class="ai-banner">
-          <div>
-            <div style="font-size:18px;font-weight:800;margin-bottom:4px;">AI Billing &amp; Operations Assistant</div>
-            <div style="font-size:13px;color:#DBE5F1;">Ask how to use any module or look up live pricing, stock, and receivables in <strong>English</strong>, <strong>Filipino</strong>, or <strong>Taglish</strong>.</div>
+          <div class="ai-banner-top">
+            <div>
+              <div style="font-size:18px;font-weight:800;margin-bottom:3px;">AI Billing &amp; Operations Assistant</div>
+              <div style="font-size:13px;color:#DBE5F1;">Ask how to use any module or look up live pricing, stock, and receivables in <strong>English</strong>, <strong>Filipino</strong>, or <strong>Taglish</strong>.</div>
+            </div>
+            <div class="flex flex-wrap gap-2 items-center">
+              <span class="ai-readonly-badge">
+                <span class="status-dot-live"></span>
+                Read-Only &middot; ${kb.esc(roleName)}
+              </span>
+              <span id="ai-views-count" class="badge badge-navy" style="background:rgba(255,255,255,0.14);color:#FFF;border-color:rgba(255,255,255,0.22);">Loading scope...</span>
+              <button type="button" id="ai-clear-btn" class="btn welcome-btn-ghost btn-xs" title="Clear current conversation">Clear / New Chat</button>
+            </div>
           </div>
-          <div class="flex flex-wrap gap-2 items-center">
-            <span class="ai-readonly-badge">
-              <span class="status-dot-live"></span>
-              Read-Only &middot; ${kb.esc(roleName)}
-            </span>
-            <span id="ai-views-count" class="badge badge-navy" style="background:rgba(255,255,255,0.14);color:#FFF;border-color:rgba(255,255,255,0.22);">Loading scope...</span>
-            <button type="button" id="ai-clear-btn" class="btn welcome-btn-ghost btn-xs" title="Clear current conversation">Clear / New Chat</button>
+          <div id="ai-engine-bar" style="width:100%;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.14);">
+            <div class="flex flex-wrap gap-2 items-center">
+              <span id="ai-engine-pill" class="badge" style="background:rgba(255,255,255,0.14);color:#F8FAFC;border:1px solid rgba(255,255,255,0.22);font-size:11.5px;font-weight:600;padding:4px 10px;">Built-In Offline Engine</span>
+              <span id="ai-session-tokens-pill" class="badge" style="display:none;background:rgba(15,23,42,0.28);color:#E2E8F0;border:1px solid rgba(255,255,255,0.18);font-size:11.5px;font-weight:600;padding:4px 10px;">Session: 0 tokens</span>
+            </div>
+            <div id="ai-mode-toggle" style="display:none;align-items:center;gap:4px;background:rgba(15,23,42,0.3);border:1px solid rgba(255,255,255,0.2);border-radius:999px;padding:3px;">
+              <button type="button" data-ai-mode="smart" style="border:none;border-radius:999px;padding:4px 11px;font-size:11.5px;font-weight:600;cursor:pointer;transition:all 0.14s ease;" title="Handles common questions locally at 0 tokens and uses live AI for complex or open-ended queries">Smart Token-Saver</button>
+              <button type="button" data-ai-mode="live" style="border:none;border-radius:999px;padding:4px 11px;font-size:11.5px;font-weight:600;cursor:pointer;transition:all 0.14s ease;" title="Routes natural-language questions directly to live AI with automatic offline fallback">Live Groq Demo</button>
+            </div>
           </div>
         </div>
 
         <div class="ai-layout">
-          <div>
+          <div style="min-width:0;">
             <div class="ai-starters" id="ai-starters-wrap"></div>
 
             <form id="ai-query-form" class="ai-input-bar">
@@ -2189,7 +2351,7 @@
             <div id="ai-feed" class="ai-feed">${EMPTY_FEED_HTML}</div>
           </div>
 
-          <div class="card">
+          <div class="card ai-history-card">
             <div class="card-header">
               <div>
                 <div class="card-title">Query History</div>
@@ -2207,11 +2369,65 @@
 
     const startersEl = container.querySelector('#ai-starters-wrap');
     const viewsBadge = container.querySelector('#ai-views-count');
+    const enginePill = container.querySelector('#ai-engine-pill');
+    const sessionTokensPill = container.querySelector('#ai-session-tokens-pill');
+    const modeToggleEl = container.querySelector('#ai-mode-toggle');
     const inputEl = container.querySelector('#ai-question-input');
     const submitBtn = container.querySelector('#ai-submit-btn');
     const clearBtn = container.querySelector('#ai-clear-btn');
     const feedEl = container.querySelector('#ai-feed');
     const histEl = container.querySelector('#ai-history-list');
+
+    function renderEngineStatusBar() {
+      if (state.liveAiConfigured) {
+        const providerLbl = formatProviderLabel(state.provider);
+        const modelText = state.model ? ` (${state.model})` : '';
+        enginePill.innerHTML = `<span class="status-dot-live" style="margin-right:6px;"></span>Live AI: ${kb.esc(providerLbl)}${kb.esc(modelText)}`;
+        enginePill.style.background = 'rgba(34,197,94,0.18)';
+        enginePill.style.borderColor = 'rgba(74,222,128,0.45)';
+        enginePill.style.color = '#DCFCE7';
+        enginePill.title = `Schema-only live AI connected via ${providerLbl}${modelText} with automatic offline fallback`;
+
+        sessionTokensPill.style.display = 'inline-flex';
+        sessionTokensPill.textContent = `Session: ${Number(state.sessionTokensUsed || 0).toLocaleString('en-PH')} tokens`;
+        sessionTokensPill.title = `${Number(state.sessionGroqCalls || 0)} live AI call(s) this server session (5-minute cache active)`;
+
+        modeToggleEl.style.display = 'inline-flex';
+        const liveBtn = modeToggleEl.querySelector('[data-ai-mode="live"]');
+        if (liveBtn) {
+          liveBtn.textContent = `Live ${providerLbl} Demo`;
+        }
+        modeToggleEl.querySelectorAll('[data-ai-mode]').forEach((btn) => {
+          const isActive = btn.getAttribute('data-ai-mode') === state.queryMode;
+          if (isActive) {
+            btn.style.background = state.queryMode === 'live' ? '#C86D1F' : '#FFFFFF';
+            btn.style.color = state.queryMode === 'live' ? '#FFFFFF' : '#1B365D';
+            btn.style.boxShadow = '0 1px 3px rgba(15,23,42,0.25)';
+          } else {
+            btn.style.background = 'transparent';
+            btn.style.color = '#DBE5F1';
+            btn.style.boxShadow = 'none';
+          }
+        });
+      } else {
+        enginePill.textContent = 'Built-In Offline Engine';
+        enginePill.style.background = 'rgba(255,255,255,0.14)';
+        enginePill.style.borderColor = 'rgba(255,255,255,0.22)';
+        enginePill.style.color = '#F8FAFC';
+        enginePill.title = 'Running locally with built-in English, Filipino, and Taglish assistant (0 external tokens)';
+        sessionTokensPill.style.display = 'none';
+        modeToggleEl.style.display = 'none';
+      }
+    }
+
+    modeToggleEl.querySelectorAll('[data-ai-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextMode = btn.getAttribute('data-ai-mode');
+        if (nextMode !== 'smart' && nextMode !== 'live') return;
+        state.queryMode = nextMode;
+        renderEngineStatusBar();
+      });
+    });
 
     async function loadStartersAndHistory() {
       const [sRes, hRes] = await Promise.all([
@@ -2224,10 +2440,16 @@
         : ((sRes && sRes.starters) || []);
       state.allowedViews = (sRes && sRes.allowedViews) || [];
       state.mode = (sRes && sRes.mode) || 'offline-bilingual';
+      state.liveAiConfigured = Boolean(sRes && sRes.liveAiConfigured);
+      state.provider = (sRes && sRes.provider) || null;
+      state.model = (sRes && sRes.model) || null;
+      state.sessionTokensUsed = Number((sRes && sRes.sessionTokensUsed) || 0);
+      state.sessionGroqCalls = Number((sRes && sRes.sessionGroqCalls) || 0);
       state.history = Array.isArray(hRes) ? hRes : (hRes.history || []);
 
       viewsBadge.textContent = `${state.allowedViews.length} Authorized Data Views`;
       viewsBadge.title = state.allowedViews.join(', ');
+      renderEngineStatusBar();
 
       startersEl.innerHTML = state.starters.map((q) => `
         <button type="button" class="ai-starter-chip" data-starter="${kb.esc(q)}">${kb.esc(q)}</button>
@@ -2282,7 +2504,9 @@
       feedEl.innerHTML = state.exchanges.map((ex, exIdx) => {
         const res = ex.result || {};
         const rows = Array.isArray(res.rows) ? res.rows : [];
-        const cols = Array.isArray(res.columns) ? res.columns : (rows.length ? Object.keys(rows[0]) : []);
+        const allCols = Array.isArray(res.columns) ? res.columns : (rows.length ? Object.keys(rows[0]) : []);
+        const filteredCols = allCols.filter((c) => !AI_HIDDEN_PK_COLS.has(String(c || '').toLowerCase()));
+        const cols = filteredCols.length ? filteredCols : allCols;
         const answerText = res.answer || res.summary || '';
         const rawSql = String(res.sql || res.generatedSql || '').trim();
         const isNavOnly = res.responseType === 'navigation' || /^--\s*NAVIGATION/i.test(rawSql);
@@ -2303,11 +2527,13 @@
               ? `<span class="badge badge-success">${rows.length} row${rows.length === 1 ? '' : 's'}</span>`
               : '<span class="badge badge-warning">Not Executed</span>';
 
+        const engineMetaHtml = formatEngineMetaTag(res);
+
         return `
           <div class="ai-exchange">
             <div class="ai-q-header">
               <div class="ai-q-text">"${kb.esc(ex.question)}"</div>
-              <div>${headerBadgeHtml}</div>
+              <div class="flex flex-wrap items-center gap-2">${engineMetaHtml}${headerBadgeHtml}</div>
             </div>
             <div class="ai-a-body">
               <div class="ai-summary ${res.blocked ? 'blocked' : ''}">
@@ -2338,15 +2564,15 @@
 
               ${rows.length ? `
                 ${canLink ? `<div class="text-xs text-copper mb-1 font-semibold">Tip: Click any row below to open that ${kb.esc(res.linkTarget.type)} record.</div>` : ''}
-                <div class="table-wrap" style="max-height:360px;overflow:auto;border:1px solid var(--border);border-radius:8px;">
+                <div class="table-wrap ai-result-table-wrap">
                   <table class="data-table">
                     <thead>
-                      <tr>${cols.map((c) => `<th>${kb.esc(c)}</th>`).join('')}</tr>
+                      <tr>${cols.map((c) => `<th>${kb.esc(formatAiHeader(c))}</th>`).join('')}</tr>
                     </thead>
                     <tbody>
                       ${rows.map((r, rIdx) => `
                         <tr class="${canLink ? 'row-clickable' : ''}" data-ex="${exIdx}" data-row="${rIdx}">
-                          ${cols.map((c) => `<td>${formatAiCell(c, r[c], r)}</td>`).join('')}
+                          ${cols.map((c) => `<td class="${aiCellClass(c)}">${formatAiCell(c, r[c], r)}</td>`).join('')}
                         </tr>
                       `).join('')}
                     </tbody>
@@ -2394,7 +2620,14 @@
       submitBtn.disabled = true;
       submitBtn.textContent = 'Running...';
       try {
-        const res = await kb.api('POST', '/ai/query', { question: q });
+        const payload = { question: q, mode: state.liveAiConfigured ? state.queryMode : 'smart' };
+        const res = await kb.api('POST', '/ai/query', payload);
+        if (typeof res.sessionTokensUsed === 'number') state.sessionTokensUsed = res.sessionTokensUsed;
+        if (typeof res.sessionGroqCalls === 'number') state.sessionGroqCalls = res.sessionGroqCalls;
+        if (typeof res.liveAiConfigured === 'boolean') state.liveAiConfigured = res.liveAiConfigured;
+        if (res.provider !== undefined) state.provider = res.provider;
+        if (res.liveAiConfigured && res.model) state.model = res.model;
+        renderEngineStatusBar();
         state.exchanges.unshift({ question: q, result: res, at: new Date().toISOString() });
         renderExchanges();
         // Refresh history sidebar in background

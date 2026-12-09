@@ -1436,6 +1436,17 @@
     const tl = isTaglish(q);
     const role = user.roleName;
 
+    const offlineAiMeta = {
+      engine: 'offline',
+      provider: null,
+      model: null,
+      liveAiConfigured: false,
+      tokensUsed: 0,
+      cached: false,
+      sessionTokensUsed: 0,
+      sessionGroqCalls: 0
+    };
+
     const respondBlocked = (msg) => {
       const queryId = logAIQuery(st, user.userId, q, null, false, null);
       return resp(200, {
@@ -1452,7 +1463,8 @@
         columns: [],
         rows: [],
         rowCount: 0,
-        linkTarget: { type: null, idField: null }
+        linkTarget: { type: null, idField: null },
+        ...offlineAiMeta
       });
     };
 
@@ -1473,7 +1485,8 @@
         columns: [],
         rows: [],
         rowCount: 0,
-        linkTarget: { type: null, idField: null }
+        linkTarget: { type: null, idField: null },
+        ...offlineAiMeta
       });
     };
 
@@ -1495,7 +1508,8 @@
         columns,
         rows: limited,
         rowCount: limited.length,
-        linkTarget: linkTarget || { type: null, idField: null }
+        linkTarget: linkTarget || { type: null, idField: null },
+        ...offlineAiMeta
       });
     };
 
@@ -5434,6 +5448,226 @@
         return resp(200, { movements });
       }
 
+      if (m === 'GET' && path === '/api/inventory/daily-stock-report') {
+        const deny = requireRoles(user, [ROLES.WAREHOUSE, ROLES.ADMIN]);
+        if (deny) return deny;
+
+        const isValidIsoDate = (str) => {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+          const parts = str.split('-').map(Number);
+          const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+          return dt.getUTCFullYear() === parts[0] && dt.getUTCMonth() === parts[1] - 1 && dt.getUTCDate() === parts[2];
+        };
+
+        const today = todayIso();
+        const fromRaw = cleanStr(query.from, 20);
+        const toRaw = cleanStr(query.to, 20);
+        const fromDate = fromRaw || (today.slice(0, 8) + '01');
+        const toDate = toRaw || today;
+
+        if (!isValidIsoDate(fromDate)) {
+          return resp(400, { error: 'Invalid "from" date. Expected YYYY-MM-DD.' });
+        }
+        if (!isValidIsoDate(toDate)) {
+          return resp(400, { error: 'Invalid "to" date. Expected YYYY-MM-DD.' });
+        }
+        if (fromDate > toDate) {
+          return resp(400, { error: 'From date cannot be later than To date.' });
+        }
+
+        const unitRaw = cleanStr(query.unit, 20);
+        let unitFilter = null;
+        if (unitRaw) {
+          const lower = unitRaw.toLowerCase();
+          if (lower === 'all') {
+            unitFilter = null;
+          } else if (lower === 'piece' || lower === 'pieces' || lower === 'pc' || lower === 'pcs') {
+            unitFilter = 'Piece';
+          } else if (lower === 'kg' || lower === 'kgs') {
+            unitFilter = 'Kg';
+          } else {
+            return resp(400, { error: 'Invalid unit filter. Allowed values: all, Piece, Kg.' });
+          }
+        }
+
+        const qRaw = cleanStr(query.q, 100);
+        const qLow = qRaw ? qRaw.toLowerCase() : '';
+
+        const rollupByItem = new Map();
+        for (const mv of st.InventoryMovement) {
+          const itemId = Number(mv.ItemID);
+          if (!rollupByItem.has(itemId)) {
+            rollupByItem.set(itemId, {
+              beginning: 0,
+              production: 0,
+              returnIn: 0,
+              outgoing: 0,
+              outgoingReleaseSale: 0,
+              outgoingAdjust: 0,
+              movementCount: 0
+            });
+          }
+          const r = rollupByItem.get(itemId);
+          const mvDate = toIsoDate(mv.MovedAt);
+          const qty = Number(mv.QuantityKg || 0);
+          const type = mv.MovementType;
+
+          if (mvDate < fromDate) {
+            r.beginning += qty;
+          } else if (mvDate >= fromDate && mvDate <= toDate) {
+            r.movementCount += 1;
+            if (type === 'Produce' || type === 'Receive') {
+              r.production += qty;
+            } else if (type === 'Adjust' && qty > 0) {
+              r.returnIn += qty;
+            } else if (type === 'Release' || type === 'Sale') {
+              const absQty = Math.abs(qty);
+              r.outgoing += absQty;
+              r.outgoingReleaseSale += absQty;
+            } else if (type === 'Adjust' && qty < 0) {
+              const absQty = Math.abs(qty);
+              r.outgoing += absQty;
+              r.outgoingAdjust += absQty;
+            }
+          }
+        }
+
+        const pieceTotals = {
+          count: 0,
+          beginning: 0,
+          production: 0,
+          returnIn: 0,
+          outgoing: 0,
+          outgoingReleaseSale: 0,
+          outgoingAdjust: 0,
+          ending: 0,
+          movementCount: 0
+        };
+        const kgTotals = {
+          count: 0,
+          beginning: 0,
+          production: 0,
+          returnIn: 0,
+          outgoing: 0,
+          outgoingReleaseSale: 0,
+          outgoingAdjust: 0,
+          ending: 0,
+          movementCount: 0
+        };
+
+        const rows = st.SteelItem
+          .filter((s) => {
+            if (!s.IsActive) return false;
+            if (unitFilter && s.BillingUnit !== unitFilter) return false;
+            if (qLow) {
+              const cat = st.ItemCategory.find((c) => c.CategoryID === s.CategoryID) || {};
+              const hay = [
+                s.ItemCode || '',
+                s.ItemName || '',
+                cat.CategoryName || '',
+                s.NominalSize || '',
+                s.ScheduleGauge || ''
+              ].join(' ').toLowerCase();
+              if (!hay.includes(qLow)) return false;
+            }
+            return true;
+          })
+          .map((s) => {
+            const cat = st.ItemCategory.find((c) => c.CategoryID === s.CategoryID) || {};
+            const mr = rollupByItem.get(Number(s.ItemID)) || {
+              beginning: 0,
+              production: 0,
+              returnIn: 0,
+              outgoing: 0,
+              outgoingReleaseSale: 0,
+              outgoingAdjust: 0,
+              movementCount: 0
+            };
+            const beginning = round3(mr.beginning);
+            const production = round3(mr.production);
+            const returnIn = round3(mr.returnIn);
+            const outgoing = round3(mr.outgoing);
+            const outgoingReleaseSale = round3(mr.outgoingReleaseSale);
+            const outgoingAdjust = round3(mr.outgoingAdjust);
+            const ending = round3(beginning + production + returnIn - outgoing);
+            const stockQty = round3(Number(s.StockQty || 0));
+            const reorderLevel = round3(Number(s.ReorderLevel || 0));
+            const movementCount = Number(mr.movementCount || 0);
+
+            return {
+              ItemID: Number(s.ItemID),
+              ItemCode: s.ItemCode,
+              ItemName: s.ItemName,
+              CategoryID: Number(s.CategoryID),
+              CategoryName: cat.CategoryName || '',
+              BillingUnit: s.BillingUnit,
+              NominalSize: s.NominalSize || null,
+              ScheduleGauge: s.ScheduleGauge || null,
+              EndType: s.EndType || null,
+              LengthM: s.LengthM !== null && s.LengthM !== undefined ? Number(s.LengthM) : null,
+              StandardWeightKg: s.StandardWeightKg !== null && s.StandardWeightKg !== undefined ? Number(s.StandardWeightKg) : null,
+              StockQty: stockQty,
+              ReorderLevel: reorderLevel,
+              IsLowStock: stockQty <= reorderLevel,
+              BeginningBalance: beginning,
+              IncomingProduction: production,
+              IncomingReturn: returnIn,
+              OutgoingDelivery: outgoing,
+              OutgoingReleaseSale: outgoingReleaseSale,
+              OutgoingAdjust: outgoingAdjust,
+              EndingBalance: ending,
+              PeriodMovementCount: movementCount
+            };
+          })
+          .sort((a, b) => {
+            const ua = a.BillingUnit === 'Piece' ? 0 : 1;
+            const ub = b.BillingUnit === 'Piece' ? 0 : 1;
+            if (ua !== ub) return ua - ub;
+            const cc = a.CategoryName.localeCompare(b.CategoryName);
+            if (cc !== 0) return cc;
+            return a.ItemCode.localeCompare(b.ItemCode);
+          });
+
+        for (const r of rows) {
+          const bucket = r.BillingUnit === 'Piece' ? pieceTotals : kgTotals;
+          bucket.count += 1;
+          bucket.beginning += r.BeginningBalance;
+          bucket.production += r.IncomingProduction;
+          bucket.returnIn += r.IncomingReturn;
+          bucket.outgoing += r.OutgoingDelivery;
+          bucket.outgoingReleaseSale += r.OutgoingReleaseSale;
+          bucket.outgoingAdjust += r.OutgoingAdjust;
+          bucket.ending += r.EndingBalance;
+          bucket.movementCount += r.PeriodMovementCount;
+        }
+
+        const finalizeTotals = (t) => ({
+          count: t.count,
+          beginning: round3(t.beginning),
+          production: round3(t.production),
+          returnIn: round3(t.returnIn),
+          outgoing: round3(t.outgoing),
+          outgoingReleaseSale: round3(t.outgoingReleaseSale),
+          outgoingAdjust: round3(t.outgoingAdjust),
+          ending: round3(t.ending),
+          movementCount: t.movementCount
+        });
+
+        return resp(200, {
+          fromDate,
+          toDate,
+          unit: unitFilter || 'all',
+          query: qRaw || '',
+          preparedBy: user.fullName,
+          preparedByRole: user.roleName,
+          rows,
+          totals: {
+            piece: finalizeTotals(pieceTotals),
+            kg: finalizeTotals(kgTotals)
+          }
+        });
+      }
+
       /* ---------- USERS, ROLES, AUDIT LOG & EXECUTIVE REPORTS ---------- */
       if (m === 'GET' && path === '/api/roles') {
         const deny = requireRoles(user, [ROLES.ADMIN]);
@@ -5724,7 +5958,12 @@
           allowedViews: ROLE_ALLOWED_VIEWS[user.roleName] || [],
           allowedScreens: ROLE_ALLOWED_SCREENS[user.roleName] || [],
           starters: AI_STARTERS[user.roleName] || AI_STARTERS[ROLES.ADMIN],
-          mode: 'static-bilingual'
+          mode: 'offline-bilingual',
+          provider: null,
+          model: null,
+          liveAiConfigured: false,
+          sessionTokensUsed: 0,
+          sessionGroqCalls: 0
         });
       }
 

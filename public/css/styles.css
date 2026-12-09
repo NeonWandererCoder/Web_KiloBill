@@ -2507,9 +2507,66 @@ textarea.form-control {
 
 .ai-layout {
   display: grid;
-  grid-template-columns: 1fr 310px;
+  grid-template-columns: minmax(0, 1fr) 290px;
   gap: 18px;
   align-items: start;
+}
+
+.ai-layout > * {
+  min-width: 0;
+}
+
+.ai-history-card {
+  position: sticky;
+  top: 16px;
+  max-height: calc(100vh - 120px);
+  display: flex;
+  flex-direction: column;
+}
+
+.ai-history-card .card-body {
+  overflow-y: auto;
+}
+
+.ai-result-table-wrap {
+  max-width: 100%;
+  max-height: 380px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #FFFFFF;
+}
+
+.ai-result-table-wrap .data-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.ai-result-table-wrap .data-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  white-space: nowrap;
+  font-size: 11px;
+  letter-spacing: 0.35px;
+  padding: 9px 12px;
+  background: #F1F5F9;
+}
+
+.ai-result-table-wrap .data-table td {
+  padding: 9px 12px;
+  vertical-align: middle;
+  font-size: 12.5px;
+}
+
+.ai-result-table-wrap .data-table td.ai-col-wide {
+  min-width: 190px;
+  white-space: normal;
+  line-height: 1.35;
+}
+
+.ai-result-table-wrap .data-table td.ai-col-nowrap {
+  white-space: nowrap;
 }
 
 .ai-banner {
@@ -2518,6 +2575,12 @@ textarea.form-control {
   border-radius: var(--radius-md);
   padding: 16px 20px;
   margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ai-banner-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2591,6 +2654,8 @@ textarea.form-control {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ai-exchange {
@@ -2599,6 +2664,8 @@ textarea.form-control {
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
   overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ai-q-header {
@@ -2608,6 +2675,7 @@ textarea.form-control {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
@@ -2619,6 +2687,8 @@ textarea.form-control {
 
 .ai-a-body {
   padding: 16px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ai-summary {

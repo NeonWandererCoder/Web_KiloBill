@@ -60,6 +60,23 @@ function todayIsoDate() {
   return `${y}-${m}-${day}`;
 }
 
+function firstOfMonthIsoDate() {
+  const today = todayIsoDate();
+  return `${today.slice(0, 8)}01`;
+}
+
+function isValidIsoDate(val) {
+  if (typeof val !== 'string') return false;
+  const m = val.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const d = new Date(year, month - 1, day);
+  return d.getFullYear() === year && d.getMonth() === month - 1 && d.getDate() === day;
+}
+
 function getSqlErrorNumber(err) {
   return (
     err?.number ??
@@ -1334,6 +1351,282 @@ router.get(
       return res.json({ movements: result.recordset });
     } catch (err) {
       return handleError(res, err, 'Failed to load inventory movement ledger.');
+    }
+  }
+);
+
+// ============================================================================
+// DAILY STOCK REPORT (Mayer Steel Pipe Corp. Real Paper Form Roll-Forward)
+// ============================================================================
+
+// GET /api/inventory/daily-stock-report (Warehouse Staff, Admin / Management)
+router.get(
+  '/daily-stock-report',
+  requireAuth,
+  requireRole('Warehouse Staff', 'Admin / Management'),
+  async (req, res) => {
+    try {
+      const fromRaw = cleanStr(req.query.from, 20);
+      const toRaw = cleanStr(req.query.to, 20);
+      const fromDate = fromRaw || firstOfMonthIsoDate();
+      const toDate = toRaw || todayIsoDate();
+
+      if (!isValidIsoDate(fromDate)) {
+        return res.status(400).json({ error: 'Invalid "from" date. Expected YYYY-MM-DD.' });
+      }
+      if (!isValidIsoDate(toDate)) {
+        return res.status(400).json({ error: 'Invalid "to" date. Expected YYYY-MM-DD.' });
+      }
+      if (fromDate > toDate) {
+        return res.status(400).json({ error: 'From date cannot be later than To date.' });
+      }
+
+      const unitRaw = cleanStr(req.query.unit, 20);
+      let unitFilter = null;
+      if (unitRaw) {
+        const lower = unitRaw.toLowerCase();
+        if (lower === 'all') {
+          unitFilter = null;
+        } else if (lower === 'piece' || lower === 'pieces' || lower === 'pc' || lower === 'pcs') {
+          unitFilter = 'Piece';
+        } else if (lower === 'kg' || lower === 'kgs') {
+          unitFilter = 'Kg';
+        } else {
+          return res.status(400).json({ error: 'Invalid unit filter. Allowed values: all, Piece, Kg.' });
+        }
+      }
+
+      const q = cleanStr(req.query.q, 100);
+
+      const result = await db.query(
+        `
+        DECLARE @FromTs DATETIME2 = CAST(CONVERT(DATE, @FromDate, 23) AS DATETIME2);
+        DECLARE @ToExclTs DATETIME2 = DATEADD(DAY, 1, CAST(CONVERT(DATE, @ToDate, 23) AS DATETIME2));
+
+        WITH MovementRollup AS (
+          SELECT
+            m.ItemID,
+            CAST(ISNULL(SUM(
+              CASE
+                WHEN m.MovedAt < @FromTs
+                  THEN m.QuantityKg
+                ELSE 0
+              END
+            ), 0) AS DECIMAL(14,3)) AS BeginningBalance,
+            CAST(ISNULL(SUM(
+              CASE
+                WHEN m.MovedAt >= @FromTs
+                 AND m.MovedAt < @ToExclTs
+                 AND m.MovementType IN (N'Produce', N'Receive')
+                  THEN m.QuantityKg
+                ELSE 0
+              END
+            ), 0) AS DECIMAL(14,3)) AS IncomingProduction,
+            CAST(ISNULL(SUM(
+              CASE
+                WHEN m.MovedAt >= @FromTs
+                 AND m.MovedAt < @ToExclTs
+                 AND m.MovementType = N'Adjust'
+                 AND m.QuantityKg > 0
+                  THEN m.QuantityKg
+                ELSE 0
+              END
+            ), 0) AS DECIMAL(14,3)) AS IncomingReturn,
+            CAST(ISNULL(SUM(
+              CASE
+                WHEN m.MovedAt >= @FromTs
+                 AND m.MovedAt < @ToExclTs
+                 AND (
+                   m.MovementType IN (N'Release', N'Sale')
+                   OR (m.MovementType = N'Adjust' AND m.QuantityKg < 0)
+                 )
+                  THEN ABS(m.QuantityKg)
+                ELSE 0
+              END
+            ), 0) AS DECIMAL(14,3)) AS OutgoingDelivery,
+            CAST(ISNULL(SUM(
+              CASE
+                WHEN m.MovedAt >= @FromTs
+                 AND m.MovedAt < @ToExclTs
+                 AND m.MovementType IN (N'Release', N'Sale')
+                  THEN ABS(m.QuantityKg)
+                ELSE 0
+              END
+            ), 0) AS DECIMAL(14,3)) AS OutgoingReleaseSale,
+            CAST(ISNULL(SUM(
+              CASE
+                WHEN m.MovedAt >= @FromTs
+                 AND m.MovedAt < @ToExclTs
+                 AND m.MovementType = N'Adjust'
+                 AND m.QuantityKg < 0
+                  THEN ABS(m.QuantityKg)
+                ELSE 0
+              END
+            ), 0) AS DECIMAL(14,3)) AS OutgoingAdjust,
+            SUM(
+              CASE
+                WHEN m.MovedAt >= @FromTs
+                 AND m.MovedAt < @ToExclTs
+                  THEN 1
+                ELSE 0
+              END
+            ) AS PeriodMovementCount
+          FROM dbo.InventoryMovement AS m
+          GROUP BY m.ItemID
+        )
+        SELECT
+          s.ItemID,
+          s.ItemCode,
+          s.ItemName,
+          s.CategoryID,
+          c.CategoryName,
+          s.BillingUnit,
+          s.NominalSize,
+          s.ScheduleGauge,
+          s.EndType,
+          s.LengthM,
+          s.StandardWeightKg,
+          CAST(s.StockQty AS DECIMAL(14,3)) AS StockQty,
+          CAST(s.ReorderLevel AS DECIMAL(14,3)) AS ReorderLevel,
+          CAST(ISNULL(mr.BeginningBalance, 0) AS DECIMAL(14,3)) AS BeginningBalance,
+          CAST(ISNULL(mr.IncomingProduction, 0) AS DECIMAL(14,3)) AS IncomingProduction,
+          CAST(ISNULL(mr.IncomingReturn, 0) AS DECIMAL(14,3)) AS IncomingReturn,
+          CAST(ISNULL(mr.OutgoingDelivery, 0) AS DECIMAL(14,3)) AS OutgoingDelivery,
+          CAST(ISNULL(mr.OutgoingReleaseSale, 0) AS DECIMAL(14,3)) AS OutgoingReleaseSale,
+          CAST(ISNULL(mr.OutgoingAdjust, 0) AS DECIMAL(14,3)) AS OutgoingAdjust,
+          ISNULL(mr.PeriodMovementCount, 0) AS PeriodMovementCount,
+          CAST(
+            ISNULL(mr.BeginningBalance, 0)
+            + ISNULL(mr.IncomingProduction, 0)
+            + ISNULL(mr.IncomingReturn, 0)
+            - ISNULL(mr.OutgoingDelivery, 0)
+            AS DECIMAL(14,3)
+          ) AS EndingBalance
+        FROM dbo.SteelItem AS s
+        INNER JOIN dbo.ItemCategory AS c ON c.CategoryID = s.CategoryID
+        LEFT JOIN MovementRollup AS mr ON mr.ItemID = s.ItemID
+        WHERE s.IsActive = 1
+          AND (@Unit IS NULL OR s.BillingUnit = @Unit)
+          AND (
+            @Query IS NULL
+            OR s.ItemCode LIKE N'%' + @Query + N'%'
+            OR s.ItemName LIKE N'%' + @Query + N'%'
+            OR c.CategoryName LIKE N'%' + @Query + N'%'
+            OR ISNULL(s.NominalSize, N'') LIKE N'%' + @Query + N'%'
+            OR ISNULL(s.ScheduleGauge, N'') LIKE N'%' + @Query + N'%'
+          )
+        ORDER BY
+          CASE WHEN s.BillingUnit = N'Piece' THEN 0 ELSE 1 END ASC,
+          c.CategoryName ASC,
+          s.ItemCode ASC;
+        `,
+        {
+          FromDate: fromDate,
+          ToDate: toDate,
+          Unit: unitFilter,
+          Query: q,
+        }
+      );
+
+      const pieceTotals = {
+        count: 0,
+        beginning: 0,
+        production: 0,
+        returnIn: 0,
+        outgoing: 0,
+        outgoingReleaseSale: 0,
+        outgoingAdjust: 0,
+        ending: 0,
+        movementCount: 0,
+      };
+      const kgTotals = {
+        count: 0,
+        beginning: 0,
+        production: 0,
+        returnIn: 0,
+        outgoing: 0,
+        outgoingReleaseSale: 0,
+        outgoingAdjust: 0,
+        ending: 0,
+        movementCount: 0,
+      };
+
+      const rows = (result.recordset || []).map((r) => {
+        const beginning = round3(r.BeginningBalance || 0);
+        const production = round3(r.IncomingProduction || 0);
+        const returnIn = round3(r.IncomingReturn || 0);
+        const outgoing = round3(r.OutgoingDelivery || 0);
+        const outgoingReleaseSale = round3(r.OutgoingReleaseSale || 0);
+        const outgoingAdjust = round3(r.OutgoingAdjust || 0);
+        const ending = round3(beginning + production + returnIn - outgoing);
+        const stockQty = round3(r.StockQty || 0);
+        const reorderLevel = round3(r.ReorderLevel || 0);
+        const movementCount = Number(r.PeriodMovementCount || 0);
+
+        const bucket = r.BillingUnit === 'Piece' ? pieceTotals : kgTotals;
+        bucket.count += 1;
+        bucket.beginning += beginning;
+        bucket.production += production;
+        bucket.returnIn += returnIn;
+        bucket.outgoing += outgoing;
+        bucket.outgoingReleaseSale += outgoingReleaseSale;
+        bucket.outgoingAdjust += outgoingAdjust;
+        bucket.ending += ending;
+        bucket.movementCount += movementCount;
+
+        return {
+          ItemID: Number(r.ItemID),
+          ItemCode: r.ItemCode,
+          ItemName: r.ItemName,
+          CategoryID: Number(r.CategoryID),
+          CategoryName: r.CategoryName,
+          BillingUnit: r.BillingUnit,
+          NominalSize: r.NominalSize,
+          ScheduleGauge: r.ScheduleGauge,
+          EndType: r.EndType,
+          LengthM: r.LengthM !== null && r.LengthM !== undefined ? Number(r.LengthM) : null,
+          StandardWeightKg: r.StandardWeightKg !== null && r.StandardWeightKg !== undefined ? Number(r.StandardWeightKg) : null,
+          StockQty: stockQty,
+          ReorderLevel: reorderLevel,
+          IsLowStock: stockQty <= reorderLevel,
+          BeginningBalance: beginning,
+          IncomingProduction: production,
+          IncomingReturn: returnIn,
+          OutgoingDelivery: outgoing,
+          OutgoingReleaseSale: outgoingReleaseSale,
+          OutgoingAdjust: outgoingAdjust,
+          EndingBalance: ending,
+          PeriodMovementCount: movementCount,
+        };
+      });
+
+      const finalizeTotals = (t) => ({
+        count: t.count,
+        beginning: round3(t.beginning),
+        production: round3(t.production),
+        returnIn: round3(t.returnIn),
+        outgoing: round3(t.outgoing),
+        outgoingReleaseSale: round3(t.outgoingReleaseSale),
+        outgoingAdjust: round3(t.outgoingAdjust),
+        ending: round3(t.ending),
+        movementCount: t.movementCount,
+      });
+
+      return res.json({
+        fromDate,
+        toDate,
+        unit: unitFilter || 'all',
+        query: q || '',
+        preparedBy: req.user.fullName,
+        preparedByRole: req.user.roleName,
+        rows,
+        totals: {
+          piece: finalizeTotals(pieceTotals),
+          kg: finalizeTotals(kgTotals),
+        },
+      });
+    } catch (err) {
+      return handleError(res, err, 'Failed to generate daily stock report.');
     }
   }
 );
