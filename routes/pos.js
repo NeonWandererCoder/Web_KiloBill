@@ -488,6 +488,13 @@ router.post(
             throw err;
           }
           const item = priceRes.recordset[0];
+          if (item.BillingUnit === 'Piece' && Math.abs(line.qty - Math.round(line.qty)) > 0.0001) {
+            const err = new Error(
+              `${item.ItemCode} (${item.ItemName}) is billed per Piece and requires a whole-number quantity.`
+            );
+            err.statusCode = 400;
+            throw err;
+          }
           const unitPrice = Number(item.UnitPrice);
           const lineTotal = round2(line.qty * unitPrice);
 

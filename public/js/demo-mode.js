@@ -110,6 +110,13 @@
     return y + '-' + m + '-' + day;
   }
 
+  function isValidIsoDate(val) {
+    if (!val || !/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+    const [y, m, d] = val.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+  }
+
   function toIsoDate(val) {
     if (!val) return '';
     if (val instanceof Date) return val.toISOString().slice(0, 10);
@@ -820,6 +827,104 @@
     return qid;
   }
 
+  function resolveConversationalGreeting(question, roleName) {
+    const raw = String(question || '').trim();
+    if (!raw || raw.length > 60) return null;
+
+    const norm = raw
+      .toLowerCase()
+      .replace(/[!?.~,;:'"()]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!norm) return null;
+
+    const greetingRe = /^(?:hi+|hello+|helo+|halo+|hey+|heya+|hiya+|yo+|sup|howdy|greetings|uy+|oy+|good\s+(?:morning|afternoon|evening|day)|morning|afternoon|evening|magandang\s+(?:umaga|hapon|gabi|araw)|k[au]musta(?:\s+ka)?|musta(?:\s+ka)?|how\s+are\s+you(?:\s+doing)?|whats\s+up|what\s+is\s+up)(?:\s+(?:po|there|bot|ai|assistant|kilobill(?:\s+ai)?|sir|maam|boss|team|everyone|friend|ka|naman))?(?:\s+(?:how\s+are\s+you|k[au]musta(?:\s+ka)?))?(?:\s+(?:po|sir|maam|kilobill(?:\s+ai)?|assistant|ai|bot))?$/i;
+
+    const thanksRe = /^(?:(?:ok(?:ay)?|sige|great|awesome|cool|nice)\s+)?(?:thanks(?:\s+(?:a\s+lot|so\s+much|again))?|thank\s+you(?:\s+(?:so\s+much|very\s+much|again))?|many\s+thanks|ty|tysm|thx|maraming\s+salamat|salamat(?:\s+(?:ng\s+marami|po))?|appreciate\s+it|appreciated)(?:\s+(?:po|sir|maam|kilobill(?:\s+ai)?|assistant|ai|bot))?$/i;
+
+    const farewellRe = /^(?:(?:ok(?:ay)?|sige|thanks|salamat)\s+)?(?:bye+|goodbye|good\s+bye|bye\s+bye|babye|see\s+you(?:\s+later)?|see\s+ya|paalam|take\s+care|ingat)(?:\s+(?:po|sir|maam|kilobill(?:\s+ai)?|assistant|ai|bot))?$/i;
+
+    const ackRe = /^(?:ok(?:ay|ey)?|sige|got\s+it|noted|alright|all\s+good|copy(?:\s+that)?|sure|cool|great|awesome|nice|ay[ou]s)(?:\s+(?:po|sir|maam|kilobill(?:\s+ai)?|assistant|ai|bot))?$/i;
+
+    const tl = isTaglish(raw) || /\b(k[au]musta|musta|magandang|salamat|sige|paalam|ingat|ay[ou]s|po|uy+|oy+)\b/i.test(norm);
+
+    const roleTopics = {
+      [ROLES.ADMIN]: {
+        en: 'overdue customers, low-stock steel items, POS sales, approved prices, receivables aging, or how to use any module',
+        tl: 'overdue customers, low-stock steel items, benta sa POS, weekly price list, receivables aging, o gabay sa paggamit ng modules'
+      },
+      [ROLES.BILLING]: {
+        en: 'weekly pipe prices, unverified warehouse releases, customer balances, orders, or how to issue Sales Invoices',
+        tl: 'presyo ng tubo at scrap, unverified warehouse releases, utang ng customer, orders, o paggawa ng Sales Invoice'
+      },
+      [ROLES.ACCOUNTING]: {
+        en: 'overdue receivables, aging buckets, BIR 2307 EWT payments, open billing disputes, or customer balances',
+        tl: 'overdue receivables, aging buckets, bayad at BIR 2307 EWT, open disputes, o balanse ng customer'
+      },
+      [ROLES.WAREHOUSE]: {
+        en: 'low-stock steel items, active FIFO batches, pipe availability, or pending orders waiting for release',
+        tl: 'low-stock steel items, active FIFO batches, stock ng tubo o scrap, o pending orders na ire-release'
+      }
+    };
+    const topics = roleTopics[roleName] || roleTopics[ROLES.ADMIN];
+
+    if (greetingRe.test(norm)) {
+      const timeGreetingEn = /\bgood\s+morning\b|\bmorning\b/i.test(norm)
+        ? 'Good morning!'
+        : /\bgood\s+afternoon\b|\bafternoon\b/i.test(norm)
+        ? 'Good afternoon!'
+        : /\bgood\s+evening\b|\bevening\b/i.test(norm)
+        ? 'Good evening!'
+        : 'Hello!';
+      const timeGreetingTl = /\bmagandang\s+umaga\b/i.test(norm)
+        ? 'Magandang umaga!'
+        : /\bmagandang\s+hapon\b/i.test(norm)
+        ? 'Magandang hapon!'
+        : /\bmagandang\s+gabi\b/i.test(norm)
+        ? 'Magandang gabi!'
+        : 'Kumusta!';
+      return {
+        topic: 'greeting',
+        answer: tl
+          ? timeGreetingTl + ' Ako ang KiloBill AI Assistant para sa ' + roleName + '. Maaari kang magtanong ng live data tungkol sa ' + topics.tl + ' — o pumili sa mga suggested prompts sa itaas.'
+          : timeGreetingEn + " I'm the KiloBill AI Assistant for " + roleName + '. Feel free to ask about ' + topics.en + ' — or pick any suggested prompt above to get started.',
+        navigationActions: []
+      };
+    }
+
+    if (thanksRe.test(norm)) {
+      return {
+        topic: 'thanks',
+        answer: tl
+          ? 'Walang anuman! Sabihin mo lang kung may iba ka pang kailangan tingnan para sa ' + roleName + ' workspace mo.'
+          : "You're welcome! Let me know anytime if you need another live lookup or workflow guide for your " + roleName + ' workspace.',
+        navigationActions: []
+      };
+    }
+
+    if (farewellRe.test(norm)) {
+      return {
+        topic: 'farewell',
+        answer: tl
+          ? 'Paalam! Nandito lang ako kung kailangan mo uli ng tulong sa KiloBill.'
+          : 'Goodbye! Feel free to ask anytime you need help with KiloBill data or workflows.',
+        navigationActions: []
+      };
+    }
+
+    if (ackRe.test(norm)) {
+      return {
+        topic: 'ack',
+        answer: tl
+          ? 'Sige po! Magtanong lang anumang oras o pumili ng suggested prompt sa itaas kung may kailangan ka pang tingnan.'
+          : 'Got it! Just type a question or pick a suggested prompt above whenever you need anything else.',
+        navigationActions: []
+      };
+    }
+
+    return null;
+  }
+
   function isNavigationQuestion(question) {
     const q = String(question || '').toLowerCase().trim();
     if (/\b(paano|pano|how\s+to|how\s+do\s+i|how\s+can\s+i|how\s+does|saan|san\s+(?:ko|makikita|po)|where\s+(?:is|are|can|do|to)|nasaan|nasan|navigate|go\s+to|take\s+me\s+to|pumunta|puntahan|buksan|ibukas|guide|steps|hakbang|tutorial|walkthrough|tulong|what\s+can\s+i\s+do|ano\s+(?:ang\s+)?(?:pwede|puwede|kaya)\s+(?:kong|ko)\s+gawin|ano\s+gagawin|paano\s+gamitin|how\s+to\s+use)\b/i.test(q)) {
@@ -1429,26 +1534,38 @@
     return null;
   }
 
-  function handleAIQuery(st, user, question) {
+  function handleAIQuery(st, user, question, opts) {
     const q = String(question || '').trim();
     if (!q) return resp(400, { error: 'Please enter a question in English, Filipino, or Taglish.' });
     const ql = q.toLowerCase();
     const tl = isTaglish(q);
     const role = user.roleName;
+    const skipLog = Boolean(opts && opts.skipLog);
+    const fromHistory = Boolean(opts && opts.fromHistory);
+    const historyRecord = (opts && opts.historyRecord) || null;
 
     const offlineAiMeta = {
-      engine: 'offline',
+      engine: fromHistory ? 'history' : 'offline',
       provider: null,
       model: null,
       liveAiConfigured: false,
       tokensUsed: 0,
       cached: false,
       sessionTokensUsed: 0,
-      sessionGroqCalls: 0
+      sessionGroqCalls: 0,
+      ...(fromHistory
+        ? {
+          fromHistory: true,
+          question: q,
+          askedAt: historyRecord ? historyRecord.AskedAt : new Date().toISOString()
+        }
+        : {})
     };
 
     const respondBlocked = (msg) => {
-      const queryId = logAIQuery(st, user.userId, q, null, false, null);
+      const queryId = skipLog
+        ? (historyRecord ? historyRecord.QueryID : null)
+        : logAIQuery(st, user.userId, q, null, false, null);
       return resp(200, {
         queryId,
         blocked: true,
@@ -1468,9 +1585,34 @@
       });
     };
 
+    const respondGreeting = (answer) => {
+      const queryId = skipLog
+        ? (historyRecord ? historyRecord.QueryID : null)
+        : logAIQuery(st, user.userId, q, null, true, 0);
+      return resp(200, {
+        queryId,
+        blocked: false,
+        executed: true,
+        wasExecuted: true,
+        responseType: 'greeting',
+        answer,
+        summary: answer,
+        navigationActions: [],
+        sql: null,
+        generatedSql: null,
+        columns: [],
+        rows: [],
+        rowCount: 0,
+        linkTarget: { type: null, idField: null },
+        ...offlineAiMeta
+      });
+    };
+
     const respondNav = (topic, answer, navActions) => {
       const navTag = '-- NAVIGATION_GUIDE: ' + topic;
-      const queryId = logAIQuery(st, user.userId, q, navTag, true, 0);
+      const queryId = skipLog
+        ? (historyRecord ? historyRecord.QueryID : null)
+        : logAIQuery(st, user.userId, q, navTag, true, 0);
       return resp(200, {
         queryId,
         blocked: false,
@@ -1492,7 +1634,9 @@
 
     const respondData = (sql, rows, summary, linkTarget, navActions) => {
       const limited = rows.slice(0, 50);
-      const queryId = logAIQuery(st, user.userId, q, sql, true, limited.length);
+      const queryId = skipLog
+        ? (historyRecord ? historyRecord.QueryID : null)
+        : logAIQuery(st, user.userId, q, sql, true, limited.length);
       const columns = limited.length ? Object.keys(limited[0]) : [];
       return resp(200, {
         queryId,
@@ -1518,6 +1662,12 @@
       return respondBlocked(
         'Security Guardrail Blocked: The KiloBill AI Assistant runs strictly read-only SELECT queries via kilobill_ai_readonly on role-authorized views. Write, delete, schema, or credential access requests are denied and logged.'
       );
+    }
+
+    // Step 1.5: Pure Conversational Greetings / Pleasantries / Thanks (0 tokens, NO Open Dashboard button)
+    const greetingResult = resolveConversationalGreeting(q, role);
+    if (greetingResult) {
+      return respondGreeting(greetingResult.answer);
     }
 
     // Step 2: Direct Reference Number Lookup (INV-, ORD-, SI-POS-, DR-, B-)
@@ -1692,7 +1842,7 @@
     const asksPrice = /\b(price|prices|pricelist|price\s+list|presyo|halaga|magkano|how\s+much|rate)\b/i.test(ql);
     const asksFinancial = asksPrice || /\b(invoice|invoices|utang|receivable|receivables|overdue|aging|ageing|payment|payments|bayad|ewt|withholding|2307|dispute|disputes|reklamo|memo|memos|benta|sales|sale|revenue|kita|pos|credit\s*limit|collectible|balanse|balance|pdc|gcash|maya)\b/i.test(ql);
     const asksWarehouseOnly = /\b(batch|batches|fifo|lot)\b/i.test(ql);
-    const asksInventory = /\b(stock|inventory|imbentaryo|bakal|steel|pipe|pipes|tubo|tube|tubes|scrap|reorder|low[\s-]?(?:on\s+)?stock|mababa|paubos|kulang)\b/i.test(ql);
+    const asksInventory = /\b(stocks?|inventory|imbentaryo|bakal|steel|pipe|pipes|tubo|tube|tubes|scrap|reorder|low[\s-]?(?:on\s+|in\s+)?stocks?|running\s+low|mababa|paubos|kulang)\b/i.test(ql);
 
     if (role === ROLES.WAREHOUSE && asksFinancial) {
       return respondBlocked(tl
@@ -1744,7 +1894,7 @@
     }
 
     // Step 5.2: Low-stock items / Reorder alerts
-    if (/\b(low[\s-]?(?:on\s+)?stock|mababa|kulang|paubos|ubos|reorder|restock|kritikal)\b/i.test(ql)) {
+    if (/\b(low[\s-]?(?:on\s+|in\s+)?stocks?|running\s+low|out\s+of\s+stocks?|short\s+(?:on\s+)?stocks?|below\s+reorder|mababa|kulang|paubos|ubos|reorder|restock|kritikal)\b/i.test(ql)) {
       if (!aiHasView(role, 'vw_AI_Warehouse') && !aiHasView(role, 'vw_AI_Inventory')) {
         return respondBlocked('Inventory views are not authorized for role "' + role + '".');
       }
@@ -3448,6 +3598,9 @@
           if (!Number.isFinite(discountPct) || discountPct < 0 || discountPct > 100) return resp(400, { error: 'discountPct must be between 0 and 100.' });
           const steelItem = st.SteelItem.find((x) => x.ItemID === itemId && x.IsActive);
           if (!steelItem) return resp(400, { error: 'Active steel item not found for ItemID ' + itemId + '.' });
+          if (steelItem.BillingUnit === 'Piece' && !Number.isInteger(qty)) {
+            return resp(400, { error: 'Quantity for Piece-billed item "' + steelItem.ItemCode + '" must be a whole number of pieces.' });
+          }
           const price = getActivePriceForDate(st, itemId, orderDate);
           if (!price) return resp(400, { error: 'No approved price found for ' + steelItem.ItemCode + ' on or before ' + orderDate + '.' });
           const unitPrice = Number(price.UnitPrice);
@@ -3567,7 +3720,7 @@
         const oid = Number(match[1]);
         const o = st.CustomerOrder.find((x) => x.OrderID === oid);
         if (!o) return resp(404, { error: 'Order not found.' });
-        if (o.Status !== 'Pending') return resp(400, { error: 'Only Pending orders can be cancelled before warehouse release (REQ013).' });
+        if (o.Status !== 'Pending') return resp(400, { error: 'Only Pending orders can be cancelled before warehouse release.' });
         if (st.WarehouseRelease.some((wr) => wr.OrderID === oid)) return resp(400, { error: 'Order already has a warehouse release and cannot be cancelled.' });
         if (st.Invoice.some((i) => i.OrderID === oid)) return resp(400, { error: 'Order is already invoiced and cannot be cancelled.' });
         o.Status = 'Cancelled';
@@ -3807,6 +3960,9 @@
           const alreadyRel = round3(st.ReleaseItem.filter((ri) => ri.OrderItemID === oiId).reduce((sum, x) => sum + Number(x.ReportedKg || 0), 0));
           const remaining = round3(Number(oi.OrderedQty) - alreadyRel);
           const s = st.SteelItem.find((x) => x.ItemID === oi.ItemID) || {};
+          if (s.BillingUnit === 'Piece' && !Number.isInteger(reportedQty)) {
+            return resp(400, { error: 'Release quantity for Piece-billed item "' + (s.ItemCode || 'Item') + '" must be a whole number of pieces.' });
+          }
           if (remaining <= 0.0005) {
             return resp(400, { error: (s.ItemCode || 'Item') + ' on Order ' + order.OrderNo + ' has already been fully released.' });
           }
@@ -3917,6 +4073,12 @@
 
           const oi = st.OrderItem.find((x) => x.OrderItemID === ri.OrderItemID) || {};
           const s = st.SteelItem.find((x) => x.ItemID === oi.ItemID) || {};
+          if (s.BillingUnit === 'Piece' && !Number.isInteger(drQty)) {
+            return resp(400, { error: 'Delivery Receipt quantity for Piece-billed item "' + (s.ItemCode || 'Item') + '" must be a whole number of pieces.' });
+          }
+          if (hasExplicit && s.BillingUnit === 'Piece' && !Number.isInteger(explicitVer)) {
+            return resp(400, { error: 'Verified quantity for Piece-billed item "' + (s.ItemCode || 'Item') + '" must be a whole number of pieces.' });
+          }
           const unit = unitLabel(s.BillingUnit);
           const dec = s.BillingUnit === 'Piece' ? 0 : 3;
           const reportedQty = round3(Number(ri.ReportedKg));
@@ -3977,6 +4139,12 @@
         const hydratedItems = thisRelItems.map((ri) => {
           const oi = st.OrderItem.find((x) => x.OrderItemID === ri.OrderItemID) || {};
           const s = st.SteelItem.find((x) => x.ItemID === oi.ItemID) || {};
+          if (s.BillingUnit === 'Piece' && !Number.isInteger(drQty)) {
+            return resp(400, { error: 'Delivery Receipt quantity for Piece-billed item "' + (s.ItemCode || 'Item') + '" must be a whole number of pieces.' });
+          }
+          if (hasExplicit && s.BillingUnit === 'Piece' && !Number.isInteger(explicitVer)) {
+            return resp(400, { error: 'Verified quantity for Piece-billed item "' + (s.ItemCode || 'Item') + '" must be a whole number of pieces.' });
+          }
           const sb = ri.BatchID ? st.StockBatch.find((x) => x.BatchID === ri.BatchID) : null;
           return {
             ...ri,
@@ -4120,7 +4288,7 @@
           if (ord.Status === 'Pending') return resp(400, { error: 'Order ' + ord.OrderNo + ' has not been released by Warehouse Staff yet.' });
 
           const rels = st.WarehouseRelease.filter((wr) => wr.OrderID === reqOrdId);
-          if (!rels.length) return resp(400, { error: 'Cannot issue invoice: no warehouse release exists for this order (REQ019).' });
+          if (!rels.length) return resp(400, { error: 'Cannot issue invoice: no warehouse release exists for this order.' });
           const uninvoicedRels = rels.filter((wr) => !st.Invoice.some((i) => i.ReleaseID === wr.ReleaseID));
           if (!uninvoicedRels.length) return resp(409, { error: 'All delivery receipts for Order ' + ord.OrderNo + ' have already been invoiced.' });
 
@@ -4129,10 +4297,10 @@
             return ris.length > 0 && ris.every((ri) => ri.VerifiedKg !== null && Number(ri.VerifiedKg) > 0 && !ri.IsFlagged);
           });
           if (verifiedUninvoiced.length > 1) {
-            return resp(400, { error: 'Order ' + ord.OrderNo + ' has ' + verifiedUninvoiced.length + ' verified uninvoiced delivery receipts. Specify releaseId to invoice one DR at a time (V15).' });
+            return resp(400, { error: 'Order ' + ord.OrderNo + ' has ' + verifiedUninvoiced.length + ' verified uninvoiced delivery receipts. Specify releaseId to invoice one DR at a time.' });
           }
           if (verifiedUninvoiced.length === 0) {
-            return resp(400, { error: 'Cannot issue invoice: warehouse release still requires quantity/weight verification with zero flags (REQ019).' });
+            return resp(400, { error: 'Cannot issue invoice: warehouse release still requires quantity/weight verification with zero flags.' });
           }
           targetReleaseId = verifiedUninvoiced[0].ReleaseID;
         }
@@ -4149,7 +4317,7 @@
 
         const relItems = st.ReleaseItem.filter((ri) => ri.ReleaseID === targetReleaseId);
         if (!relItems.length || relItems.some((ri) => ri.VerifiedKg === null || Number(ri.VerifiedKg) <= 0 || ri.IsFlagged)) {
-          return resp(400, { error: 'All release items on this DR must have verified quantities with zero flags before invoicing (REQ019).' });
+          return resp(400, { error: 'All release items on this DR must have verified quantities with zero flags before invoicing.' });
         }
 
         const cust = st.Customer.find((c) => c.CustomerID === order.CustomerID);
@@ -4286,7 +4454,7 @@
       }
 
       if ((m === 'PUT' || m === 'PATCH' || m === 'DELETE') && /^\/api\/invoices\/\d+$/.test(path)) {
-        return resp(403, { error: 'Issued invoices are immutable (REQ032 / trg_Invoice_PreventUpdate). Issue a Credit or Debit Memo instead.' });
+        return resp(403, { error: 'Issued invoices are immutable and cannot be modified or deleted. Issue a Credit or Debit Memo instead.' });
       }
 
       /* ---------- PAYMENTS, AGING & SOA ---------- */
@@ -4298,6 +4466,15 @@
         const pmFilter = query.paymentMethod && query.paymentMethod.toLowerCase() !== 'all' ? query.paymentMethod : null;
         const fromDate = cleanStr(query.from, 10);
         const toDate = cleanStr(query.to, 10);
+        if (fromDate && !isValidIsoDate(fromDate)) {
+          return resp(400, { error: 'Invalid "from" date. Use YYYY-MM-DD.' });
+        }
+        if (toDate && !isValidIsoDate(toDate)) {
+          return resp(400, { error: 'Invalid "to" date. Use YYYY-MM-DD.' });
+        }
+        if (fromDate && toDate && fromDate > toDate) {
+          return resp(400, { error: 'Start date ("from") cannot be later than end date ("to").' });
+        }
         const q = String(query.q || '').trim().toLowerCase();
 
         const payments = st.Payment.map((p) => {
@@ -4358,7 +4535,7 @@
         }
         const totalApplied = round2(amt + ewt);
         if (totalApplied <= 0) return resp(400, { error: 'AmountReceived + WithholdingTax must be greater than 0.' });
-        if (totalApplied > round2(curBal.RemainingBalance + 0.01)) {
+        if (totalApplied > curBal.RemainingBalance + 0.001) {
           return resp(400, { error: 'Total applied (PHP ' + totalApplied.toFixed(2) + ') exceeds remaining balance (PHP ' + curBal.RemainingBalance.toFixed(2) + ') on ' + curBal.InvoiceNo + '.' });
         }
         const pay = {
@@ -4693,6 +4870,15 @@
         const pmFilter = query.paymentMethod && query.paymentMethod.toLowerCase() !== 'all' ? query.paymentMethod : null;
         const fromDate = cleanStr(query.from, 10);
         const toDate = cleanStr(query.to, 10);
+        if (fromDate && !isValidIsoDate(fromDate)) {
+          return resp(400, { error: 'Invalid "from" date. Use YYYY-MM-DD.' });
+        }
+        if (toDate && !isValidIsoDate(toDate)) {
+          return resp(400, { error: 'Invalid "to" date. Use YYYY-MM-DD.' });
+        }
+        if (fromDate && toDate && fromDate > toDate) {
+          return resp(400, { error: 'Start date ("from") cannot be later than end date ("to").' });
+        }
 
         const sales = st.Sale.map((s) => {
           const c = s.CustomerID ? st.Customer.find((x) => x.CustomerID === s.CustomerID) : null;
@@ -4836,6 +5022,9 @@
           const steelItem = st.SteelItem.find((x) => x.ItemID === itemId && x.IsActive);
           const pr = getActivePriceForDate(st, itemId, today);
           if (!steelItem || !pr) return resp(400, { error: 'Item ID ' + itemId + ' is inactive or has no current approved price.' });
+          if (steelItem.BillingUnit === 'Piece' && !Number.isInteger(qty)) {
+            return resp(400, { error: 'Quantity for Piece-billed item "' + steelItem.ItemCode + '" must be a whole number of pieces.' });
+          }
           const cat = st.ItemCategory.find((x) => x.CategoryID === steelItem.CategoryID) || {};
           const unitPrice = Number(pr.UnitPrice);
           resolved.push({ steelItem, cat, qty, pr, unitPrice, lineTotal: round2(qty * unitPrice) });
@@ -5209,6 +5398,9 @@
         const item = st.SteelItem.find((x) => x.ItemID === itemId);
         if (!item) return resp(404, { error: 'Steel item not found.' });
         if (!item.IsActive) return resp(400, { error: 'Steel item ' + item.ItemCode + ' is inactive.' });
+        if (item.BillingUnit === 'Piece' && !Number.isInteger(qty)) {
+          return resp(400, { error: 'Stock-In quantity for Piece-billed item "' + item.ItemCode + '" must be a whole number of pieces.' });
+        }
 
         const batchNo = nextSeqCode(st.StockBatch, 'BatchNo', 'B-' + todayIso().slice(0, 4) + '-');
         const batch = {
@@ -5252,10 +5444,13 @@
         const qty = round3(Number(pick(b, 'quantity', 'Quantity', 'quantityQty', 'QuantityKg', 'quantityKg')));
         const reason = cleanStr(pick(b, 'Reason', 'reason'), 255);
         if (!itemId || !Number.isFinite(qty) || qty === 0 || !reason) {
-          return resp(400, { error: 'Item, non-zero adjustment quantity, and mandatory reason are required (REQ060).' });
+          return resp(400, { error: 'Item, non-zero adjustment quantity, and mandatory reason are required.' });
         }
         const item = st.SteelItem.find((x) => x.ItemID === itemId);
         if (!item) return resp(404, { error: 'Steel item not found.' });
+        if (item.BillingUnit === 'Piece' && !Number.isInteger(qty)) {
+          return resp(400, { error: 'Adjustment quantity for Piece-billed item "' + item.ItemCode + '" must be a whole number of pieces.' });
+        }
         const rawBatchId = pick(b, 'BatchID', 'batchId');
         const batchId = rawBatchId !== undefined && rawBatchId !== null && String(rawBatchId).trim() !== '' ? Number(rawBatchId) : null;
         const refNoInput = cleanStr(pick(b, 'ReferenceNo', 'referenceNo'), 30);
@@ -5729,6 +5924,9 @@
         const deny = requireRoles(user, [ROLES.ADMIN]);
         if (deny) return deny;
         const uid = Number(match[1]);
+        if (uid === user.userId) {
+          return resp(400, { error: 'You cannot force-reset your own account password. Use Change Password instead.' });
+        }
         const u = st.UserAccount.find((x) => x.UserID === uid);
         if (!u) return resp(404, { error: 'User not found.' });
         const tempPassword = String(pick(b, 'TempPassword', 'tempPassword', 'newPassword', 'password') || '');
@@ -5748,6 +5946,15 @@
         const uid = query.userId ? Number(query.userId) : null;
         const fromDate = cleanStr(query.from, 10);
         const toDate = cleanStr(query.to, 10);
+        if (fromDate && !isValidIsoDate(fromDate)) {
+          return resp(400, { error: 'Invalid "from" date. Use YYYY-MM-DD.' });
+        }
+        if (toDate && !isValidIsoDate(toDate)) {
+          return resp(400, { error: 'Invalid "to" date. Use YYYY-MM-DD.' });
+        }
+        if (fromDate && toDate && fromDate > toDate) {
+          return resp(400, { error: 'Start date ("from") cannot be later than end date ("to").' });
+        }
         const q = String(query.q || '').trim().toLowerCase();
         const limit = Math.min(500, Math.max(1, Number(query.limit) || 200));
         const list = st.AuditLog
@@ -5773,8 +5980,14 @@
         const deny = requireRoles(user, [ROLES.ADMIN]);
         if (deny) return deny;
         const today = todayIso();
-        const from = String(query.from || addDaysIso(today, -180)).slice(0, 10);
-        const to = String(query.to || today).slice(0, 10);
+        const from = String(query.from || addDaysIso(today, -180)).trim();
+        const to = String(query.to || today).trim();
+        if (!isValidIsoDate(from) || !isValidIsoDate(to)) {
+          return resp(400, { error: 'Invalid date range. Both "from" and "to" must be valid YYYY-MM-DD dates.' });
+        }
+        if (from > to) {
+          return resp(400, { error: 'Start date ("from") cannot be later than end date ("to").' });
+        }
         const dMap = new Map();
         const mMap = new Map();
         const rows = [];
@@ -5969,14 +6182,79 @@
 
       if (m === 'GET' && path === '/api/ai/history') {
         const list = st.AIQueryLog
-          .filter((x) => user.roleName === ROLES.ADMIN || x.UserID === user.userId)
+          .filter((x) => Number(x.UserID) === Number(user.userId))
           .map((x) => {
             const u = st.UserAccount.find((a) => a.UserID === x.UserID) || {};
-            return { ...x, Username: u.Username || '', FullName: u.FullName || '', RoleName: getRoleName(st, u.RoleID) };
+            const rawSql = String(x.GeneratedSQL || '').trim();
+            return {
+              ...x,
+              HasSql: Boolean(rawSql && !/^--/.test(rawSql)),
+              Username: u.Username || '',
+              FullName: u.FullName || '',
+              RoleName: getRoleName(st, u.RoleID)
+            };
           })
           .sort((a, b) => String(b.AskedAt).localeCompare(String(a.AskedAt)) || b.QueryID - a.QueryID)
-          .slice(0, user.roleName === ROLES.ADMIN ? 50 : 30);
+          .slice(0, 30);
         return resp(200, list);
+      }
+
+      if (m === 'GET' && (match = path.match(/^\/api\/ai\/history\/(\d+)$/))) {
+        const qid = Number(match[1]);
+        const entry = st.AIQueryLog.find(
+          (x) => Number(x.QueryID) === qid && Number(x.UserID) === Number(user.userId)
+        );
+        if (!entry) {
+          return resp(404, { error: 'Query history record not found.' });
+        }
+        if (!entry.WasExecuted) {
+          const replayBlocked = handleAIQuery(st, user, entry.QuestionText, {
+            skipLog: true,
+            fromHistory: true,
+            historyRecord: entry
+          });
+          if (replayBlocked && replayBlocked.data && replayBlocked.data.blocked) {
+            return replayBlocked;
+          }
+          const fallbackBlockedMsg =
+            'This past query was blocked or refused under your ' + user.roleName + ' read-only security guardrails and was not executed.';
+          return resp(200, {
+            queryId: entry.QueryID,
+            question: entry.QuestionText,
+            askedAt: entry.AskedAt,
+            fromHistory: true,
+            blocked: true,
+            executed: false,
+            wasExecuted: false,
+            responseType: 'blocked',
+            answer: fallbackBlockedMsg,
+            summary: fallbackBlockedMsg,
+            navigationActions: [],
+            sql: null,
+            generatedSql: null,
+            columns: [],
+            rows: [],
+            rowCount: 0,
+            linkTarget: { type: null, idField: null },
+            engine: 'history',
+            provider: null,
+            model: null,
+            liveAiConfigured: false,
+            tokensUsed: 0,
+            cached: false,
+            sessionTokensUsed: 0,
+            sessionGroqCalls: 0
+          });
+        }
+        return handleAIQuery(st, user, entry.QuestionText, {
+          skipLog: true,
+          fromHistory: true,
+          historyRecord: entry
+        });
+      }
+
+      if (m === 'GET' && path.startsWith('/api/ai/history/')) {
+        return resp(400, { error: 'Invalid query history ID.' });
       }
 
       if (m === 'POST' && path === '/api/ai/query') {

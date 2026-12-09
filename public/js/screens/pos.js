@@ -451,8 +451,8 @@
       const hasFixedLimit = cust && cust.CreditLimit != null && cust.CreditLimit !== '' && Number(cust.CreditLimit) > 0;
       const creditLimitVal = hasFixedLimit ? Number(cust.CreditLimit) : null;
       const currentUnpaidVal = Number(cust?.CurrentUnpaidBalance || 0);
-      const projectedCreditVal = Math.round((currentUnpaidVal + totalAmount) * 100) / 100;
-      const creditExceeds = state.paymentMethod === 'Credit' && hasFixedLimit && totalAmount > 0
+      const projectedCreditVal = Math.round((currentUnpaidVal + netDue) * 100) / 100;
+      const creditExceeds = state.paymentMethod === 'Credit' && hasFixedLimit && netDue > 0
         && projectedCreditVal > creditLimitVal;
 
       const refCfg = REF_CONFIG[state.paymentMethod] || null;
@@ -744,7 +744,7 @@
               ${refCfg ? `
                 <div class="form-group mb-3">
                   <label for="pos-ref-inp">${kb.esc(refCfg.label)} ${refCfg.required ? '<span class="req">*</span>' : ''}</label>
-                  <input type="text" id="pos-ref-inp" class="form-control" maxlength="80"
+                  <input type="text" id="pos-ref-inp" class="form-control" maxlength="50"
                     value="${kb.esc(state.paymentReference)}" placeholder="${kb.esc(refCfg.placeholder)}" />
                 </div>
               ` : ''}

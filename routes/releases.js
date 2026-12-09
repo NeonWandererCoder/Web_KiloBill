@@ -473,6 +473,13 @@ router.post(
             err.statusCode = 400;
             throw err;
           }
+          if (oi.BillingUnit === 'Piece' && Math.abs(qty - Math.round(qty)) > 0.0001) {
+            const err = new Error(
+              `${oi.ItemCode} is billed per Piece and requires a whole-number release quantity.`
+            );
+            err.statusCode = 400;
+            throw err;
+          }
           const remaining = round3(Number(oi.OrderedQty) - Number(oi.AlreadyReleasedQty));
           if (remaining <= 0.0005) {
             const err = new Error(
@@ -725,6 +732,22 @@ router.put(
             const err = new Error(`ReleaseItemID ${releaseItemId}: verifiedQty must be > 0 when provided.`);
             err.statusCode = 400;
             throw err;
+          }
+          if (existing.BillingUnit === 'Piece') {
+            if (Math.abs(drQty - Math.round(drQty)) > 0.0001) {
+              const err = new Error(
+                `${existing.ItemCode} is billed per Piece and requires a whole-number Delivery Receipt quantity.`
+              );
+              err.statusCode = 400;
+              throw err;
+            }
+            if (hasExplicitVerified && Math.abs(explicitVerifiedQty - Math.round(explicitVerifiedQty)) > 0.0001) {
+              const err = new Error(
+                `${existing.ItemCode} is billed per Piece and requires a whole-number Verified quantity.`
+              );
+              err.statusCode = 400;
+              throw err;
+            }
           }
 
           const reportedQty = round3(Number(existing.ReportedKg));

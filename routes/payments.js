@@ -207,7 +207,7 @@ router.post(
           err.statusCode = 400;
           throw err;
         }
-        if (totalApplied > round2(remaining + 0.01)) {
+        if (totalApplied > remaining + 0.001) {
           const err = new Error(
             `Total applied (PHP ${totalApplied.toFixed(2)}) exceeds remaining balance (PHP ${remaining.toFixed(2)}) on ${currentInv.InvoiceNo}.`
           );

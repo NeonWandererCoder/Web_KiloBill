@@ -899,11 +899,22 @@
       const contentEl = bodyEl.querySelector('#rep-sales-content');
 
       async function loadSales() {
+        if (state.from && state.to && state.from > state.to) {
+          kb.toast('From date cannot be later than To date.', 'warning');
+          contentEl.innerHTML = `<div class="alert alert-danger"><strong>Invalid Date Range:</strong> From date (${kb.esc(state.from)}) cannot be later than To date (${kb.esc(state.to)}).</div>`;
+          return;
+        }
         contentEl.innerHTML = `<div class="loading-box"><div class="spinner"></div><span>Loading daily sales...</span></div>`;
-        const data = await kb.api(
-          'GET',
-          `/reports/daily-sales?from=${encodeURIComponent(state.from)}&to=${encodeURIComponent(state.to)}`
-        );
+        let data;
+        try {
+          data = await kb.api(
+            'GET',
+            `/reports/daily-sales?from=${encodeURIComponent(state.from)}&to=${encodeURIComponent(state.to)}`
+          );
+        } catch (err) {
+          contentEl.innerHTML = `<div class="alert alert-danger">${kb.esc(err.message)}</div>`;
+          return;
+        }
         state.salesData = data;
         const s = data.summary || {};
         const dailySeries = Array.isArray(data.dailySeries) ? data.dailySeries : [];
@@ -1545,7 +1556,7 @@
             <td class="text-xs text-muted num">${u.LastLoginAt ? kb.fmtDateTime(u.LastLoginAt) : 'Never signed in'}</td>
             <td class="text-right">
               <div class="action-btns">
-                <button type="button" class="btn btn-outline btn-xs" data-reset-user="${u.UserID}">Reset Password</button>
+                <button type="button" class="btn btn-outline btn-xs" data-reset-user="${u.UserID}" ${isSelf ? 'disabled title="Use Change Password in the topbar to update your own password"' : ''}>Reset Password</button>
                 <button type="button" class="btn ${u.IsActive ? 'btn-danger-outline' : 'btn-success'} btn-xs"
                         data-toggle-user="${u.UserID}" ${isSelf ? 'disabled title="Cannot deactivate your own account"' : ''}>
                   ${u.IsActive ? 'Deactivate' : 'Activate'}
@@ -1901,6 +1912,11 @@
     }
 
     async function loadLogs() {
+      if (state.from && state.to && state.from > state.to) {
+        kb.toast('From date cannot be later than To date.', 'warning');
+        tbody.innerHTML = `<tr><td colspan="8" class="text-center text-danger" style="padding:24px;">Invalid date range: From date cannot be later than To date.</td></tr>`;
+        return;
+      }
       tbody.innerHTML = `<tr><td colspan="8" class="text-center text-muted" style="padding:24px;">Loading...</td></tr>`;
       const qs = new URLSearchParams();
       if (state.tableName) qs.set('tableName', state.tableName);
@@ -1909,7 +1925,13 @@
       if (state.to) qs.set('to', state.to);
       if (state.q.trim()) qs.set('q', state.q.trim());
 
-      const res = await kb.api('GET', `/audit-logs?${qs.toString()}`);
+      let res;
+      try {
+        res = await kb.api('GET', `/audit-logs?${qs.toString()}`);
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="8" class="text-center text-danger" style="padding:24px;">${kb.esc(err.message)}</td></tr>`;
+        return;
+      }
       state.logs = Array.isArray(res) ? res : (res.logs || []);
 
       if (!state.logs.length) {
@@ -2009,7 +2031,10 @@
       sessionTokensUsed: 0,
       sessionGroqCalls: 0,
       history: [],
-      exchanges: []
+      exchanges: [],
+      activeHistoryId: null,
+      isAsking: false,
+      loadingHistoryId: null
     };
 
     function formatProviderLabel(provider) {
@@ -2022,6 +2047,9 @@
 
     function formatEngineMetaTag(res) {
       const eng = String(res && res.engine ? res.engine : 'offline').trim().toLowerCase();
+      if ((res && res.fromHistory) || eng === 'history') {
+        return `<span class="badge ai-history-badge" title="Loaded from Query History without calling external AI or creating a duplicate log entry">From History &middot; 0 tokens</span>`;
+      }
       const tokens = Number(res && res.tokensUsed ? res.tokensUsed : 0);
       const cached = Boolean(res && res.cached);
       if (eng !== 'offline') {
@@ -2355,7 +2383,7 @@
             <div class="card-header">
               <div>
                 <div class="card-title">Query History</div>
-                <div class="card-subtitle">Recent assistant queries</div>
+                <div class="card-subtitle">Click any entry to view (0 tokens)</div>
               </div>
               <button type="button" class="btn btn-ghost btn-xs" id="ai-hist-refresh">Refresh</button>
             </div>
@@ -2429,6 +2457,16 @@
       });
     });
 
+    function setAskingBusy(busy) {
+      state.isAsking = Boolean(busy);
+      submitBtn.disabled = state.isAsking;
+      inputEl.disabled = state.isAsking;
+      submitBtn.textContent = state.isAsking ? 'Running...' : 'Ask KiloBill AI';
+      startersEl.querySelectorAll('.ai-starter-chip').forEach((chip) => {
+        chip.disabled = state.isAsking;
+      });
+    }
+
     async function loadStartersAndHistory() {
       const [sRes, hRes] = await Promise.all([
         kb.api('GET', '/ai/starters'),
@@ -2457,6 +2495,7 @@
 
       startersEl.querySelectorAll('.ai-starter-chip').forEach((chip) => {
         chip.addEventListener('click', () => {
+          if (state.isAsking) return;
           const q = chip.getAttribute('data-starter');
           inputEl.value = q;
           runQuery(q);
@@ -2472,12 +2511,20 @@
         return;
       }
       histEl.innerHTML = state.history.slice(0, 20).map((h) => {
+        const qid = Number(h.QueryID || 0);
         const rowCnt = Number(h.ResultRowCount ?? 0);
-        const statusHtml = h.WasExecuted
-          ? `<span class="text-success font-semibold">${rowCnt > 0 ? `${rowCnt} row${rowCnt === 1 ? '' : 's'}` : 'Answered'}</span>`
-          : '<span class="text-danger font-semibold">Blocked / Refused</span>';
+        const hasSql = Boolean(h.HasSql ?? (h.GeneratedSQL && !/^--/.test(String(h.GeneratedSQL).trim())));
+        const isActive = state.activeHistoryId !== null && Number(state.activeHistoryId) === qid;
+        const isLoading = state.loadingHistoryId !== null && Number(state.loadingHistoryId) === qid;
+        const statusHtml = !h.WasExecuted
+          ? '<span class="text-danger font-semibold">Blocked / Refused</span>'
+          : rowCnt > 0
+            ? `<span class="text-success font-semibold">${rowCnt} row${rowCnt === 1 ? '' : 's'}</span>`
+            : hasSql
+              ? '<span class="text-success font-semibold">0 rows</span>'
+              : '<span class="text-navy font-semibold">Answered</span>';
         return `
-          <div class="ai-history-item" data-rerun="${kb.esc(h.QuestionText)}">
+          <div class="ai-history-item ${isActive ? 'active' : ''} ${isLoading ? 'is-loading' : ''}" data-query-id="${qid}" title="Click to view this past query result (0 tokens, no duplicate log)">
             <div class="ai-history-q">${kb.esc(h.QuestionText)}</div>
             <div class="ai-history-meta">
               <span>${statusHtml}</span>
@@ -2489,11 +2536,54 @@
 
       histEl.querySelectorAll('.ai-history-item').forEach((item) => {
         item.addEventListener('click', () => {
-          const q = item.getAttribute('data-rerun');
-          inputEl.value = q;
-          runQuery(q);
+          const qid = Number(item.getAttribute('data-query-id'));
+          if (qid > 0) viewHistoryItem(qid);
         });
       });
+    }
+
+    async function viewHistoryItem(queryId) {
+      const id = Number(queryId);
+      if (!id || state.isAsking || state.loadingHistoryId) return;
+
+      state.loadingHistoryId = id;
+      state.activeHistoryId = id;
+      renderHistory();
+
+      try {
+        const res = await kb.api('GET', `/ai/history/${encodeURIComponent(id)}`);
+        if (typeof res.sessionTokensUsed === 'number') state.sessionTokensUsed = res.sessionTokensUsed;
+        if (typeof res.sessionGroqCalls === 'number') state.sessionGroqCalls = res.sessionGroqCalls;
+        if (typeof res.liveAiConfigured === 'boolean') state.liveAiConfigured = res.liveAiConfigured;
+        if (res.provider !== undefined) state.provider = res.provider;
+        renderEngineStatusBar();
+
+        const resolvedQuestion = String(res.question || '').trim() ||
+          ((state.history.find((h) => Number(h.QueryID) === id) || {}).QuestionText || '');
+
+        // Replace any previous history viewer card or matching queryId card — NEVER stack duplicates
+        state.exchanges = state.exchanges.filter(
+          (ex) => !ex.fromHistory && Number(ex.queryId || 0) !== id
+        );
+        state.exchanges.unshift({
+          queryId: Number(res.queryId || id),
+          question: resolvedQuestion,
+          result: { ...res, fromHistory: true },
+          at: res.askedAt || new Date().toISOString(),
+          fromHistory: true
+        });
+        renderExchanges();
+
+        const topCard = feedEl.querySelector('.ai-exchange-history');
+        if (topCard && typeof topCard.scrollIntoView === 'function') {
+          topCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      } catch (err) {
+        kb.toast(err.message || 'Unable to load query history entry.', 'error');
+      } finally {
+        state.loadingHistoryId = null;
+        renderHistory();
+      }
     }
 
     function renderExchanges() {
@@ -2509,9 +2599,13 @@
         const cols = filteredCols.length ? filteredCols : allCols;
         const answerText = res.answer || res.summary || '';
         const rawSql = String(res.sql || res.generatedSql || '').trim();
+        const isGreeting = res.responseType === 'greeting';
         const isNavOnly = res.responseType === 'navigation' || /^--\s*NAVIGATION/i.test(rawSql);
         const isExecuted = Boolean(res.wasExecuted ?? res.executed);
-        const hasRealSql = Boolean(rawSql && !isNavOnly && !/^--/.test(rawSql));
+        const isFromHistory = Boolean(
+          ex.fromHistory || res.fromHistory || String(res.engine || '').toLowerCase() === 'history'
+        );
+        const hasRealSql = Boolean(rawSql && !isNavOnly && !isGreeting && !/^--/.test(rawSql));
         const navActions = Array.isArray(res.navigationActions)
           ? res.navigationActions.filter((a) => a && a.screen)
           : [];
@@ -2521,16 +2615,18 @@
 
         const headerBadgeHtml = res.blocked
           ? kb.statusBadge('Blocked')
-          : isNavOnly
-            ? '<span class="badge badge-navy">System Guide</span>'
-            : isExecuted
-              ? `<span class="badge badge-success">${rows.length} row${rows.length === 1 ? '' : 's'}</span>`
-              : '<span class="badge badge-warning">Not Executed</span>';
+          : isGreeting
+            ? '<span class="badge badge-info">Assistant</span>'
+            : isNavOnly
+              ? '<span class="badge badge-navy">System Guide</span>'
+              : isExecuted
+                ? `<span class="badge badge-success">${rows.length} row${rows.length === 1 ? '' : 's'}</span>`
+                : '<span class="badge badge-warning">Not Executed</span>';
 
         const engineMetaHtml = formatEngineMetaTag(res);
 
         return `
-          <div class="ai-exchange">
+          <div class="ai-exchange ${isFromHistory ? 'ai-exchange-history' : ''}" data-query-id="${ex.queryId || ''}">
             <div class="ai-q-header">
               <div class="ai-q-text">"${kb.esc(ex.question)}"</div>
               <div class="flex flex-wrap items-center gap-2">${engineMetaHtml}${headerBadgeHtml}</div>
@@ -2579,6 +2675,13 @@
                   </table>
                 </div>
               ` : ''}
+
+              ${isFromHistory ? `
+                <div class="ai-history-footer-bar">
+                  <span class="text-xs text-muted">Originally asked ${kb.fmtDateTime(res.askedAt || ex.at)}</span>
+                  <button type="button" class="btn btn-ghost btn-xs ai-rerun-btn" data-ex="${exIdx}" title="Run this question again as a fresh query">Re-run New Query</button>
+                </div>
+              ` : ''}
             </div>
           </div>
         `;
@@ -2599,6 +2702,17 @@
         });
       });
 
+      // Wire explicit Re-run New Query button on history cards
+      feedEl.querySelectorAll('.ai-rerun-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (state.isAsking) return;
+          const ex = state.exchanges[Number(btn.getAttribute('data-ex'))];
+          if (!ex || !ex.question) return;
+          inputEl.value = ex.question;
+          runQuery(ex.question);
+        });
+      });
+
       // Wire row click-through navigation
       feedEl.querySelectorAll('tr.row-clickable').forEach((tr) => {
         tr.addEventListener('click', () => {
@@ -2614,11 +2728,11 @@
     }
 
     async function runQuery(question) {
+      if (state.isAsking) return;
       const q = String(question || '').trim();
       if (!q) return;
 
-      submitBtn.disabled = true;
-      submitBtn.textContent = 'Running...';
+      setAskingBusy(true);
       try {
         const payload = { question: q, mode: state.liveAiConfigured ? state.queryMode : 'smart' };
         const res = await kb.api('POST', '/ai/query', payload);
@@ -2628,7 +2742,15 @@
         if (res.provider !== undefined) state.provider = res.provider;
         if (res.liveAiConfigured && res.model) state.model = res.model;
         renderEngineStatusBar();
-        state.exchanges.unshift({ question: q, result: res, at: new Date().toISOString() });
+        const newQid = res.queryId ? Number(res.queryId) : null;
+        state.activeHistoryId = newQid;
+        state.exchanges.unshift({
+          queryId: newQid,
+          question: q,
+          result: res,
+          at: new Date().toISOString(),
+          fromHistory: false
+        });
         renderExchanges();
         // Refresh history sidebar in background
         kb.api('GET', '/ai/history').then((h) => {
@@ -2638,20 +2760,22 @@
       } catch (err) {
         kb.toast(err.message, 'error');
       } finally {
-        submitBtn.disabled = false;
-        submitBtn.textContent = 'Ask KiloBill AI';
+        setAskingBusy(false);
       }
     }
 
     container.querySelector('#ai-query-form').addEventListener('submit', (ev) => {
       ev.preventDefault();
+      if (state.isAsking) return;
       runQuery(inputEl.value);
     });
 
     clearBtn.addEventListener('click', () => {
       state.exchanges = [];
+      state.activeHistoryId = null;
       inputEl.value = '';
       renderExchanges();
+      renderHistory();
       inputEl.focus();
       kb.toast('Started a fresh AI conversation.', 'info');
     });

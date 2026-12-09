@@ -459,7 +459,7 @@
             const ewt = Math.max(0, parseFloat(ewtInp.value) || 0);
             const applied = Math.round((amt + ewt) * 100) / 100;
             const newBal = Math.round((rem - applied) * 100) / 100;
-            const over = applied > rem + 0.01;
+            const over = applied > rem + 0.001;
 
             previewEl.innerHTML = `
               <div class="balance-preview-box">
@@ -475,13 +475,13 @@
                 </div>
                 <div class="balance-preview-col is-highlight">
                   <div class="balance-preview-label">New Remaining Balance</div>
-                  <div class="balance-preview-value num ${over ? 'is-danger' : newBal <= 0.01 ? 'is-credit' : ''}">
+                  <div class="balance-preview-value num ${over ? 'is-danger' : newBal <= 0.001 ? 'is-credit' : ''}">
                     ${kb.fmtPeso(Math.max(0, newBal))}
                   </div>
                   <div class="balance-preview-sub">
                     ${over
                       ? `Exceeds balance by ${kb.fmtPeso(applied - rem)}`
-                      : newBal <= 0.01
+                      : newBal <= 0.001
                         ? 'PAID IN FULL &#10003;'
                         : 'Partially Paid'}
                   </div>
@@ -684,6 +684,72 @@
         reloadRows();
       });
 
+      function openInvoiceLedgerModal(invId) {
+        const invObj = state.invoices.find((i) => Number(i.InvoiceID) === invId);
+        kb.openModal({
+          title: `Invoice Summary — ${invObj?.InvoiceNo || '#' + invId}`,
+          size: 'md',
+          bodyHtml: '<div class="loading-box"><div class="spinner"></div><span>Loading invoice ledger...</span></div>'
+        });
+        kb.api('GET', `/invoices/${invId}`).then((d) => {
+          const iv = d.invoice || d;
+          const lns = d.lines || [];
+          const invEwt = Number(iv.InvoiceWithholdingTax || 0);
+          const payEwt = Number(iv.PaymentWithholdingTotal || 0);
+          kb.openModal({
+            title: `Invoice Ledger — ${iv.InvoiceNo}`,
+            subtitle: `${iv.CustomerName}${iv.DeliveryReceiptNo ? ' · DR ' + iv.DeliveryReceiptNo : ''} · Due ${kb.fmtDate(iv.DueDate)}`,
+            size: 'lg',
+            bodyHtml: `
+              <div class="balance-preview-box" style="margin-top:0;">
+                <div class="balance-preview-col">
+                  <div class="balance-preview-label">Invoice Total (${Number(iv.VATRate) === 0 ? 'VAT-Exempt' : '12% VAT-Inc'})</div>
+                  <div class="balance-preview-value num">${kb.fmtPeso(iv.TotalAmount)}</div>
+                  <div class="balance-preview-sub">Vatable ${kb.fmtPeso(iv.Subtotal)} · VAT ${kb.fmtPeso(iv.VATAmount)}</div>
+                </div>
+                <div class="balance-preview-col">
+                  <div class="balance-preview-label">Paid + EWT Applied</div>
+                  <div class="balance-preview-value num is-credit">${kb.fmtPeso(Number(iv.PaidTotal || 0) + Number(iv.WithholdingTotal || 0))}</div>
+                  <div class="balance-preview-sub">Paid ${kb.fmtPeso(iv.PaidTotal || 0)} · Inv EWT ${kb.fmtPeso(invEwt)} · Pay EWT ${kb.fmtPeso(payEwt)}</div>
+                </div>
+                <div class="balance-preview-col is-highlight">
+                  <div class="balance-preview-label">Remaining Balance</div>
+                  <div class="balance-preview-value num">${kb.fmtPeso(Math.max(0, Number(iv.RemainingBalance || 0)))}</div>
+                  <div class="balance-preview-sub">${kb.esc(iv.PaymentStatus)}</div>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Steel Item</th><th>Unit</th><th class="text-right">Qty</th><th class="text-right">Unit Price</th><th class="text-right">Line Total</th></tr></thead>
+                  <tbody>
+                    ${lns.map((ln) => `
+                      <tr>
+                        <td><strong>${kb.esc(ln.ItemCode)}</strong> — ${kb.esc(ln.ItemName)}</td>
+                        <td>${kb.unitBadge(ln)}</td>
+                        <td class="num text-right">${kb.fmtQty(ln.Quantity ?? ln.QuantityKg, ln)}</td>
+                        <td class="num text-right">${kb.fmtUnitPrice(ln.UnitPrice ?? ln.PricePerKg, ln)}</td>
+                        <td class="num text-right font-semibold">${kb.fmtPeso(ln.LineTotal)}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            `,
+            footerHtml: `
+              ${isAccounting && Number(iv.RemainingBalance || 0) > 0 ? `<button class="btn btn-primary" id="btn-quick-inv-pay">Record Payment</button>` : ''}
+              <button class="btn btn-secondary" onclick="window.KiloBill.closeModal()">Close</button>
+            `,
+            onMount: (mEl) => {
+              const pBtn = mEl.querySelector('#btn-quick-inv-pay');
+              if (pBtn) pBtn.addEventListener('click', () => openRecordPaymentModal(iv));
+            }
+          });
+        }).catch((err) => {
+          kb.closeModal();
+          kb.toast(err.message, 'error');
+        });
+      }
+
       tbody.addEventListener('click', (e) => {
         const invBtn = e.target.closest('.btn-rec-jump-inv');
         if (invBtn && invBtn.dataset.invId) {
@@ -691,70 +757,7 @@
           if (kb.hasRole('Billing Clerk')) {
             kb.navigateTo('invoices', { openId: invId });
           } else {
-            // Accounting / Admin quick invoice ledger preview modal
-            const invObj = state.invoices.find((i) => Number(i.InvoiceID) === invId);
-            kb.openModal({
-              title: `Invoice Summary — ${invObj?.InvoiceNo || '#' + invId}`,
-              size: 'md',
-              bodyHtml: '<div class="loading-box"><div class="spinner"></div><span>Loading invoice ledger...</span></div>'
-            });
-            kb.api('GET', `/invoices/${invId}`).then((d) => {
-              const iv = d.invoice || d;
-              const lns = d.lines || [];
-              const invEwt = Number(iv.InvoiceWithholdingTax || 0);
-              const payEwt = Number(iv.PaymentWithholdingTotal || 0);
-              kb.openModal({
-                title: `Invoice Ledger — ${iv.InvoiceNo}`,
-                subtitle: `${iv.CustomerName}${iv.DeliveryReceiptNo ? ' · DR ' + iv.DeliveryReceiptNo : ''} · Due ${kb.fmtDate(iv.DueDate)}`,
-                size: 'lg',
-                bodyHtml: `
-                  <div class="balance-preview-box" style="margin-top:0;">
-                    <div class="balance-preview-col">
-                      <div class="balance-preview-label">Invoice Total (${Number(iv.VATRate) === 0 ? 'VAT-Exempt' : '12% VAT-Inc'})</div>
-                      <div class="balance-preview-value num">${kb.fmtPeso(iv.TotalAmount)}</div>
-                      <div class="balance-preview-sub">Vatable ${kb.fmtPeso(iv.Subtotal)} · VAT ${kb.fmtPeso(iv.VATAmount)}</div>
-                    </div>
-                    <div class="balance-preview-col">
-                      <div class="balance-preview-label">Paid + EWT Applied</div>
-                      <div class="balance-preview-value num is-credit">${kb.fmtPeso(Number(iv.PaidTotal || 0) + Number(iv.WithholdingTotal || 0))}</div>
-                      <div class="balance-preview-sub">Paid ${kb.fmtPeso(iv.PaidTotal || 0)} · Inv EWT ${kb.fmtPeso(invEwt)} · Pay EWT ${kb.fmtPeso(payEwt)}</div>
-                    </div>
-                    <div class="balance-preview-col is-highlight">
-                      <div class="balance-preview-label">Remaining Balance</div>
-                      <div class="balance-preview-value num">${kb.fmtPeso(Math.max(0, Number(iv.RemainingBalance || 0)))}</div>
-                      <div class="balance-preview-sub">${kb.esc(iv.PaymentStatus)}</div>
-                    </div>
-                  </div>
-                  <div class="table-wrap">
-                    <table class="data-table">
-                      <thead><tr><th>Steel Item</th><th>Unit</th><th class="text-right">Qty</th><th class="text-right">Unit Price</th><th class="text-right">Line Total</th></tr></thead>
-                      <tbody>
-                        ${lns.map((ln) => `
-                          <tr>
-                            <td><strong>${kb.esc(ln.ItemCode)}</strong> — ${kb.esc(ln.ItemName)}</td>
-                            <td>${kb.unitBadge(ln)}</td>
-                            <td class="num text-right">${kb.fmtQty(ln.Quantity ?? ln.QuantityKg, ln)}</td>
-                            <td class="num text-right">${kb.fmtUnitPrice(ln.UnitPrice ?? ln.PricePerKg, ln)}</td>
-                            <td class="num text-right font-semibold">${kb.fmtPeso(ln.LineTotal)}</td>
-                          </tr>
-                        `).join('')}
-                      </tbody>
-                    </table>
-                  </div>
-                `,
-                footerHtml: `
-                  ${isAccounting && Number(iv.RemainingBalance || 0) > 0 ? `<button class="btn btn-primary" id="btn-quick-inv-pay">Record Payment</button>` : ''}
-                  <button class="btn btn-secondary" onclick="window.KiloBill.closeModal()">Close</button>
-                `,
-                onMount: (mEl) => {
-                  const pBtn = mEl.querySelector('#btn-quick-inv-pay');
-                  if (pBtn) pBtn.addEventListener('click', () => openRecordPaymentModal(iv));
-                }
-              });
-            }).catch((err) => {
-              kb.closeModal();
-              kb.toast(err.message, 'error');
-            });
+            openInvoiceLedgerModal(invId);
           }
           return;
         }
@@ -774,6 +777,11 @@
       });
 
       await reloadRows();
+      const deepLinkInvId = Number(params?.openId || params?.highlightId || 0);
+      if (deepLinkInvId > 0 && !state._deepLinkHandled) {
+        state._deepLinkHandled = true;
+        openInvoiceLedgerModal(deepLinkInvId);
+      }
     }
 
     async function renderAgingTab() {

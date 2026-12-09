@@ -602,11 +602,13 @@
             function calcLine(l) {
               const item = getCatalogItem(l.itemId);
               const qty = Math.max(0, Number(l.orderedQty) || 0);
-              const disc = Math.min(100, Math.max(0, Number(l.discountPct) || 0));
+              const rawDisc = l.discountPct === '' || l.discountPct === null || l.discountPct === undefined ? 0 : Number(l.discountPct);
+              const discValid = Number.isFinite(rawDisc) && rawDisc >= 0 && rawDisc <= 100;
+              const disc = discValid ? rawDisc : 0;
               const listRate = itemUnitPrice(item);
               const netRate = round2(listRate * (1 - disc / 100));
               const lineTotal = round2(qty * netRate);
-              return { item, qty, disc, listRate, netRate, lineTotal };
+              return { item, qty, rawDisc, discValid, disc, listRate, netRate, lineTotal };
             }
 
             function updateTotalsAndCreditWarning() {
@@ -773,8 +775,8 @@
               const discInp = e.target.closest('.no-disc-inp');
               if (!qtyInp && !discInp) return;
               const idx = Number((qtyInp || discInp).dataset.idx);
-              if (qtyInp) lines[idx].orderedQty = parseFloat(qtyInp.value) || 0;
-              if (discInp) lines[idx].discountPct = Math.min(100, Math.max(0, parseFloat(discInp.value) || 0));
+              if (qtyInp) lines[idx].orderedQty = qtyInp.value.trim() === '' ? 0 : parseFloat(qtyInp.value);
+              if (discInp) lines[idx].discountPct = discInp.value.trim() === '' ? 0 : parseFloat(discInp.value);
 
               const tr = (qtyInp || discInp).closest('tr');
               const c = calcLine(lines[idx]);
@@ -782,6 +784,9 @@
               const stock = itemStockQty(c.item);
               const stockCell = tr.querySelector('.no-stock-cell');
               const totalCell = tr.querySelector('.no-total-cell');
+              if (discInp) {
+                discInp.style.borderColor = c.discValid ? '' : '#DC2626';
+              }
               if (stockCell) {
                 stockCell.innerHTML = c.qty <= 0
                   ? `<span class="badge badge-neutral">Enter ${isPc ? 'pcs' : 'kg'}</span>`
@@ -789,10 +794,14 @@
                     ? `<span class="badge badge-success">In Stock (${kb.fmtQty(stock, c.item)})</span>`
                     : `<span class="badge badge-warning">Req. Production (Avail: ${kb.fmtQty(stock, c.item)})</span>`;
               }
-              if (totalCell) totalCell.textContent = kb.fmtPeso(c.lineTotal);
+              if (totalCell) {
+                totalCell.innerHTML = c.discValid
+                  ? kb.fmtPeso(c.lineTotal)
+                  : '<span class="text-danger font-semibold">Invalid %</span>';
+              }
               const rateTd = tr.children[2];
               if (rateTd) {
-                rateTd.innerHTML = `<div>${kb.fmtUnitPrice(c.listRate, c.item)}</div>${c.disc > 0 ? `<div class="text-xs text-copper">Net ${kb.fmtUnitPrice(c.netRate, c.item)}</div>` : ''}`;
+                rateTd.innerHTML = `<div>${kb.fmtUnitPrice(c.listRate, c.item)}</div>${c.discValid && c.disc > 0 ? `<div class="text-xs text-copper">Net ${kb.fmtUnitPrice(c.netRate, c.item)}</div>` : ''}`;
               }
               updateTotalsAndCreditWarning();
             });
@@ -811,21 +820,29 @@
                 kb.toast('Please select a customer.', 'warning');
                 return;
               }
-              const validItems = lines
-                .filter((l) => Number(l.itemId) > 0 && Number(l.orderedQty) > 0)
-                .map((l) => ({
-                  itemId: Number(l.itemId),
-                  orderedQty: Number(l.orderedQty),
-                  discountPct: Math.min(100, Math.max(0, Number(l.discountPct) || 0))
-                }));
-              if (!validItems.length || validItems.length !== lines.length) {
-                kb.toast('All order lines must have a valid steel item and positive quantity/weight.', 'warning');
-                return;
+              for (const l of lines) {
+                const itemId = Number(l.itemId);
+                const orderedQty = Number(l.orderedQty);
+                if (!(itemId > 0) || !(orderedQty > 0)) {
+                  kb.toast('All order lines must have a valid steel item and positive quantity/weight.', 'warning');
+                  return;
+                }
+                const item = getCatalogItem(itemId);
+                if (kb.isPieceUnit(item) && !Number.isInteger(orderedQty)) {
+                  kb.toast(`Quantity for Piece-billed item "${item?.ItemCode || ''}" must be a whole number of pieces.`, 'warning');
+                  return;
+                }
+                const rawDisc = l.discountPct === '' || l.discountPct === null || l.discountPct === undefined ? 0 : Number(l.discountPct);
+                if (!Number.isFinite(rawDisc) || rawDisc < 0 || rawDisc > 100) {
+                  kb.toast('Negotiated Discount % must be between 0% and 100%.', 'warning');
+                  return;
+                }
               }
-              if (validItems.some((l) => l.discountPct < 0 || l.discountPct > 100)) {
-                kb.toast('Negotiated Discount % must be between 0% and 100%.', 'warning');
-                return;
-              }
+              const validItems = lines.map((l) => ({
+                itemId: Number(l.itemId),
+                orderedQty: Number(l.orderedQty),
+                discountPct: Number(l.discountPct) || 0
+              }));
 
               submitBtn.disabled = true;
               try {
@@ -1280,11 +1297,19 @@
             kb.toast('Delivery Receipt Qty must be greater than 0.', 'warning');
             return;
           }
+          if (unit === 'Piece' && !Number.isInteger(deliveryReceiptQty)) {
+            kb.toast('Delivery Receipt Qty for Piece-billed steel pipes must be a whole number.', 'warning');
+            return;
+          }
           const itemPayload = { releaseItemId, deliveryReceiptQty };
           if (verRaw !== '') {
             const verifiedQty = Number(verRaw);
             if (!(verifiedQty > 0)) {
               kb.toast('Final Verified Qty must be greater than 0.', 'warning');
+              return;
+            }
+            if (unit === 'Piece' && !Number.isInteger(verifiedQty)) {
+              kb.toast('Final Verified Qty for Piece-billed steel pipes must be a whole number.', 'warning');
               return;
             }
             const reported = Number(row.dataset.reported);

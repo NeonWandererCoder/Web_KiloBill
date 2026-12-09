@@ -25,6 +25,34 @@ function toIsoDate(dateVal) {
   return d.toISOString().slice(0, 10);
 }
 
+function todayLocalIso() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function daysAgoLocalIso(days) {
+  const d = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function isValidIsoDate(val) {
+  if (typeof val !== 'string') return false;
+  const m = val.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const d = new Date(year, month - 1, day);
+  return d.getFullYear() === year && d.getMonth() === month - 1 && d.getDate() === day;
+}
+
 // ============================================================================
 // ROLES & USER ACCOUNT MANAGEMENT (Admin / Management ONLY)
 // ============================================================================
@@ -214,6 +242,11 @@ router.post(
       if (!Number.isFinite(targetId)) {
         return res.status(400).json({ error: 'Invalid user ID.' });
       }
+      if (targetId === req.user.userId) {
+        return res.status(400).json({
+          error: 'Use Change Password in the topbar to update your own password.',
+        });
+      }
 
       const tempPassword = String(
         req.body?.newPassword || req.body?.tempPassword || req.body?.password || ''
@@ -301,13 +334,24 @@ router.get('/audit-logs', requireAuth, requireRole(ROLES.ADMIN), async (req, res
         params.userId = uid;
       }
     }
-    if (req.query.from) {
+    const fromStr = req.query.from ? String(req.query.from).trim() : '';
+    const toStr = req.query.to ? String(req.query.to).trim() : '';
+    if (fromStr) {
+      if (!isValidIsoDate(fromStr)) {
+        return res.status(400).json({ error: 'Invalid "from" date. Expected YYYY-MM-DD.' });
+      }
       conditions.push('CAST(a.ChangedAt AS DATE) >= CAST(@fromDate AS DATE)');
-      params.fromDate = String(req.query.from).trim();
+      params.fromDate = fromStr;
     }
-    if (req.query.to) {
+    if (toStr) {
+      if (!isValidIsoDate(toStr)) {
+        return res.status(400).json({ error: 'Invalid "to" date. Expected YYYY-MM-DD.' });
+      }
       conditions.push('CAST(a.ChangedAt AS DATE) <= CAST(@toDate AS DATE)');
-      params.toDate = String(req.query.to).trim();
+      params.toDate = toStr;
+    }
+    if (fromStr && toStr && fromStr > toStr) {
+      return res.status(400).json({ error: 'From date cannot be later than To date.' });
     }
     if (req.query.q) {
       conditions.push(
@@ -358,13 +402,21 @@ router.get(
   requireRole(ROLES.ADMIN),
   async (req, res, next) => {
     try {
-      const todayIso = new Date().toISOString().slice(0, 10);
-      const defaultFromDate = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000)
-        .toISOString()
-        .slice(0, 10);
+      const todayIso = todayLocalIso();
+      const defaultFromDate = daysAgoLocalIso(180);
 
       const fromDate = String(req.query.from || defaultFromDate).trim();
       const toDate = String(req.query.to || todayIso).trim();
+
+      if (!isValidIsoDate(fromDate)) {
+        return res.status(400).json({ error: 'Invalid "from" date. Expected YYYY-MM-DD.' });
+      }
+      if (!isValidIsoDate(toDate)) {
+        return res.status(400).json({ error: 'Invalid "to" date. Expected YYYY-MM-DD.' });
+      }
+      if (fromDate > toDate) {
+        return res.status(400).json({ error: 'From date cannot be later than To date.' });
+      }
 
       const [dailyRes, paymentMethodRes, rowsRes] = await Promise.all([
         db.query(

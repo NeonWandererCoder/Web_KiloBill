@@ -1313,6 +1313,10 @@
             const fd = new FormData(form);
             const selectedItem = activeItems.find((i) => Number(i.ItemID) === Number(fd.get('itemId')));
             const qtyVal = Number(fd.get('quantity'));
+            if (kb.isPieceUnit(selectedItem) && !Number.isInteger(qtyVal)) {
+              kb.toast(`Stock-In quantity for Piece-billed item "${selectedItem?.ItemCode || ''}" must be a whole number of pieces.`, 'warning');
+              return;
+            }
             saveBtn.disabled = true;
             try {
               const res = await kb.api('POST', '/inventory/stock-in', {
@@ -1613,6 +1617,10 @@
               return;
             }
             const item = state.items.find((i) => Number(i.ItemID) === Number(itemSel.value));
+            if (kb.isPieceUnit(item) && !Number.isInteger(signedQty)) {
+              kb.toast(`Adjustment quantity for Piece-billed item "${item?.ItemCode || ''}" must be a whole number of pieces.`, 'warning');
+              return;
+            }
             const isReclassifying = Boolean(reclassifyChk?.checked) && kb.isPieceUnit(item) && signedQty < 0;
             const payload = {
               itemId: Number(itemSel.value),
@@ -2011,6 +2019,10 @@
                 kb.toast('Dispatch quantities cannot be negative.', 'warning');
                 return;
               }
+              if (unit === 'Piece' && !Number.isInteger(reportedQty)) {
+                kb.toast('Dispatch quantity for Piece-billed steel pipes must be a whole number.', 'warning');
+                return;
+              }
               if (reportedQty > avail + 0.0005) {
                 kb.toast(`Dispatch qty (${kb.fmtQty(reportedQty, unit)}) exceeds available FIFO stock (${kb.fmtQty(avail, unit)}).`, 'error');
                 return;
@@ -2168,7 +2180,7 @@
         const filtered = state.items.filter((it) => {
           if (state.itemCategoryFilter !== 'all' && Number(it.CategoryID) !== Number(state.itemCategoryFilter)) return false;
           if (state.itemUnitFilter !== 'all' && kb.getBillingUnit(it) !== state.itemUnitFilter) return false;
-          if (state.lowStockOnly && !(itemStock(it) <= itemReorder(it))) return false;
+          if (state.lowStockOnly && !(Boolean(it.IsActive) && itemStock(it) <= itemReorder(it))) return false;
           if (q && !`${it.ItemCode} ${it.ItemName} ${it.CategoryName || ''} ${it.NominalSize || ''} ${it.ScheduleGauge || ''}`.toLowerCase().includes(q)) return false;
           return true;
         });

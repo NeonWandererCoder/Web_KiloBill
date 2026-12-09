@@ -345,6 +345,125 @@ function getDefaultNavActionsForRole(roleName) {
 }
 
 // ============================================================================
+// PART A0: ZERO-TOKEN CONVERSATIONAL GREETINGS, PLEASANTRIES & THANKS
+// ============================================================================
+function resolveConversationalGreeting(question, roleName) {
+  const raw = String(question || '').trim();
+  if (!raw || raw.length > 60) return null;
+
+  const norm = raw
+    .toLowerCase()
+    .replace(/[!?.~,;:'"()]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return null;
+
+  const addressee =
+    '(?:\\s+(?:po|there|bot|ai|assistant|kilobill(?:\\s+ai)?|sir|maam|boss|team|everyone|friend|ka|naman))?';
+  const politeEnd = '(?:\\s+(?:po|sir|maam|kilobill(?:\\s+ai)?|assistant|ai|bot))?';
+
+  const greetingRe = new RegExp(
+    `^(?:hi+|hello+|helo+|halo+|hey+|heya+|hiya+|yo+|sup|howdy|greetings|uy+|oy+|good\\s+(?:morning|afternoon|evening|day)|morning|afternoon|evening|magandang\\s+(?:umaga|hapon|gabi|araw)|k[au]musta(?:\\s+ka)?|musta(?:\\s+ka)?|how\\s+are\\s+you(?:\\s+doing)?|whats\\s+up|what\\s+is\\s+up)${addressee}(?:\\s+(?:how\\s+are\\s+you|k[au]musta(?:\\s+ka)?))?${politeEnd}$`,
+    'i'
+  );
+
+  const thanksRe = new RegExp(
+    `^(?:(?:ok(?:ay)?|sige|great|awesome|cool|nice)\\s+)?(?:thanks(?:\\s+(?:a\\s+lot|so\\s+much|again))?|thank\\s+you(?:\\s+(?:so\\s+much|very\\s+much|again))?|many\\s+thanks|ty|tysm|thx|maraming\\s+salamat|salamat(?:\\s+(?:ng\\s+marami|po))?|appreciate\\s+it|appreciated)${politeEnd}$`,
+    'i'
+  );
+
+  const farewellRe = new RegExp(
+    `^(?:(?:ok(?:ay)?|sige|thanks|salamat)\\s+)?(?:bye+|goodbye|good\\s+bye|bye\\s+bye|babye|see\\s+you(?:\\s+later)?|see\\s+ya|paalam|take\\s+care|ingat)${politeEnd}$`,
+    'i'
+  );
+
+  const ackRe = new RegExp(
+    `^(?:ok(?:ay|ey)?|sige|got\\s+it|noted|alright|all\\s+good|copy(?:\\s+that)?|sure|cool|great|awesome|nice|ay[ou]s)${politeEnd}$`,
+    'i'
+  );
+
+  const tl =
+    isTaglish(raw) ||
+    /\b(k[au]musta|musta|magandang|salamat|sige|paalam|ingat|ay[ou]s|po|uy+|oy+)\b/i.test(norm);
+
+  const roleTopics = {
+    [ROLES.ADMIN]: {
+      en: 'overdue customers, low-stock steel items, POS sales, approved prices, receivables aging, or how to use any module',
+      tl: 'overdue customers, low-stock steel items, benta sa POS, weekly price list, receivables aging, o gabay sa paggamit ng modules',
+    },
+    [ROLES.BILLING]: {
+      en: 'weekly pipe prices, unverified warehouse releases, customer balances, orders, or how to issue Sales Invoices',
+      tl: 'presyo ng tubo at scrap, unverified warehouse releases, utang ng customer, orders, o paggawa ng Sales Invoice',
+    },
+    [ROLES.ACCOUNTING]: {
+      en: 'overdue receivables, aging buckets, BIR 2307 EWT payments, open billing disputes, or customer balances',
+      tl: 'overdue receivables, aging buckets, bayad at BIR 2307 EWT, open disputes, o balanse ng customer',
+    },
+    [ROLES.WAREHOUSE]: {
+      en: 'low-stock steel items, active FIFO batches, pipe availability, or pending orders waiting for release',
+      tl: 'low-stock steel items, active FIFO batches, stock ng tubo o scrap, o pending orders na ire-release',
+    },
+  };
+  const topics = roleTopics[roleName] || roleTopics[ROLES.ADMIN];
+
+  if (greetingRe.test(norm)) {
+    const timeGreetingEn = /\bgood\s+morning\b|\bmorning\b/i.test(norm)
+      ? 'Good morning!'
+      : /\bgood\s+afternoon\b|\bafternoon\b/i.test(norm)
+      ? 'Good afternoon!'
+      : /\bgood\s+evening\b|\bevening\b/i.test(norm)
+      ? 'Good evening!'
+      : 'Hello!';
+    const timeGreetingTl = /\bmagandang\s+umaga\b/i.test(norm)
+      ? 'Magandang umaga!'
+      : /\bmagandang\s+hapon\b/i.test(norm)
+      ? 'Magandang hapon!'
+      : /\bmagandang\s+gabi\b/i.test(norm)
+      ? 'Magandang gabi!'
+      : 'Kumusta!';
+    return {
+      topic: 'greeting',
+      answer: tl
+        ? `${timeGreetingTl} Ako ang KiloBill AI Assistant para sa ${roleName}. Maaari kang magtanong ng live data tungkol sa ${topics.tl} — o pumili sa mga suggested prompts sa itaas.`
+        : `${timeGreetingEn} I'm the KiloBill AI Assistant for ${roleName}. Feel free to ask about ${topics.en} — or pick any suggested prompt above to get started.`,
+      navigationActions: [],
+    };
+  }
+
+  if (thanksRe.test(norm)) {
+    return {
+      topic: 'thanks',
+      answer: tl
+        ? `Walang anuman! Sabihin mo lang kung may iba ka pang kailangan tingnan para sa ${roleName} workspace mo.`
+        : `You're welcome! Let me know anytime if you need another live lookup or workflow guide for your ${roleName} workspace.`,
+      navigationActions: [],
+    };
+  }
+
+  if (farewellRe.test(norm)) {
+    return {
+      topic: 'farewell',
+      answer: tl
+        ? 'Paalam! Nandito lang ako kung kailangan mo uli ng tulong sa KiloBill.'
+        : 'Goodbye! Feel free to ask anytime you need help with KiloBill data or workflows.',
+      navigationActions: [],
+    };
+  }
+
+  if (ackRe.test(norm)) {
+    return {
+      topic: 'ack',
+      answer: tl
+        ? 'Sige po! Magtanong lang anumang oras o pumili ng suggested prompt sa itaas kung may kailangan ka pang tingnan.'
+        : 'Got it! Just type a question or pick a suggested prompt above whenever you need anything else.',
+      navigationActions: [],
+    };
+  }
+
+  return null;
+}
+
+// ============================================================================
 // PART A: ROLE-AWARE NAVIGATION & HOW-TO ASSISTANT (English / Filipino / Taglish)
 // ============================================================================
 function isNavigationQuestion(question) {
@@ -1470,7 +1589,7 @@ function resolveBuiltInDataIntent(question, roleName) {
     );
   const asksWarehouseOnly = /\b(batch|batches|fifo|lot)\b/i.test(q);
   const asksInventory =
-    /\b(stock|inventory|imbentaryo|bakal|steel|pipe|pipes|tubo|tube|tubes|scrap|reorder|low[\s-]?(?:on\s+)?stock|mababa|paubos|kulang)\b/i.test(
+    /\b(stocks?|inventory|imbentaryo|bakal|steel|pipe|pipes|tubo|tube|tubes|scrap|reorder|low[\s-]?(?:on\s+|in\s+)?stocks?|running\s+low|mababa|paubos|kulang)\b/i.test(
       q
     );
 
@@ -1528,7 +1647,7 @@ function resolveBuiltInDataIntent(question, roleName) {
   }
 
   // 2. Low-stock items / Reorder alerts (Admin, Billing, Warehouse)
-  if (/\b(low[\s-]?(?:on\s+)?stocks?|mababa|kulang|paubos|ubos|reorder|restock|kritikal)\b/i.test(q)) {
+  if (/\b(low[\s-]?(?:on\s+|in\s+)?stocks?|running\s+low|out\s+of\s+stocks?|short\s+(?:on\s+)?stocks?|below\s+reorder|mababa|kulang|paubos|ubos|reorder|restock|kritikal)\b/i.test(q)) {
     if (!hasView(roleName, 'vw_AI_Warehouse') && !hasView(roleName, 'vw_AI_Inventory')) {
       return {
         refused: true,
@@ -2117,6 +2236,22 @@ function buildAiMeta({ engine = 'offline', model = null, tokensUsed = 0, cached 
   };
 }
 
+const SCREEN_RELEVANCE_REGEX = {
+  dashboard: /\b(dashboard|home|main\s+screen|kpi|kpis|overview|notification|notifications|alerts?)\b/i,
+  customers: /\b(customer|customers|client|clients|kliyente|buyer|credit\s+limit|vat[\s-]?exempt|csv\s+import)\b/i,
+  orders: /\b(order|orders|customer\s+order|delivery|pickup|salesman)\b/i,
+  'verify-quantity': /\b(verify|verification|i-verify|beripika|mismatch|flagged|discrepancy|variance|unverified|dr\s+qty|delivery\s+receipt)\b/i,
+  invoices: /\b(invoice|invoices|invoicing|sales\s+invoice|bir|vat|ewt|resibo|print\s+invoice)\b/i,
+  pos: /\b(pos|point\s+of\s+sale|walk[\s-]?in|counter|weighing\s+scale|timbangan|si-pos)\b/i,
+  'price-list': /\b(price|prices|pricelist|price\s+list|presyo|weekly\s+price|override|rate|magkano)\b/i,
+  receivables: /\b(receivable|receivables|payment|payments|bayad|utang|overdue|aging|ageing|soa|statement|2307|ewt|withholding|pdc|gcash|maya|check|collection)\b/i,
+  disputes: /\b(dispute|disputes|reklamo|credit\s+memo|debit\s+memo|adjustment\s+memo|memo|memos)\b/i,
+  inventory: /\b(inventory|imbentaryo|stock|stocks|fifo|batch|batches|warehouse|release|releases|pipe|pipes|tubo|scrap|reorder|low[\s-]?(?:on\s+|in\s+)?stocks?|adjust|daily\s+stock)\b/i,
+  reports: /\b(report|reports|daily\s+sales|daily\s+stock|inventory\s+summary|export|ulat|sales\s+report)\b/i,
+  users: /\b(user|users|staff|account|password|reset\s+password|role|roles)\b/i,
+  'audit-log': /\b(audit|audit[\s-]?log|audit\s+trail|activity\s+log|json\s+diff|who\s+changed)\b/i,
+};
+
 function screensToNavActions(roleName, rawScreens) {
   const list = Array.isArray(rawScreens)
     ? rawScreens
@@ -2132,6 +2267,58 @@ function screensToNavActions(roleName, rawScreens) {
     })
     .filter(Boolean);
   return filterNavActions(roleName, actions);
+}
+
+function filterRelevantLlmScreens(question, roleName, rawScreens, decisionType) {
+  const candidates = screensToNavActions(roleName, rawScreens);
+  if (!candidates.length) return [];
+  const q = String(question || '').trim();
+  const explicitlyAsksDashboard = SCREEN_RELEVANCE_REGEX.dashboard.test(q);
+  const asksNavOrHelp = isNavigationQuestion(q);
+
+  if (decisionType === 'answer') {
+    const relevant = candidates.filter((act) => {
+      if (act.screen === 'dashboard') return explicitlyAsksDashboard;
+      const re = SCREEN_RELEVANCE_REGEX[act.screen];
+      if (re && re.test(q)) return true;
+      return asksNavOrHelp;
+    });
+    return relevant;
+  }
+
+  // For SQL data results: never auto-attach dashboard unless explicitly asked
+  return candidates.filter((act) => act.screen !== 'dashboard' || explicitlyAsksDashboard);
+}
+
+function inferNavActionsFromViews(referencedViews, roleName) {
+  const screens = [];
+  for (const v of referencedViews || []) {
+    const vl = String(v || '').toLowerCase();
+    if (vl === 'vw_ai_inventory' || vl === 'vw_ai_warehouse' || vl === 'vw_ai_stockbatches') {
+      screens.push('inventory', 'price-list');
+    } else if (vl === 'vw_currentpricelist') {
+      screens.push('price-list', 'orders');
+    } else if (vl === 'vw_ai_orders' || vl === 'vw_ai_billing') {
+      screens.push('orders', 'verify-quantity');
+    } else if (vl === 'vw_ai_sales') {
+      screens.push('pos', 'reports');
+    } else if (vl === 'vw_ai_disputes') {
+      screens.push('disputes');
+    } else if (vl === 'vw_ai_payments' || vl === 'vw_receivablesaging' || vl === 'vw_ai_accounting') {
+      screens.push('receivables');
+    } else if (vl === 'vw_ai_invoices' || vl === 'vw_invoicebalance' || vl === 'vw_ai_admin') {
+      screens.push('invoices', 'receivables', 'reports');
+    }
+  }
+  return screensToNavActions(roleName, screens).slice(0, 2);
+}
+
+function normalizeSqlForCompare(sqlText) {
+  return String(sqlText || '')
+    .trim()
+    .replace(/;+\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
 }
 
 function getCachedAiDecision(cacheKey, cfg) {
@@ -2182,10 +2369,10 @@ function buildCompactSystemPrompt(roleName, tl) {
     'Views (schema only, no rows):',
     schemaLines,
     `Reply ONLY valid JSON in ${tl ? 'Taglish' : 'English'} (no markdown):`,
-    '{"type":"sql","sql":"SELECT TOP (50) ... FROM dbo.vw_...","summary":"Short summary","screens":["id"]}',
-    'or {"type":"answer","answer":"Concise steps/info","screens":["id"]}',
+    '{"type":"sql","sql":"SELECT TOP (50) ... FROM dbo.vw_...","summary":"Short summary","screens":[]}',
+    'or {"type":"answer","answer":"Concise steps/info","screens":[]}',
     'or {"type":"refused","answer":"Role/read-only refusal"}',
-    'Rules: T-SQL SELECT TOP (50) only (no LIMIT/CTE/WITH/semicolons/comments). Query ONLY listed dbo views & screen IDs.',
+    'Rules: T-SQL SELECT TOP (50) only (no LIMIT/CTE/WITH/semicolons/comments). Query ONLY listed dbo views & screen IDs. Only include a screen in "screens" when the user explicitly asks about or how to navigate to that module; keep "screens":[] for greetings or general chat (never default to "dashboard").',
   ].join('\n');
 }
 
@@ -2448,6 +2635,7 @@ async function executeLiveLlmFlow({ question, roleName, tl, cfg, preferLive, use
       wasExecuted: true,
       resultRowCount: 0,
     });
+    const navActions = filterRelevantLlmScreens(question, roleName, decision.screens, 'answer');
     return {
       queryId: logEntry.QueryID,
       blocked: false,
@@ -2456,7 +2644,7 @@ async function executeLiveLlmFlow({ question, roleName, tl, cfg, preferLive, use
       responseType: 'navigation',
       answer: decision.answer,
       summary: decision.answer,
-      navigationActions: screensToNavActions(roleName, decision.screens),
+      navigationActions: navActions,
       sql: null,
       generatedSql: guideTag,
       columns: [],
@@ -2494,7 +2682,7 @@ async function executeLiveLlmFlow({ question, roleName, tl, cfg, preferLive, use
 
     const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
     const linkTarget = columns.length > 0 ? inferLinkTargetFromColumns(columns) : { type: null, idField: null };
-    const navActions = screensToNavActions(roleName, decision.screens);
+    const navActions = filterRelevantLlmScreens(question, roleName, decision.screens, 'sql');
 
     const logEntry = await insertQueryLog({
       userId,
@@ -2659,34 +2847,274 @@ router.get('/starters', requireAuth, (req, res) => {
   });
 });
 
-// GET /api/ai/history
+// GET /api/ai/history (strictly scoped to the signed-in user's own queries)
 router.get('/history', requireAuth, async (req, res, next) => {
   try {
-    const isAdmin = req.user.roleName === ROLES.ADMIN;
     const result = await db.query(
-      isAdmin
-        ? `
-          SELECT TOP (50)
-            q.QueryID, q.UserID, u.Username, u.FullName, r.RoleName,
-            q.QuestionText, q.GeneratedSQL, q.WasExecuted, q.ResultRowCount, q.AskedAt
-          FROM dbo.AIQueryLog AS q
-          INNER JOIN dbo.UserAccount AS u ON u.UserID = q.UserID
-          INNER JOIN dbo.[Role] AS r ON r.RoleID = u.RoleID
-          ORDER BY q.AskedAt DESC, q.QueryID DESC;
-        `
-        : `
-          SELECT TOP (30)
-            q.QueryID, q.UserID, u.Username, u.FullName, r.RoleName,
-            q.QuestionText, q.GeneratedSQL, q.WasExecuted, q.ResultRowCount, q.AskedAt
-          FROM dbo.AIQueryLog AS q
-          INNER JOIN dbo.UserAccount AS u ON u.UserID = q.UserID
-          INNER JOIN dbo.[Role] AS r ON r.RoleID = u.RoleID
-          WHERE q.UserID = @userId
-          ORDER BY q.AskedAt DESC, q.QueryID DESC;
-        `,
+      `
+        SELECT TOP (30)
+          q.QueryID, q.UserID, u.Username, u.FullName, r.RoleName,
+          q.QuestionText, q.GeneratedSQL, q.WasExecuted, q.ResultRowCount, q.AskedAt,
+          CASE
+            WHEN q.GeneratedSQL IS NOT NULL
+              AND LTRIM(RTRIM(q.GeneratedSQL)) <> N''
+              AND LEFT(LTRIM(q.GeneratedSQL), 2) <> N'--'
+            THEN CAST(1 AS BIT)
+            ELSE CAST(0 AS BIT)
+          END AS HasSql
+        FROM dbo.AIQueryLog AS q
+        INNER JOIN dbo.UserAccount AS u ON u.UserID = q.UserID
+        INNER JOIN dbo.[Role] AS r ON r.RoleID = u.RoleID
+        WHERE q.UserID = @userId
+        ORDER BY q.AskedAt DESC, q.QueryID DESC;
+      `,
       { userId: req.user.userId }
     );
     return res.json(result.recordset || []);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// GET /api/ai/history/:queryId (read-only history replay — ZERO AIQueryLog inserts, ZERO Groq tokens)
+router.get('/history/:queryId', requireAuth, async (req, res, next) => {
+  try {
+    const queryId = Number(req.params.queryId);
+    if (!Number.isInteger(queryId) || queryId <= 0) {
+      return res.status(400).json({ error: 'Invalid query history ID.' });
+    }
+
+    const lookup = await db.query(
+      `
+        SELECT TOP (1)
+          q.QueryID, q.UserID, q.QuestionText, q.GeneratedSQL,
+          q.WasExecuted, q.ResultRowCount, q.AskedAt
+        FROM dbo.AIQueryLog AS q
+        WHERE q.QueryID = @queryId AND q.UserID = @userId;
+      `,
+      { queryId, userId: req.user.userId }
+    );
+
+    const record = lookup.recordset && lookup.recordset[0];
+    if (!record) {
+      return res.status(404).json({ error: 'Query history record not found.' });
+    }
+
+    const question = String(record.QuestionText || '').trim();
+    const roleName = req.user.roleName;
+    const tl = isTaglish(question);
+    const rawSql = String(record.GeneratedSQL || '').trim();
+    const wasExecuted = Boolean(record.WasExecuted);
+    const cfg = getLiveAiConfig();
+
+    const historyMeta = {
+      queryId: record.QueryID,
+      question,
+      askedAt: record.AskedAt,
+      fromHistory: true,
+      ...buildAiMeta({ engine: 'history', model: null, tokensUsed: 0, cached: false, cfg }),
+    };
+
+    // Case 1: Blocked / Refused past query (WasExecuted = 0)
+    if (!wasExecuted) {
+      let msg = '';
+      if (MALICIOUS_QUESTION_REGEX.test(question)) {
+        msg =
+          'Security Guardrail Blocked: The KiloBill AI Assistant runs strictly read-only SELECT queries via kilobill_ai_readonly on role-authorized views. Write, delete, schema, or credential access requests are denied and logged.';
+      } else {
+        const refCheck = resolveReferenceLookup(question, roleName, tl);
+        if (refCheck && refCheck.refused) {
+          msg = refCheck.summary;
+        } else {
+          const dataCheck = resolveBuiltInDataIntent(question, roleName);
+          if (dataCheck && dataCheck.refused) {
+            msg = dataCheck.summary;
+          } else {
+            msg = tl
+              ? `Ang nakaraang query na ito ay na-block o hindi pinayagan sa ilalim ng read-only security rules ng ${roleName} role at hindi ito na-execute.`
+              : `This past query was blocked or refused under your ${roleName} read-only security guardrails and was not executed.`;
+          }
+        }
+      }
+      return res.json({
+        ...historyMeta,
+        blocked: true,
+        executed: false,
+        wasExecuted: false,
+        responseType: 'blocked',
+        answer: msg,
+        summary: msg,
+        navigationActions: [],
+        sql: null,
+        generatedSql: null,
+        columns: [],
+        rows: [],
+        rowCount: 0,
+        linkTarget: { type: null, idField: null },
+      });
+    }
+
+    // Case 2: Saved read-only SELECT SQL — re-validate & execute directly (NO Groq call, NO AIQueryLog insert)
+    if (rawSql && !/^--/.test(rawSql)) {
+      const validation = validateReadOnlySql(rawSql, roleName);
+      if (!validation.valid) {
+        const msg = `Saved SQL cannot be replayed under your current ${roleName} scope: ${validation.reason}`;
+        return res.json({
+          ...historyMeta,
+          blocked: true,
+          executed: false,
+          wasExecuted: false,
+          responseType: 'blocked',
+          answer: msg,
+          summary: msg,
+          navigationActions: [],
+          sql: null,
+          generatedSql: null,
+          columns: [],
+          rows: [],
+          rowCount: 0,
+          linkTarget: { type: null, idField: null },
+        });
+      }
+
+      const rows = await db.executeAIReadOnly(validation.sql);
+      const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+      const savedNorm = normalizeSqlForCompare(validation.sql);
+
+      // Reuse exact built-in intent summarizer/actions ONLY when the saved SQL matches that intent's SQL
+      const refIntent = resolveReferenceLookup(question, roleName, tl);
+      const builtInIntent = !refIntent ? resolveBuiltInDataIntent(question, roleName) : null;
+      const matchedIntent =
+        refIntent && refIntent.sql && normalizeSqlForCompare(refIntent.sql) === savedNorm
+          ? refIntent
+          : builtInIntent && builtInIntent.sql && normalizeSqlForCompare(builtInIntent.sql) === savedNorm
+          ? builtInIntent
+          : null;
+
+      let linkTarget =
+        matchedIntent && matchedIntent.linkTarget && matchedIntent.linkTarget.type
+          ? matchedIntent.linkTarget
+          : columns.length > 0
+          ? inferLinkTargetFromColumns(columns)
+          : { type: null, idField: null };
+
+      const navigationActions =
+        matchedIntent && Array.isArray(matchedIntent.navigationActions)
+          ? matchedIntent.navigationActions
+          : inferNavActionsFromViews(validation.referencedViews, roleName);
+
+      const summary =
+        matchedIntent && typeof matchedIntent.summarize === 'function'
+          ? matchedIntent.summarize(rows)
+          : rows.length === 0
+          ? tl
+            ? 'Mula sa Query History — walang nahanap na matching record mula sa naka-save na read-only query.'
+            : 'Loaded from Query History — returned 0 matching records from your saved read-only query.'
+          : tl
+          ? `Mula sa Query History — ipinapakita ang ${rows.length} live record mula sa naka-save na read-only query.`
+          : `Loaded from Query History — displaying ${rows.length} live record${rows.length === 1 ? '' : 's'} from your saved read-only query.`;
+
+      return res.json({
+        ...historyMeta,
+        blocked: false,
+        executed: true,
+        wasExecuted: true,
+        responseType: 'data',
+        answer: summary,
+        summary,
+        navigationActions,
+        sql: validation.sql,
+        generatedSql: validation.sql,
+        columns,
+        rows,
+        rowCount: rows.length,
+        linkTarget,
+      });
+    }
+
+    // Case 3: Non-SQL greeting or system guide answer (GeneratedSQL is NULL/empty or comment tag) — reconstruct locally at 0 tokens
+    const greetingResult = resolveConversationalGreeting(question, roleName);
+    if (greetingResult) {
+      return res.json({
+        ...historyMeta,
+        blocked: false,
+        executed: true,
+        wasExecuted: true,
+        responseType: 'greeting',
+        answer: greetingResult.answer,
+        summary: greetingResult.answer,
+        navigationActions: [],
+        sql: null,
+        generatedSql: null,
+        columns: [],
+        rows: [],
+        rowCount: 0,
+        linkTarget: { type: null, idField: null },
+      });
+    }
+
+    const navResult = resolveNavigationIntent(question, roleName);
+    if (navResult) {
+      return res.json({
+        ...historyMeta,
+        blocked: false,
+        executed: true,
+        wasExecuted: true,
+        responseType: 'navigation',
+        answer: navResult.answer,
+        summary: navResult.answer,
+        navigationActions: navResult.navigationActions || [],
+        sql: null,
+        generatedSql: rawSql || null,
+        columns: [],
+        rows: [],
+        rowCount: 0,
+        linkTarget: { type: null, idField: null },
+      });
+    }
+
+    if (/^--\s*NAVIGATION_GUIDE:\s*role_guidance/i.test(rawSql)) {
+      const starters = (ROLE_STARTERS[roleName] || []).slice(0, 3);
+      const guidanceText = tl
+        ? `Narito ang mga pwedeng kong maitulong sa iyo bilang ${roleName}. Maaari kang magtanong ng step-by-step guide (hal. "Paano...", "Saan...") o live data lookup tulad ng:\n• ${starters.join('\n• ')}\n\nO pumunta nang direkta sa mga screen mo gamit ang mga button sa ibaba:`
+        : `Here is how I can help you as ${roleName}. You can ask step-by-step how-to questions ("How to...", "Where is...") or live data lookups such as:\n• ${starters.join('\n• ')}\n\nOr jump straight to your main workspaces below:`;
+      return res.json({
+        ...historyMeta,
+        blocked: false,
+        executed: true,
+        wasExecuted: true,
+        responseType: 'navigation',
+        answer: guidanceText,
+        summary: guidanceText,
+        navigationActions: getDefaultNavActionsForRole(roleName),
+        sql: null,
+        generatedSql: rawSql,
+        columns: [],
+        rows: [],
+        rowCount: 0,
+        linkTarget: { type: null, idField: null },
+      });
+    }
+
+    const fallbackMsg = tl
+      ? 'Mula sa Query History: Ang conversational na tanong na ito ay nasagot nang walang SQL query. I-click ang "Re-run New Query" kung nais mo ng bagong sagot.'
+      : 'Loaded from Query History: This conversational question was answered without executing a SQL query. Click "Re-run New Query" if you want to run it fresh.';
+    return res.json({
+      ...historyMeta,
+      blocked: false,
+      executed: true,
+      wasExecuted: true,
+      responseType: 'greeting',
+      answer: fallbackMsg,
+      summary: fallbackMsg,
+      navigationActions: [],
+      sql: null,
+      generatedSql: null,
+      columns: [],
+      rows: [],
+      rowCount: 0,
+      linkTarget: { type: null, idField: null },
+    });
   } catch (err) {
     return next(err);
   }
@@ -2727,6 +3155,35 @@ router.post('/query', requireAuth, async (req, res, next) => {
         responseType: 'blocked',
         answer: msg,
         summary: msg,
+        navigationActions: [],
+        sql: null,
+        generatedSql: null,
+        columns: [],
+        rows: [],
+        rowCount: 0,
+        linkTarget: { type: null, idField: null },
+        ...buildAiMeta({ engine: 'offline', cfg }),
+      });
+    }
+
+    // Step 1.5: Pure Conversational Greetings / Pleasantries / Thanks — ALWAYS local at 0 tokens (even in Live mode, NO Open Dashboard button!)
+    const greetingResult = resolveConversationalGreeting(question, roleName);
+    if (greetingResult) {
+      const logEntry = await insertQueryLog({
+        userId: req.user.userId,
+        questionText: question,
+        generatedSql: null,
+        wasExecuted: true,
+        resultRowCount: 0,
+      });
+      return res.json({
+        queryId: logEntry.QueryID,
+        blocked: false,
+        executed: true,
+        wasExecuted: true,
+        responseType: 'greeting',
+        answer: greetingResult.answer,
+        summary: greetingResult.answer,
         navigationActions: [],
         sql: null,
         generatedSql: null,

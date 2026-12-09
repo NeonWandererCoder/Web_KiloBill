@@ -588,6 +588,13 @@ router.post(
             err.statusCode = 400;
             throw err;
           }
+          if (item.BillingUnit === 'Piece' && Math.abs(line.orderedQty - Math.round(line.orderedQty)) > 0.0001) {
+            const err = new Error(
+              `${item.ItemCode} (${item.ItemName}) is billed per Piece and requires a whole-number quantity.`
+            );
+            err.statusCode = 400;
+            throw err;
+          }
 
           const priceRes = await tx.query(
             `
@@ -900,7 +907,7 @@ router.patch(
 
         if (order.Status !== 'Pending') {
           const err = new Error(
-            `Order ${order.OrderNo} cannot be cancelled because it is already ${order.Status} (REQ013).`
+            `Order ${order.OrderNo} cannot be cancelled because it is already ${order.Status}.`
           );
           err.statusCode = 400;
           throw err;

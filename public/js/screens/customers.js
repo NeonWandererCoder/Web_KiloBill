@@ -435,7 +435,9 @@
                   <tbody>
                     ${orders.length ? orders.map((o) => `
                       <tr>
-                        <td><button type="button" class="btn-link num btn-cust-jump-ord" data-ord-id="${o.OrderID}">${kb.esc(o.OrderNo)}</button></td>
+                        <td>${kb.hasRole('Billing Clerk', 'Admin / Management')
+                          ? `<button type="button" class="btn-link num btn-cust-jump-ord" data-ord-id="${o.OrderID}">${kb.esc(o.OrderNo)}</button>`
+                          : `<span class="num font-semibold text-navy">${kb.esc(o.OrderNo)}</span>`}</td>
                         <td class="num">${kb.fmtDate(o.OrderDate)}</td>
                         <td>${kb.esc(o.FulfillmentType)}</td>
                         <td>${kb.statusBadge(o.Status)}</td>
@@ -463,7 +465,12 @@
             modalEl.querySelectorAll('.btn-cust-jump-inv').forEach((btn) => {
               btn.addEventListener('click', () => {
                 kb.closeModal();
-                kb.navigateTo('invoices', { openId: Number(btn.dataset.invId) });
+                const invId = Number(btn.dataset.invId);
+                if (kb.hasRole('Billing Clerk', 'Admin / Management')) {
+                  kb.navigateTo('invoices', { openId: invId });
+                } else {
+                  kb.navigateTo('receivables', { openId: invId });
+                }
               });
             });
             modalEl.querySelectorAll('.btn-cust-jump-ord').forEach((btn) => {

@@ -709,6 +709,13 @@ router.post(
           err.statusCode = 400;
           throw err;
         }
+        if (item.BillingUnit === 'Piece' && Math.abs(quantity - Math.round(quantity)) > 0.0001) {
+          const err = new Error(
+            `${item.ItemCode} (${item.ItemName}) is billed per Piece and requires a whole-number stock-in quantity.`
+          );
+          err.statusCode = 400;
+          throw err;
+        }
 
         const batchNo = await generateBatchNo(tx);
 
@@ -865,7 +872,7 @@ router.post(
         return res.status(400).json({ error: 'Quantity must be a non-zero number.' });
       }
       if (!reason) {
-        return res.status(400).json({ error: 'A mandatory Reason is required for stock adjustments (REQ060).' });
+        return res.status(400).json({ error: 'A mandatory Reason is required for stock adjustments.' });
       }
       if (reclassifyToScrapItemId !== null) {
         if (!Number.isInteger(reclassifyToScrapItemId) || reclassifyToScrapItemId <= 0) {
@@ -890,6 +897,13 @@ router.post(
           throw err;
         }
         const item = itemRes.recordset[0];
+        if (item.BillingUnit === 'Piece' && Math.abs(quantity - Math.round(quantity)) > 0.0001) {
+          const err = new Error(
+            `${item.ItemCode} (${item.ItemName}) is billed per Piece and requires a whole-number adjustment quantity.`
+          );
+          err.statusCode = 400;
+          throw err;
+        }
         const unit = unitLabel(item.BillingUnit);
         const movements = [];
 

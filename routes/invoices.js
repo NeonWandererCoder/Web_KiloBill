@@ -85,7 +85,7 @@ function handleError(res, err, fallbackMsg) {
   }
   if (num === 50010 || num === 50011) {
     return res.status(403).json({
-      error: 'Issued invoices are immutable (REQ032). Issue a Credit or Debit Memo instead.',
+      error: 'Issued invoices are immutable. Issue a Credit or Debit Memo instead.',
     });
   }
   if (num === 547) {
@@ -710,7 +710,7 @@ router.post(
           const allRels = relCandidates.recordset;
           if (!allRels.length) {
             const err = new Error(
-              'Cannot issue invoice: no warehouse release exists for this order (REQ019).'
+              'Cannot issue invoice: no warehouse release exists for this order.'
             );
             err.statusCode = 400;
             throw err;
@@ -732,7 +732,7 @@ router.post(
 
           if (verifiedUninvoiced.length > 1) {
             const err = new Error(
-              `Order ${ordRow.OrderNo} has ${verifiedUninvoiced.length} verified uninvoiced delivery receipts. Specify releaseId to invoice one DR at a time (V15).`
+              `Order ${ordRow.OrderNo} has ${verifiedUninvoiced.length} verified uninvoiced delivery receipts. Specify releaseId to invoice one DR at a time.`
             );
             err.statusCode = 400;
             throw err;
@@ -741,8 +741,8 @@ router.post(
             const anyFlagged = uninvoicedRels.some((r) => Number(r.FlaggedCount) > 0);
             const err = new Error(
               anyFlagged
-                ? 'Cannot issue invoice: unresolved quantity/weight mismatches exist on this order (REQ019).'
-                : 'Cannot issue invoice: warehouse release still requires quantity/weight verification (REQ019).'
+                ? 'Cannot issue invoice: unresolved quantity/weight mismatches exist on this order.'
+                : 'Cannot issue invoice: warehouse release still requires quantity/weight verification.'
             );
             err.statusCode = 400;
             throw err;
@@ -838,7 +838,7 @@ router.post(
 
         if (!releaseItems.length) {
           const err = new Error(
-            'Cannot issue invoice: no release items exist for this delivery receipt (REQ019).'
+            'Cannot issue invoice: no release items exist for this delivery receipt.'
           );
           err.statusCode = 400;
           throw err;
@@ -847,7 +847,7 @@ router.post(
         const flagged = releaseItems.filter((ri) => Boolean(ri.IsFlagged));
         if (flagged.length) {
           const err = new Error(
-            `Cannot issue invoice: ${flagged.length} item(s) have unresolved quantity/weight mismatches (REQ019).`
+            `Cannot issue invoice: ${flagged.length} item(s) have unresolved quantity/weight mismatches.`
           );
           err.statusCode = 400;
           throw err;
@@ -856,7 +856,7 @@ router.post(
         const unverified = releaseItems.filter((ri) => ri.VerifiedKg === null || Number(ri.VerifiedKg) <= 0);
         if (unverified.length) {
           const err = new Error(
-            `Cannot issue invoice: ${unverified.length} item(s) still need quantity/weight verification (REQ019).`
+            `Cannot issue invoice: ${unverified.length} item(s) still need quantity/weight verification.`
           );
           err.statusCode = 400;
           throw err;
@@ -1129,7 +1129,7 @@ router.post(
 // Explicit immutability defense-in-depth alongside SQL trg_Invoice_PreventUpdate (REQ032)
 const rejectImmutable = (req, res) =>
   res.status(403).json({
-    error: 'Issued invoices are immutable (REQ032). Issue a Credit or Debit Memo instead.',
+    error: 'Issued invoices are immutable. Issue a Credit or Debit Memo instead.',
   });
 
 router.put('/:id', requireAuth, rejectImmutable);
